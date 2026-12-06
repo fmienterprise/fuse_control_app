@@ -1,0 +1,136 @@
+import { Module } from '@nestjs/common';
+import { WebhooksController } from './infrastructure/webhooks.controller';
+import { SalesController } from './infrastructure/sales.controller';
+import {
+  IngestPaidOrderUseCase,
+  ORDER_JOURNAL_REPOSITORY,
+} from './application/use-cases/ingest-paid-order.use-case';
+import { IngestBsaleDocumentUseCase } from './application/use-cases/ingest-bsale-document.use-case';
+import {
+  ReconcileAmbiguousOrderUseCase,
+  RECONCILIATION_JOURNAL_REPO,
+  RECONCILIATION_ERP_PORT,
+} from './application/use-cases/reconcile-ambiguous-order.use-case';
+import {
+  EmitPendingOrdersUseCase,
+  EMISSION_JOURNAL_REPO,
+} from './application/use-cases/emit-pending-orders.use-case';
+import { PrismaOrderJournalRepository } from './infrastructure/prisma-order-journal.repository';
+import { SalesPollingScheduler } from './infrastructure/sales-polling.scheduler';
+import {
+  SalesBsalePollingScheduler,
+  BSALE_DOCUMENT_INGESTION_USE_CASE,
+} from './infrastructure/bsale-polling.scheduler';
+import { EmitPendingOrdersScheduler } from './infrastructure/emit-pending.scheduler';
+import { ObservationsController } from './infrastructure/observations.controller';
+import { SalesFlowActionsController } from './infrastructure/sales-flow-actions.controller';
+import { ConfirmQuoteFlowAction } from '../shipping/flow-actions/confirm-quote.flow-action';
+import { PrepareFlowAction } from '../shipping/flow-actions/prepare.flow-action';
+import { DeliverStoreFlowAction } from '../shipping/flow-actions/deliver-store.flow-action';
+import { DispatchFlowAction } from '../shipping/flow-actions/dispatch.flow-action';
+import { OrderObservationsService } from './application/order-observations.service';
+import { AuditLogWriter } from '../../shared/infrastructure/audit-log.writer';
+import { ShippingModule } from '../shipping/shipping.module';
+import { PrismaService } from '../../shared/infrastructure/prisma.service';
+import { AuthModule } from '../auth/auth.module';
+import { ERP_PORT } from '../../shared/ports/erp.port';
+import { BsaleErpAdapter } from '../../shared/adapters/bsale/bsale-erp.adapter';
+import { DefaultBsaleHttpClient } from '../../shared/adapters/bsale/bsale-http.client';
+import { BsaleInstanceMetadataService } from '../../shared/adapters/bsale/bsale-instance-metadata.service';
+import { CatalogMappingModule } from '../catalog-mapping/catalog-mapping.module';
+import { BsaleDispatchSyncScheduler } from './infrastructure/bsale-dispatch-sync.scheduler';
+import { SyncBsaleDispatchesUseCase } from './application/use-cases/sync-bsale-dispatches.use-case';
+import { BsaleShippingReader } from '../../shared/adapters/bsale/bsale-shipping.reader';
+
+@Module({
+  imports: [AuthModule, ShippingModule, CatalogMappingModule],
+  controllers: [
+    WebhooksController,
+    SalesController,
+    ObservationsController,
+    SalesFlowActionsController,
+  ],
+  providers: [
+    PrismaService,
+    AuditLogWriter,
+    OrderObservationsService,
+    // T15 — acciones reales del flujo de envíos/recojos (misma clase de
+    // objetos que las flow-actions de guía, en shipping/flow-actions/)
+    ConfirmQuoteFlowAction,
+    PrepareFlowAction,
+    DeliverStoreFlowAction,
+    DispatchFlowAction,
+    IngestPaidOrderUseCase,
+    IngestBsaleDocumentUseCase,
+    ReconcileAmbiguousOrderUseCase,
+    EmitPendingOrdersUseCase,
+    SalesPollingScheduler,
+    SalesBsalePollingScheduler,
+    BsaleDispatchSyncScheduler,
+    SyncBsaleDispatchesUseCase,
+    {
+      provide: BsaleShippingReader,
+      useFactory: () => new BsaleShippingReader(new DefaultBsaleHttpClient()),
+    },
+    EmitPendingOrdersScheduler,
+    // Descubrimiento dinámico de la instancia BSale configurada (ids + catálogo)
+    BsaleInstanceMetadataService,
+    {
+      provide: BSALE_DOCUMENT_INGESTION_USE_CASE,
+      useFactory: (
+        repo: PrismaOrderJournalRepository,
+        erpPort: BsaleErpAdapter,
+        audit: AuditLogWriter,
+      ) => {
+        try {
+          // Resolución diferida para coexistir con T9b (IngestBsaleDocumentUseCase) antes y después del merge
+          // eslint-disable-next-line @typescript-eslint/no-var-requires
+          const mod = require('./application/use-cases/ingest-bsale-document.use-case');
+          if (mod?.IngestBsaleDocumentUseCase) {
+            return new mod.IngestBsaleDocumentUseCase(repo, erpPort, audit);
+          }
+        } catch {
+          // Aún no integrado en esta rama; el scheduler omite ciclos de forma segura
+        }
+        return null;
+      },
+      inject: [ORDER_JOURNAL_REPOSITORY, ERP_PORT, AuditLogWriter],
+    },
+    {
+      provide: ORDER_JOURNAL_REPOSITORY,
+      useClass: PrismaOrderJournalRepository,
+    },
+    {
+      provide: EMISSION_JOURNAL_REPO,
+      useClass: PrismaOrderJournalRepository,
+    },
+    {
+      provide: ERP_PORT,
+      useFactory: (metadata: BsaleInstanceMetadataService) =>
+        new BsaleErpAdapter(new DefaultBsaleHttpClient(), metadata),
+      inject: [BsaleInstanceMetadataService],
+    },
+    {
+      provide: BsaleErpAdapter,
+      useExisting: ERP_PORT,
+    },
+    {
+      provide: RECONCILIATION_JOURNAL_REPO,
+      useClass: PrismaOrderJournalRepository,
+    },
+    {
+      provide: RECONCILIATION_ERP_PORT,
+      useExisting: ERP_PORT,
+    },
+  ],
+  exports: [
+    IngestPaidOrderUseCase,
+    IngestBsaleDocumentUseCase,
+    ReconcileAmbiguousOrderUseCase,
+    EmitPendingOrdersUseCase,
+    SalesPollingScheduler,
+    SalesBsalePollingScheduler,
+    ORDER_JOURNAL_REPOSITORY,
+  ],
+})
+export class SalesModule {}

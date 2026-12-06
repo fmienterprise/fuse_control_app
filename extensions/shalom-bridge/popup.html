@@ -1,0 +1,126 @@
+<!DOCTYPE html>
+<html lang="es">
+  <head>
+    <meta charset="utf-8" />
+    <title>FUSE × Shalom</title>
+    <style>
+      * {
+        box-sizing: border-box;
+      }
+      body {
+        width: 340px;
+        margin: 0;
+        font-family: system-ui, -apple-system, 'Segoe UI', sans-serif;
+        background: #fff;
+        color: #111827;
+      }
+      header {
+        background: #072c2c;
+        color: #fff;
+        padding: 12px 16px;
+      }
+      header h1 {
+        margin: 0;
+        font-size: 14px;
+        font-weight: 700;
+        letter-spacing: 0.2px;
+      }
+      header p {
+        margin: 3px 0 0;
+        font-size: 11.5px;
+        color: rgba(255, 255, 255, 0.75);
+        line-height: 1.4;
+      }
+      main {
+        padding: 14px 16px 16px;
+      }
+      .lead {
+        margin: 0 0 12px;
+        font-size: 12.5px;
+        line-height: 1.5;
+        color: #374151;
+      }
+      #share {
+        width: 100%;
+        height: 42px;
+        border: 0;
+        border-radius: 8px;
+        background: #16a34a;
+        color: #fff;
+        font-size: 14px;
+        font-weight: 700;
+        cursor: pointer;
+      }
+      #share:hover {
+        background: #15803d;
+      }
+      #share:disabled {
+        opacity: 0.6;
+        cursor: wait;
+      }
+      #share:focus-visible,
+      a:focus-visible {
+        outline: 2px solid #2563eb;
+        outline-offset: 2px;
+      }
+      #status {
+        margin: 12px 0 0;
+        min-height: 18px;
+        font-size: 13px;
+        font-weight: 600;
+        color: #4b5563;
+      }
+      #status.ok {
+        color: #15803d;
+      }
+      #status.error {
+        color: #b91c1c;
+      }
+      #last {
+        margin: 6px 0 0;
+        font-size: 11.5px;
+        color: #6b7280;
+        line-height: 1.45;
+      }
+      .note {
+        margin: 12px 0 0;
+        padding-top: 10px;
+        border-top: 1px solid #e5e7eb;
+        font-size: 11px;
+        color: #6b7280;
+        line-height: 1.45;
+      }
+      footer {
+        padding: 0 16px 14px;
+        display: flex;
+        justify-content: space-between;
+        gap: 8px;
+      }
+      .link {
+        border: 0;
+        background: none;
+        padding: 0;
+        font-size: 11.5px;
+        font-weight: 600;
+        color: #2563eb;
+        text-decoration: underline;
+        cursor: pointer;
+      }
+    </style>
+  </head>
+  <body>
+    <header>
+      <h1>FUSE × Shalom</h1>
+    </header>
+    <main>
+      <button id="share" type="button">Conectar sesión con FUSE</button>
+      <p id="status" role="status">Listo</p>
+      <p id="last"></p>
+    </main>
+    <footer>
+      <button id="settings" class="link" type="button">Configuración</button>
+    </footer>
+    <script src="shared.js"></script>
+    <script src="popup.js"></script>
+  </body>
+</html>

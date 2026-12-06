@@ -1,0 +1,84 @@
+# ==============================================================================
+# Dockerfile.api — Contenedor Multi-Stage de Producción para NestJS Backend
+# ==============================================================================
+
+# Stage 1: Build
+FROM node:22-bookworm-slim AS builder
+
+WORKDIR /app
+
+# El backend incluye el script de captura de sesión de Shalom (T18c), que
+# usa Playwright. En el builder solo se compila: los browsers se descargan
+# en la imagen final.
+ENV PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD=1
+
+# Instalar pnpm y dependencias nativas para compilar argon2
+RUN corepack enable && corepack prepare pnpm@11.26.0 --activate
+RUN apt-get update && apt-get install -y --no-install-recommends python3 make g++ && \
+    rm -rf /var/lib/apt/lists/*
+
+# Copiar manifiestos de monorepo
+COPY package.json pnpm-workspace.yaml pnpm-lock.yaml tsconfig.base.json ./
+COPY prisma ./prisma/
+COPY packages/shared-types ./packages/shared-types/
+COPY apps/api ./apps/api/
+COPY scripts ./scripts/
+
+# Instalar dependencias completas y compilar
+RUN pnpm install --frozen-lockfile
+RUN pnpm --filter @fuse/shared-types build
+RUN pnpm --filter @fuse/api prisma:generate
+RUN pnpm --filter @fuse/api build
+
+# Prune para producción.
+# El recorte borra el cliente generado de Prisma (vive dentro del almacén de
+# pnpm, con un nombre de carpeta propio, y no dentro del paquete). Hay que
+# volver a colocarlo en la ruta exacta donde lo buscará @prisma/client dentro
+# de la imagen final; si no, el backend arranca con
+# "@prisma/client did not initialize yet".
+RUN pnpm --filter @fuse/api --prod deploy /app/pruned-api && \
+    PRISMA_SRC="$(find /app/node_modules/.pnpm -maxdepth 4 -type d -path '*/node_modules/.prisma' | head -1)" && \
+    PRISMA_DST="$(find /app/pruned-api/node_modules/.pnpm -maxdepth 1 -type d -name '@prisma+client@*' | head -1)/node_modules/.prisma" && \
+    test -n "$PRISMA_SRC" && test -n "$PRISMA_DST" && \
+    mkdir -p "$PRISMA_DST" && \
+    cp -r "$PRISMA_SRC/." "$PRISMA_DST/" && \
+    test -f "$PRISMA_DST/client/index.js"
+
+# Stage 2: Runtime de Producción
+FROM node:22-bookworm-slim AS runner
+
+WORKDIR /app
+ENV NODE_ENV=production
+ENV PORT=3001
+# Chromium de Playwright para la captura de sesión de Shalom (T18c).
+ENV PLAYWRIGHT_BROWSERS_PATH=/ms-playwright
+
+# Usuario no-root para máxima seguridad
+RUN addgroup --system --gid 1001 nodejs && \
+    adduser --system --uid 1001 nestjs
+
+COPY --from=builder /app/pruned-api/node_modules ./node_modules
+COPY --from=builder /app/apps/api/dist ./dist
+COPY --from=builder /app/prisma ./prisma
+# Catálogo real de agencias Shalom: el backend lo resuelve por
+# SHALOM_AGENCIES_JSON o buscando esta ruta hacia arriba. Vive en el web
+# (apps/web/src/lib/shipping/data) y sin copiarlo el backend no puede
+# resolver agencias en el contenedor.
+COPY apps/web/src/lib/shipping/data/shalom-agencies.json ./src/lib/shipping/data/shalom-agencies.json
+# Script de captura de sesión de Shalom (T18c): lo ejecuta el backend cuando
+# se pide capturar la sesión del portal.
+COPY apps/web/scripts/shalom-session-capture.mjs ./scripts/shalom-session-capture.mjs
+COPY apps/web/scripts/shalom-session-share.mjs ./scripts/shalom-session-share.mjs
+
+# Chromium + librerías del sistema para la captura de sesión (T18c).
+RUN npx playwright install --with-deps chromium && \
+    mkdir -p /ms-playwright && chmod 777 /ms-playwright
+
+# Directorio del volumen local de evidencias de entrega (T8), propiedad de uid 1001.
+RUN mkdir -p /data/evidence && chown -R nestjs:nodejs /data/evidence && chmod 750 /data/evidence
+
+USER nestjs
+
+EXPOSE 3001
+
+CMD ["node", "dist/main.js"]

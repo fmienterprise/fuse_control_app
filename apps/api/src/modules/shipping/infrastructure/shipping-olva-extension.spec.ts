@@ -1,0 +1,273 @@
+import { BadRequestException, NotFoundException } from '@nestjs/common';
+import { ShippingController } from './shipping.controller';
+
+const BASE_ORDER = {
+  id: '11111111-1111-4111-8111-111111111111',
+  orderNumber: '#1750',
+  salesId: 'SHOPIFY-99001750',
+  customerName: 'Ana Maria Perez Gomez',
+  customerDniRuc: '71234567',
+  grossTotalPen: '149.90',
+  shippingGuideNumber: null as string | null,
+};
+
+function makeController(opts?: {
+  orders?: any[];
+  queryRawRows?: any[];
+  emissionDetailsProvider?: { getDetails: jest.Mock } | undefined;
+  audit?: { write: jest.Mock } | undefined;
+}) {
+  const orders = opts?.orders ?? [BASE_ORDER];
+  const prisma = {
+    orderJournal: {
+      findMany: jest.fn().mockResolvedValue(orders),
+    },
+    $executeRaw: jest.fn().mockResolvedValue(1),
+    $queryRaw: jest.fn().mockResolvedValue(opts?.queryRawRows ?? []),
+  };
+  const audit = opts?.audit ?? { write: jest.fn().mockResolvedValue(null) };
+
+  const controller = new ShippingController(
+    {} as any,
+    {} as any,
+    {} as any,
+    {} as any,
+    {} as any,
+    {} as any,
+    prisma as any,
+    {} as any,
+    {} as any,
+    {} as any,
+    {} as any,
+    audit as any,
+    undefined,
+    opts?.emissionDetailsProvider as any,
+  );
+
+  return { controller, prisma, audit };
+}
+
+describe('ShippingController — Olva Chrome extension endpoints (S8 / T8a)', () => {
+  const originalEnv = { ...process.env };
+
+  afterEach(() => {
+    process.env = { ...originalEnv };
+    jest.restoreAllMocks();
+  });
+
+  describe('GET /shipping/shipments/:orderNumber/olva-prefill', () => {
+    it('returns sanitized prefill data using env sender and Shopify delivery details', async () => {
+      process.env.FUSE_SENDER_NAME = 'FUSE APPAREL S.A.C.';
+      process.env.FUSE_SENDER_DOCUMENT = '20611213388';
+      process.env.FUSE_SENDER_PHONE = '997556605';
+
+      const emissionDetailsProvider = {
+        getDetails: jest.fn().mockResolvedValue({
+          street: 'Av. Los Próceres 450',
+          reference: 'Frente al parque',
+          city: 'Puente Piedra',
+          province: 'Lima',
+          receiverPhone: '987654321',
+          deliveryType: 'D',
+        }),
+      };
+
+      const { controller } = makeController({
+        queryRawRows: [
+          {
+            shipping_guide_number: null,
+            customer_address: 'Fallback street',
+            customer_district: 'Lima',
+            customer_phone: '900000000',
+            quote_bulto: 'Caja S',
+          },
+        ],
+        emissionDetailsProvider,
+      });
+
+      const res = await controller.getOlvaPrefill('#1750');
+
+      expect(res).toEqual({
+        success: true,
+        orderId: BASE_ORDER.id,
+        orderNumber: '#1750',
+        salesId: 'SHOPIFY-99001750',
+        senderFromEnv: true,
+        sender: {
+          documentType: 'RUC',
+          documentNumber: '20611213388',
+          firstNames: 'FUSE APPAREL S.A.C.',
+          phone: '997556605',
+        },
+        origin: {
+          headquarterId: '43',
+          headquarterName: 'SEDE LIMA',
+          ubigeoCode: '150112',
+          ubigeoId: '1403',
+          label: 'OLVA LIMA (Independencia)',
+        },
+        receiver: {
+          documentType: 'DNI',
+          documentNumber: '71234567',
+          firstNames: 'Ana Maria',
+          lastName: 'Perez Gomez',
+          phone: '987654321',
+        },
+        destination: {
+          address: 'Av. Los Próceres 450',
+          reference: 'Frente al parque',
+          district: 'Puente Piedra',
+          province: 'Lima',
+          deliveryType: 'D',
+        },
+        package: {
+          bulto: 'Caja S',
+          declaredValuePen: 149.9,
+          articleId: 227,
+        },
+        alreadyEmitted: false,
+        existingGuideNumber: null,
+      });
+      expect(emissionDetailsProvider.getDetails).toHaveBeenCalledTimes(1);
+    });
+
+    it('falls back to FUSE public RUC when env is missing and survives Shopify provider errors', async () => {
+      delete process.env.FUSE_SENDER_NAME;
+      delete process.env.FUSE_SENDER_DOCUMENT;
+      delete process.env.FUSE_SENDER_PHONE;
+
+      const emissionDetailsProvider = {
+        getDetails: jest.fn().mockRejectedValue(new Error('SHOPIFY_NOT_CONFIGURED')),
+      };
+
+      const { controller } = makeController({
+        orders: [{ ...BASE_ORDER, shippingGuideNumber: '46009999-26' }],
+        queryRawRows: [
+          {
+            shipping_guide_number: '46009999-26',
+            customer_address: 'Jr. Las Flores 123',
+            customer_district: 'Los Olivos',
+            customer_phone: '911222333',
+            quote_bulto: null,
+          },
+        ],
+        emissionDetailsProvider,
+      });
+
+      const res = await controller.getOlvaPrefill('#1750');
+
+      expect(res.senderFromEnv).toBe(false);
+      expect(res.sender).toEqual({
+        documentType: 'RUC',
+        documentNumber: '20611213388',
+        firstNames: 'FUSE APPAREL S.A.C.',
+        phone: '997556605',
+      });
+      expect(res.destination).toEqual({
+        address: 'Jr. Las Flores 123',
+        reference: '',
+        district: 'Los Olivos',
+        province: '',
+        deliveryType: 'D',
+      });
+      expect(res.receiver.phone).toBe('911222333');
+      expect(res.alreadyEmitted).toBe(true);
+      expect(res.existingGuideNumber).toBe('46009999-26');
+    });
+
+    it('throws NotFoundException when order does not exist in window', async () => {
+      const { controller } = makeController({ orders: [] });
+
+      await expect(controller.getOlvaPrefill('#9999')).rejects.toThrow(NotFoundException);
+    });
+  });
+
+  describe('POST /shipping/shipments/:orderNumber/attach-olva-guide', () => {
+    it('normalizes PDF base64, persists guide, updates tariff when costPen > 0, and writes audit log', async () => {
+      const { controller, prisma, audit } = makeController();
+      const user = { id: 'user-1', role: 'OPERATOR' } as any;
+
+      const res = await controller.attachOlvaGuideFromExtension(
+        '#1750',
+        {
+          guideNumber: '  46001234-26  ',
+          costPen: 7.5,
+          pdfBase64: 'data:application/pdf;base64,JVBERi0xLjQK',
+          filename: 'rotulo-46001234.pdf',
+          presaleId: 12345,
+          originLabel: 'OLVA LIMA (Independencia)',
+        },
+        user,
+      );
+
+      expect(res).toEqual({
+        success: true,
+        carrier: 'olva',
+        orderId: BASE_ORDER.id,
+        orderNumber: '#1750',
+        guideNumber: '46001234-26',
+        hasPdf: true,
+      });
+
+      // 1st $executeRaw: persistGuideRecord UPDATE; 2nd $executeRaw: quote_tariff_pen UPDATE
+      expect(prisma.$executeRaw).toHaveBeenCalledTimes(2);
+      const firstCallArgs = prisma.$executeRaw.mock.calls[0];
+      expect(firstCallArgs).toContain('olva');
+      expect(firstCallArgs).toContain('46001234-26');
+      expect(firstCallArgs).toContain('data:application/pdf;base64,JVBERi0xLjQK');
+      expect(firstCallArgs).toContain('olva_extension');
+
+      const secondCallArgs = prisma.$executeRaw.mock.calls[1];
+      expect(secondCallArgs).toContain('7.50');
+
+      expect(audit.write).toHaveBeenCalledWith({
+        userId: 'user-1',
+        actorRole: 'OPERATOR',
+        actionCode: 'OLVA_GUIDE_ATTACHED_FROM_EXTENSION',
+        targetRef: BASE_ORDER.id,
+        payloadDiff: {
+          orderNumber: '#1750',
+          guideNumber: '46001234-26',
+          costPen: 7.5,
+          hasPdf: true,
+          originLabel: 'OLVA LIMA (Independencia)',
+        },
+      });
+    });
+
+    it('adds data:application/pdf;base64, prefix when raw base64 is provided', async () => {
+      const { controller, prisma } = makeController();
+
+      const res = await controller.attachOlvaGuideFromExtension('#1750', {
+        guideNumber: '46005555-26',
+        pdfBase64: 'JVBERi0xLjQK',
+      });
+
+      expect(res.hasPdf).toBe(true);
+      expect(prisma.$executeRaw).toHaveBeenCalledTimes(1);
+      expect(prisma.$executeRaw.mock.calls[0]).toContain(
+        'data:application/pdf;base64,JVBERi0xLjQK',
+      );
+    });
+
+    it('throws BadRequestException when guideNumber is missing or empty', async () => {
+      const { controller, prisma, audit } = makeController();
+
+      await expect(
+        controller.attachOlvaGuideFromExtension('#1750', { guideNumber: '   ' }),
+      ).rejects.toThrow(BadRequestException);
+      expect(prisma.$executeRaw).not.toHaveBeenCalled();
+      expect(audit.write).not.toHaveBeenCalled();
+    });
+
+    it('throws NotFoundException when order is unknown', async () => {
+      const { controller, prisma, audit } = makeController({ orders: [] });
+
+      await expect(
+        controller.attachOlvaGuideFromExtension('#9999', { guideNumber: '46001234-26' }),
+      ).rejects.toThrow(NotFoundException);
+      expect(prisma.$executeRaw).not.toHaveBeenCalled();
+      expect(audit.write).not.toHaveBeenCalled();
+    });
+  });
+});

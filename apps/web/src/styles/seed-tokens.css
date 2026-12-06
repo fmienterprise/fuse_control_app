@@ -1,0 +1,65 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+/* ==========================================================================
+   FUSE Control App — Seed Design Tokens (R1 Locked — 100% Modo Claro Enterprise)
+   Design Systems: shadcn (neutral light) + linear (typography) + enterprise (#072C2C)
+   ========================================================================== */
+
+:root {
+  --op-color-primary: #000000;
+  --op-color-secondary: #111111;
+  --op-color-surface: #FFFFFF;
+  --op-color-bg: #F7F8F8;
+  --op-color-border: #E5E7EB;
+  --op-color-text: #111827;
+  --op-color-muted: #6B7280;
+
+  --op-color-success: #16A34A;
+  --op-color-warning: #D97706;
+  --op-color-danger: #DC2626;
+  --op-color-info: #2563EB;
+
+  --op-color-teal: #072C2C;       /* High-contrast table header band */
+  --op-color-row-hover: #EDEADE;   /* Warm hover row fill */
+  --op-row-h-comfortable: 40px;    /* Default density */
+  --op-row-h-compact: 32px;        /* Compact toggle */
+  --op-row-h: var(--op-row-h-comfortable);
+
+  --op-operator-dark: #072C2C;
+  --op-operator-accent: #00D4AA;
+
+  --font-sans: 'ZZInter Variable', 'Inter', system-ui, -apple-system, sans-serif;
+  --font-mono: 'Berkeley Mono', 'JetBrains Mono', ui-monospace, monospace;
+}
+
+.num-tabular {
+  font-variant-numeric: tabular-nums;
+  font-feature-settings: "tnum" 1;
+}
+
+.seed-tag {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 8px;
+  border-radius: 9999px;
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+}
+
+@layer utilities {
+  .no-scrollbar::-webkit-scrollbar {
+    display: none;
+  }
+  .no-scrollbar {
+    -ms-overflow-style: none;
+    scrollbar-width: none;
+  }
+  .safe-area-bottom {
+    padding-bottom: env(safe-area-inset-bottom, 0px);
+  }
+}

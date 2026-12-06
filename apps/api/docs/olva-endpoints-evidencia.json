@@ -1,0 +1,505 @@
+{
+  "generatedAt": "2026-11-24T16:08:17-05:00",
+  "note": "Evidencia MÁQUINA de todos los endpoints que FUSE usa o sondea contra Olva Courier. Cada responseSample es VERBATIM (truncate con '…' cuando se indica) y SANITIZADO: sin cookies, sin tokens, sin contraseñas (credenciales enmascaradas como <MASKED>). Los campos 'evidence' dicen si la muestra vino de una sonda en vivo de 2026-11-24 (sondaReadonly), de un artefacto grabado (grabado:<ruta>) o del código de FUSE (código:<archivo>). NO se re-emitieron guías en esta tarea (cero emisiones nuevas).",
+  "endpoints": [
+    {
+      "id": "olva-registry-token",
+      "purpose": "Token OAuth2 del registro oficial de envíos (service-registro-envios-prod): autentica TODAS las llamadas del adaptador Olva de FUSE.",
+      "method": "POST",
+      "url": "https://service-registro-envios-prod.olvacourier.com/v1/token",
+      "requestShape": {
+        "grant_type": "client_credentials",
+        "client_id": "app_web_id",
+        "client_secret": "<MASKED — credencial PÚBLICA del propio bundle de Olva; valor literal en apps/api/src/shared/adapters/olva/olva-registry.client.ts y en bruno/olva-courier/>",
+        "headers": { "Content-Type": "application/json", "Accept": "application/json" }
+      },
+      "responseSample": "{\"access_token\":\"<MASKED 726 chars>\",\"refresh_token\":\"<MASKED 727 chars>\",\"token_type\":\"<MASKED 6 chars>\",\"expires_in\":900}",
+      "httpStatus": 200,
+      "whatItVerifies": "El adaptador de FUSE se autentica hoy contra el registro de Olva (sonda en vivo 2026-11-24 20:52Z). Expira en 900 s; FUSE renueva automáticamente.",
+      "usedByFuse": true,
+      "evidence": "sondaReadonly 2026-11-24 + código:olva-registry.client.ts getToken()/probeToken()"
+    },
+    {
+      "id": "fuse-couriers-session",
+      "purpose": "Diagnóstico de sesiones de courier desde el panel (FUSE interno): estado real de token Olva, extranet Olva y sesión Shalom.",
+      "method": "GET",
+      "url": "http://localhost:3010/api/shipping/couriers/session",
+      "requestShape": { "headers": { "Cookie": "<JWT de sesión FUSE — no registrado>" } },
+      "responseSample": "{\"shalom\":{\"configured\":true,\"ok\":false,\"httpStatus\":401,\"captchaSolverConfigured\":false,\"message\":\"Sesión Shalom vencida — importe una nueva sesión manual\",\"manualSession\":{\"importedAt\":\"2026-11-24T14:44:52.274Z\",\"valid\":false,\"importedBy\":\"Samir (Dirección FUSE)\"}},\"olva\":{\"registryToken\":{\"ok\":true,\"httpStatus\":200},\"extranet\":{\"ok\":true,\"httpStatus\":200,\"sessionEstablished\":true}},\"shopify\":{\"configured\":true}}",
+      "httpStatus": 200,
+      "whatItVerifies": "olva.registryToken {ok:true,httpStatus:200} y olva.extranet {ok:true,httpStatus:200,sessionEstablished:true}: las dos credenciales Olva de FUSE están VIVAS hoy. Shalom vencida (401).",
+      "usedByFuse": true,
+      "evidence": "sonda en vivo 2026-11-24 20:50Z"
+    },
+    {
+      "id": "olva-extranet-login-jsf",
+      "purpose": "Login JSF de la extranet corporativa OlvaERP (solo sondeo de credenciales; FUSE NO consulta datos por este canal hoy).",
+      "method": "POST",
+      "url": "https://wap.olvacourier.com/OlvaERP-Extranet/login.xhtml",
+      "requestShape": {
+        "Content-Type": "application/x-www-form-urlencoded",
+        "body": "frmLoginExtranet=frmLoginExtranet&frmLoginExtranet%3AtxtUsuario=%3COLVA_USER%3E&frmLoginExtranet%3AtxtClave=%3COLVA_PASSWORD%3E&frmLoginExtranet%3AloginButton=Ingresar",
+        "nota": "usuario y clave NUNCA se leen ni se registran aquí: solo existen en el runtime del servidor"
+      },
+      "responseSample": "{\"ok\":true,\"httpStatus\":200,\"sessionEstablished\":true} — forma observada por probeExtranet(): la respuesta es HTML con Set-Cookie: JSESSIONID=… (la cookie no se registra)",
+      "httpStatus": 200,
+      "whatItVerifies": "La extranet acepta las credenciales del servidor y establece JSESSIONID (base de cualquier consulta futura por remito).",
+      "usedByFuse": "solo diagnostico (probeExtranet); ningún endpoint de FUSE consulta datos de la extranet",
+      "evidence": "código:olva-registry.client.ts probeExtranet() + sonda en vivo 2026-11-24 20:50Z vía fuse-couriers-session"
+    },
+    {
+      "id": "olva-registry-ubigeos",
+      "purpose": "Catálogo REAL de ubigeos de Olva (1876 distritos): respaldo cuando la geocodificación no devuelve ubigeo (fallback T28).",
+      "method": "GET",
+      "url": "https://service-registro-envios-prod.olvacourier.com/v1/shipping-records/ubigeos",
+      "requestShape": { "headers": { "Authorization": "Bearer <MASKED>", "Accept": "application/json" } },
+      "responseSample": "{\"data\":[{\"ubigeo_code\":\"010101\",\"department_code\":\"01\",\"province_code\":\"01\",\"district_code\":\"01\",\"department\":\"AMAZONAS\",\"province\":\"CHACHAPOYAS\",\"district\":\"CHACHAPOYAS\",\"ubigeo_id\":\"3\"}, … ],\"from_cache\":false} — 1876 entradas (332 278 bytes)",
+      "httpStatus": 200,
+      "whatItVerifies": "El catálogo que usa resolveUbigeoFromCatalog() devuelve HOY 1876 distritos: el cruce ciudad/provincia del pedido con el catálogo es la fuente del respaldo de destino (p. ej. «SAN ANTONIO · Moquegua» del #1731).",
+      "usedByFuse": true,
+      "evidence": "sondaReadonly 2026-11-24 20:56Z + código:olva-registry.client.ts ubigeos()"
+    },
+    {
+      "id": "olva-geo-autocomplete",
+      "purpose": "Geocodificación oficial: predicciones de dirección del destinatario (paso 1 de resolveDestination).",
+      "method": "GET",
+      "url": "https://service-registro-envios-prod.olvacourier.com/v1/geo/autocomplete?search_text={texto}",
+      "requestShape": { "headers": { "Authorization": "Bearer <MASKED>" }, "query": "search_text" },
+      "responseSample": "SONDA 1 (calle completa): {\"data\":{\"status\":\"ZERO_RESULTS\",\"predictions\":[]},\"from_cache\":false} — SONDA 2 (acortado «Andromeda»): {\"data\":{\"status\":\"OK\",\"predictions\":[{\"types\":[\"route_number\",\"geocode\"],\"description\":\"Jirón Andromeda 445, Chorrillos, Lima, Lima, Perú\",\"main_text\":\"Jirón Andromeda 445\",\"secondary_text\":\"Chorrillos, Lima, Lima, Perú\",\"place_id\":\"NDkwNzYxYjQt…\"}, …]}}",
+      "httpStatus": 200,
+      "whatItVerifies": "Confirma en vivo el comportamiento que documenta el código: la calle COMPLETA devuelve ZERO_RESULTS y FUSE acorta progresivamente los tokens hasta obtener predicción («Andromeda» → OK).",
+      "usedByFuse": true,
+      "evidence": "sondaReadonly 2026-11-24 20:57Z"
+    },
+    {
+      "id": "olva-geo-address",
+      "purpose": "Dirección estructurada (ubigeo + coordenadas + polígono) a partir de un place_id (paso 2 de resolveDestination).",
+      "method": "GET",
+      "url": "https://service-registro-envios-prod.olvacourier.com/v1/geo/address?place_id={place_id}",
+      "requestShape": { "headers": { "Authorization": "Bearer <MASKED>" }, "query": "place_id (también acepta address + ubigeo)" },
+      "responseSample": "{\"data\":{\"id\":1031258,\"address\":\"Jirón Andromeda 445\",\"aliases\":[],\"coordinates\":{\"altitude\":0,\"longitude\":-77.00675,\"latitude\":-12.1731784},\"postalCode\":\"15064\",\"ubigeo\":\"150108\",\"georeference\":\"true\",\"polygon\":\"8317\",\"office\":false,\"geocodingConfidence\":50,\"officeData\":{\"id\":null,\"code\":null,\"type\":null},\"dangerous\":false,\"normalized_address\":\"\",\"problems_detected\":\"\"},\"from_cache\":false}",
+      "httpStatus": 200,
+      "whatItVerifies": "Trae ubigeo + coordenadas + polygon reales; si `data.ubigeo` falta, FUSE cae al catálogo (olva-registry-ubigeos) y si tampoco resuelve de forma única → error honesto (jamás ubigeo inventado).",
+      "usedByFuse": true,
+      "evidence": "sondaReadonly 2026-11-24 20:57Z + código:olva-registry.client.ts resolveDestination()"
+    },
+    {
+      "id": "olva-registry-destinations-home",
+      "purpose": "Destinos a domicilio por ubigeo: cargo_flag (restricción de entrega) por distrito.",
+      "method": "GET",
+      "url": "https://service-registro-envios-prod.olvacourier.com/v1/shipping-records/destinations?mode=home&modality=package&ubigeo_code={ubigeo}",
+      "requestShape": { "headers": { "Authorization": "Bearer <MASKED>" } },
+      "responseSample": "{\"data\":[{\"ubigeo_id\":\"26\",\"sort_order\":null,\"department_code\":\"01\",\"province_code\":\"02\",\"district_code\":\"02\",\"name\":\"ARAMANGO\",\"representative_id\":\"70\",\"ubigeo_concatenated\":\"AMAZONAS - BAGUA - ARAMANGO\",\"ubigeo_code\":\"010202\",\"headquarter_code\":\"BCH\",\"headquarter_id\":\"70\",\"cargo_flag\":\"1\",\"delivery_type\":\"D\",\"destination_code\":\"BCH\",\"department\":\"AMAZONAS\",\"province\":\"BAGUA\",\"district\":\"ARAMANGO\",\"headquarter_name\":\"BAGUA CHICA\", …}]}",
+      "httpStatus": 200,
+      "whatItVerifies": "Forma real de `cargo_flag` / `delivery_type`. OJO observado: con ubigeo_code=150108 la primera entrada devuelta fue 010202 (ARAMANGO) — el filtrado por parámetro NO está verificado; FUSE solo lee el primer row como mejor esfuerzo (cargoFlagFor es opcional).",
+      "usedByFuse": true,
+      "evidence": "sondaReadonly 2026-11-24 20:58Z + código:olva-registry.client.ts homeDestinations()/cargoFlagFor()"
+    },
+    {
+      "id": "olva-official-quote-cotizador",
+      "purpose": "Cotizador OFICIAL y público de Olva (WordPress AJAX de su web): la única tarifa alcanzable sin API key.",
+      "method": "POST",
+      "url": "https://www.olvacourier.com/wp-admin/admin-ajax.php",
+      "requestShape": {
+        "Content-Type": "application/x-www-form-urlencoded",
+        "body": "action=olva_calculate_shipping&partner_rate=false&ubigeo_code_origin={origen}&ubigeo_code_destiny={destino}&delivery_type=D&shipment_type=2&weight=0.6&length=30&width=25&height=8",
+        "auth": "ninguna"
+      },
+      "responseSample": "SONDA 1 · 150117 (Los Olivos, origen REAL FUSE) → 180101 (Moquegua): {\"success\":true,\"data\":{\"status\":true,\"amount\":\"22.00\",\"excess_weight\":0,\"delivery_type\":\"D\"}} (HTTP 200) — SONDA 2 · 150119 (Lurín, sede que declara el carrito) → 180101: {\"success\":true,\"data\":{\"status\":true,\"amount\":\"17.61\",\"excess_weight\":0,\"delivery_type\":\"D\"}} (HTTP 200) — SONDA 3 · 150117 → 140101 (Chiclayo): {\"success\":true,\"data\":{\"status\":true,\"amount\":\"12.00\",\"excess_weight\":0,\"delivery_type\":\"D\"}} (HTTP 200)",
+      "httpStatus": 200,
+      "whatItVerifies": "S/ 22.00 (150117→180101) es EXACTAMENTE lo que Olva cobró en el carrito de #1731 (costPen 22, ver olva-registry-emit-cart-flow): cotizador y cobro coinciden con el origen real de FUSE; con 150119 respondía 17.61 (descuadre ya corregido en olva-official-quote.ts).",
+      "usedByFuse": true,
+      "evidence": "sondaReadonly 2026-11-24 20:50Z (3 sondas) + código:olva-official-quote.ts + grabado:arquitectura/especificacion-granular-olva-api.md §3.1 T28"
+    },
+    {
+      "id": "olva-www-ubigeos-admin-ajax",
+      "purpose": "Catálogo de ubigeos que la PROPIA web de Olva carga en su cotizador (mismo WordPress AJAX).",
+      "method": "POST",
+      "url": "https://www.olvacourier.com/wp-admin/admin-ajax.php",
+      "requestShape": { "Content-Type": "application/x-www-form-urlencoded", "body": "action=olva_get_ubigeos", "auth": "ninguna" },
+      "responseSample": "{\"success\":true,\"data\":{\"data\":[{\"ubigeo_code\":\"010101\",\"department_code\":\"01\",\"province_code\":\"01\",\"district_code\":\"01\",\"department\":\"AMAZONAS\",\"province\":\"CHACHAPOYAS\",\"district\":\"CHACHAPOYAS\",\"ubigeo_id\":\"3\"},{\"ubigeo_code\":\"010102\", …]}}",
+      "httpStatus": 200,
+      "whatItVerifies": "Existe una segunda fuente pública de ubigeos; FUSE NO la usa (usa el catálogo del registro, olva-registry-ubigeos) pero confirma que el paquete de ubigeos es el mismo (010101 → AMAZONAS/CHACHAPOYAS/CHACHAPOYAS, ubigeo_id 3).",
+      "usedByFuse": false,
+      "evidence": "sondaReadonly 2026-11-24 21:00Z + grabado:/tmp/olva_cotizador.js (bundle del cotizador)"
+    },
+    {
+      "id": "olva-registry-emit-cart-flow",
+      "purpose": "EMISIÓN REAL de guía Olva: FUSE NO usa POST /v1/shipments, usa el flujo de carrito del registro oficial (9 pasos). NO re-ejecutado en esta tarea.",
+      "method": "POST/PUT/GET (multi-paso)",
+      "url": "https://service-registro-envios-prod.olvacourier.com → POST /v1/cart · PUT /v1/cart/{id}/origin · PUT /v1/cart/{id}/who-pays · POST /v1/cart/{id}/item · PUT /v1/shipping-records/cart/{id}/pin · POST /v1/cart/{id}/payment/tienda · GET /v1/cart/{id} · POST /v1/presale/generate · GET /v1/shipping-records/cart/{id}/label",
+      "requestShape": {
+        "auth": "Bearer <MASKED> (olva-registry-token)",
+        "who_pays": "STORE u ONLINE (PREPAGADO) — DESTINATION está PROHIBIDO por política FUSE 21/11/2026",
+        "item": "who_receive{document_type,document_number,first_names,last_name,phone} + destination{ubigeo_id,address,street,reference,delivery_type,…} + what_send{shipment_type:2,weight,height,width,length,article_id,declared_value,…}",
+        "cart": "shipment_modality=package + person{document_type,document_number,first_names,…} (remitente FUSE)"
+      },
+      "responseSample": "GUÍA 46003746-26 (#1731, REGRABADA — no re-emitida). auditoría verbatim (audit_logs, 2026-11-24T16:59:45.548Z): {\"carrier\": \"olva\", \"costPen\": 22, \"guideNumber\": \"46003746-26\", \"orderNumber\": \"#1731\", \"paymentMode\": \"PREPAID\", \"emissionSource\": \"courier_api\"} · fila BD verbatim: shipping_carrier=olva, shipping_guide_number=46003746-26, shipping_emitted_at=2026-11-24 16:59:45.522956, shipping_emission_source=courier_api · documento servido 3 minutos después (grabado /tmp/t28-doc-headers.txt): HTTP/1.1 200 OK · Content-Type: application/pdf · Content-Disposition: inline; filename=\"olva-46003746-26.pdf\" · Content-Length: 4061 · Date: Tue, 24 Nov 2026 17:02:02 GMT · 3 páginas. FORMA de la respuesta de la acción (grabado /tmp/t15-guia-olva.json, guía 46003610-26 del #1727): {\"success\":true,\"carrier\":\"olva\",\"guideNumber\":\"46003610-26\",\"documentUrl\":\"data:application/pdf;base64,JVBERi0xLjcK…\"} (5663 chars)",
+      "httpStatus": 200,
+      "whatItVerifies": "La emisión real SÍ devuelve guía + costPen + documentUrl (data-URI) y FUSE SÍ la persistió (guide-persistence.ts persistGuideRecord escribe shipping_document_url con lo que devolvió el adaptador).",
+      "usedByFuse": true,
+      "evidence": "grabado:audit_logs GUIDE_EMITTED + grabado:orders_journal + grabado:/tmp/t28-doc-headers.txt + grabado:/tmp/t15-guia-olva.json + código:olva-shipping.adapter.ts createShipmentWithDetails() (paso 8 downloadLabel)"
+    },
+    {
+      "id": "olva-official-shipments-v1",
+      "purpose": "Emisión documentada «POST /v1/shipments» (bruno/olva-courier/04-emision-guias y spec ARQ-OLVA-001 §4.1). FUSE NO la usa.",
+      "method": "POST",
+      "url": "https://api.tracking-peru.com/v1/shipments",
+      "requestShape": "{carrier, origin_agency_id, destination_agency_id, sender{…}, recipient{…}, packages[…], payment_mode} (bruno 04-emision-guias/post-shipment.bru; payment_mode=DESTINATION en el ejemplo de bruno — incompatible con la política prepagada de FUSE)",
+      "responseSample": null,
+      "httpStatus": "not-probed — ejecutarla crearía un envío REAL (tarea con cero emisiones nuevas)",
+      "whatItVerifies": "Su familia (api.tracking-peru.com) responde 401 {\"error\":{\"code\":\"unauthorized\",\"message\":\"falta X-API-Key\"}} en /v1/tracking y /v1/shipments/quote (sondas en vivo): sin X-API-Key ese gateway está cerrado, por eso FUSE emite por el registro (olva-registry-emit-cart-flow).",
+      "usedByFuse": false,
+      "evidence": "bruno/olva-courier/04-emision-guias/post-shipment.bru + grabado:arquitectura/especificacion-granular-olva-api.md §4.1 + sondas 401 en tracking-peru"
+    },
+    {
+      "id": "olva-label-by-cart",
+      "purpose": "ÚNICO endpoint de descarga del rótulo (PDF) de Olva: por ID DE CARRITO, no por número de guía.",
+      "method": "GET",
+      "url": "https://service-registro-envios-prod.olvacourier.com/v1/shipping-records/cart/{cartId}/label",
+      "requestShape": { "headers": { "Authorization": "Bearer <MASKED>" } },
+      "responseSample": "{pdf_base64:\"…\", filename:\"…\"} → FUSE lo convierte en data:application/pdf;base64,… (forma confirmada por el data-URI persistido del #1727 y por el bundle: {\"action\":\"shipping_label_show\",\"method\":\"GET\",\"pattern\":/^\\/v1\\/shipping-records\\/cart\\/[^/]+\\/label$/})",
+      "httpStatus": "200 durante la emisión (el rótulo de #1727 y el de #1731 llegaron por aquí)",
+      "whatItVerifies": "El rótulo SOLO se pide con el cartId (session_id) del carrito de emisión. FUSE no persiste ese cartId → agotado el proceso, el PDF no se puede volver a pedir (raíz de la irrecoverabilidad de #1731).",
+      "usedByFuse": true,
+      "evidence": "código:olva-registry.client.ts downloadLabel() + grabado:/tmp/reg_main.js (tabla de rutas del portal) + grabado:documentos #1727/#1731"
+    },
+    {
+      "id": "attempt-label-by-guide",
+      "purpose": "RECUPERACIÓN #1731: intento de rótulo POR NÚMERO DE GUÍA en el registro.",
+      "method": "GET",
+      "url": "https://service-registro-envios-prod.olvacourier.com/v1/shipping-records/46003746-26/label",
+      "requestShape": { "headers": { "Authorization": "Bearer <MASKED>" } },
+      "responseSample": "{\"status\":404,\"type\":\"about:blank\",\"title\":\"No encontrado\",\"detail\":\"The route v1/shipping-records/46003746-26/label could not be found.\",\"instance\":\"https://service-registro-envios-prod.olvacourier.com/v1/shipping-records/46003746-26/label\",\"timestamp\":\"2026-11-24T20:52:41.936509Z\"}",
+      "httpStatus": 404,
+      "whatItVerifies": "NO existe la ruta por remito/guía: la etiqueta no se puede re-descargar sin cartId.",
+      "usedByFuse": false,
+      "evidence": "sondaReadonly 2026-11-24 20:52Z"
+    },
+    {
+      "id": "attempt-cart-by-guide",
+      "purpose": "RECUPERACIÓN #1731: intento de abrir el carrito con el número de guía como session_id.",
+      "method": "GET",
+      "url": "https://service-registro-envios-prod.olvacourier.com/v1/cart/46003746-26",
+      "requestShape": { "headers": { "Authorization": "Bearer <MASKED>" } },
+      "responseSample": "{\"status\":404,\"type\":\"about:blank\",\"title\":\"No encontrado\",\"detail\":\"No se encontró el carrito para la sesión 46003746-26\",\"instance\":\"https://service-registro-envios-prod.olvacourier.com/v1/cart/46003746-26\",\"timestamp\":\"2026-11-24T20:52:42.632856Z\"}",
+      "httpStatus": 404,
+      "whatItVerifies": "El carrito se busca por session_id interno; el número de guía no es un carrito.",
+      "usedByFuse": false,
+      "evidence": "sondaReadonly 2026-11-24 20:52Z"
+    },
+    {
+      "id": "attempt-shipping-records-remito",
+      "purpose": "RECUPERACIÓN #1731: intento de listado de shipping-records filtrado por remito.",
+      "method": "GET",
+      "url": "https://service-registro-envios-prod.olvacourier.com/v1/shipping-records?remito=46003746-26",
+      "requestShape": { "headers": { "Authorization": "Bearer <MASKED>" } },
+      "responseSample": "{\"status\":404,\"type\":\"about:blank\",\"title\":\"No encontrado\",\"detail\":\"The route v1/shipping-records could not be found.\",\"instance\":\"https://service-registro-envios-prod.olvacourier.com/v1/shipping-records?remito=46003746-26\",\"timestamp\":\"2026-11-24T20:52:42.282712Z\"}",
+      "httpStatus": 404,
+      "whatItVerifies": "No hay colección shipping-records (solo rutas anidadas a cart), es decir: no existe búsqueda por remito.",
+      "usedByFuse": false,
+      "evidence": "sondaReadonly 2026-11-24 20:52Z"
+    },
+    {
+      "id": "attempt-presale-by-guide",
+      "purpose": "RECUPERACIÓN #1731: intento de reabrir la preventa/orden de servicio por guía.",
+      "method": "GET",
+      "url": "https://service-registro-envios-prod.olvacourier.com/v1/presale/46003746-26",
+      "requestShape": { "headers": { "Authorization": "Bearer <MASKED>" } },
+      "responseSample": "{\"status\":500,\"type\":\"about:blank\",\"title\":\"Error interno del servidor\",\"detail\":\"Ocurrió un error interno inesperado.\",\"instance\":\"…/v1/presale/46003746-26\",\"timestamp\":\"2026-11-24T20:52:42.938897Z\"}",
+      "httpStatus": 500,
+      "whatItVerifies": "No es una vía de consulta (la ruta real es POST /v1/presale/generate con cart_id).",
+      "usedByFuse": false,
+      "evidence": "sondaReadonly 2026-11-24 20:52Z"
+    },
+    {
+      "id": "attempt-labels-pdf-path",
+      "purpose": "RECUPERACIÓN #1731: intento de descarga directa del PDF por patrón de URL /labels/{guia}.pdf (forma que sugiere la spec ARQ-OLVA-001 §4.1).",
+      "method": "GET",
+      "url": "https://registrodeenvios.olvacourier.com/labels/46003746-26.pdf · https://registrodeenvios.olvacourier.com/labels/01433489-26.pdf (ejemplo propio de Olva) · https://tracking.olvacourier.com/labels/46003746-26.pdf",
+      "requestShape": { "headers": { "User-Agent": "Mozilla/5.0" } },
+      "responseSample": "registrodeenvios /labels/46003746-26.pdf → HTTP 200 · Content-Type: text/html; charset=UTF-8 · 14793 bytes (shell Angular de la SPA: <!doctype html>…<base href=\"/\">) — registrodeenvios /labels/01433489-26.pdf → HTTP 200 · text/html · 14793 bytes (mismo shell, NO es PDF) — tracking /labels/46003746-26.pdf → HTTP 404 · text/html · 23100 bytes",
+      "httpStatus": "200 (SPA fallback, sin PDF) / 404",
+      "whatItVerifies": "Ese patrón de URL no existe: la SPA devuelve su propio HTML para cualquier ruta (incluso para el ejemplo de Olva 01433489-26) y el portal de tracking responde 404.",
+      "usedByFuse": false,
+      "evidence": "sondaReadonly 2026-11-24 20:53Z"
+    },
+    {
+      "id": "fuse-courier-document-olva",
+      "purpose": "Botón «Descargar documento de la courier (PDF)» de FUSE: sirve lo que quedó persistido en orders_journal.shipping_document_url.",
+      "method": "GET",
+      "url": "http://localhost:3010/api/shipping/shipments/%23{orden}/courier-document",
+      "requestShape": { "headers": { "Cookie": "<JWT de sesión FUSE — no registrado>" } },
+      "responseSample": "#1731 → HTTP 404 {\"message\":\"OLVA_DOCUMENT_UNAVAILABLE: la guía 46003746-26 no tiene documento persistido de la courier.\",\"error\":\"Not Found\",\"statusCode\":404} · #1727 → HTTP 200 · Content-Type: application/pdf · Content-Disposition: inline; filename=\"olva-46003610-26.pdf\" · Content-Length: 4085 (bytes %PDF-1.7, 1 página, Title \"Rotulo\")",
+      "httpStatus": "404 (#1731, documento perdido) / 200 (#1727, íntegro)",
+      "whatItVerifies": "El mecanismo funciona (#1727 se sirve completo); lo que falta en #1731 es la COLUMNA vacía (ver documentStorage.rootCause), no un error de URL.",
+      "usedByFuse": true,
+      "evidence": "sonda en vivo 2026-11-24 20:51Z + grabado:/tmp/t28-doc-headers.txt (#1731 servía 4061 B el 2026-11-24 17:02:02 GMT)"
+    },
+    {
+      "id": "fuse-courier-document-shalom",
+      "purpose": "Mismo botón para Shalom: OSE id persistido → POST /rotulo/token → GET /rotulo/pdf/{ose}?token=… con la sesión del servidor.",
+      "method": "GET",
+      "url": "http://localhost:3010/api/shipping/shipments/%231732/courier-document",
+      "requestShape": { "headers": { "Cookie": "<JWT de sesión FUSE — no registrado>" } },
+      "responseSample": "HTTP 404 {\"message\":\"SHALOM_LABEL_TOKEN_UNAVAILABLE: el portal no devolvió token/URL del rótulo para el OSE 108614515 de la guía 105143111 (Su sesión expiró. Recargue la página e intente de nuevo.)\",\"error\":\"Not Found\",\"statusCode\":404}",
+      "httpStatus": 404,
+      "whatItVerifies": "La sesión Shalom del servidor está vencida (hoy temprano funcionó: 536 269 bytes según apps/api/docs/shalom-endpoints-catalogo.md fila 13). El PDF NO está cacheado: solo se sirve con sesión viva.",
+      "usedByFuse": true,
+      "evidence": "sonda en vivo 2026-11-24 20:51Z"
+    },
+    {
+      "id": "fuse-shalom-session-capture",
+      "purpose": "Refresco de sesión Shalom con Playwright (intento ÚNICO autorizado para recuperar el documento de #1732).",
+      "method": "POST",
+      "url": "http://localhost:3010/api/shipping/couriers/shalom-session/capture",
+      "requestShape": { "body": { "headed": false }, "headers": { "Cookie": "<JWT de sesión FUSE — no registrado>" }, "auth": "JwtAuthGuard (rol admin)" },
+      "responseSample": "{\"ok\":false,\"message\":\"No se pudo completar la conexión con Shalom desde FUSE. Inténtalo de nuevo.\",\"suggestion\":\"Si Shalom rechazó la verificación automática, prueba con «Abrir navegador para iniciar sesión» o conecta la sesión a mano.\"}",
+      "httpStatus": 200,
+      "whatItVerifies": "La captura automática fue rechazada (reCAPTCHA del portal; tampoco hay CAPTCHA_SOLVER_API_KEY): sin sesión refrescada, GET …/#1732/courier-document sigue en 404. shalom-105143111.pdf NO se pudo guardar.",
+      "usedByFuse": true,
+      "evidence": "sonda en vivo 2026-11-24 20:54Z"
+    },
+    {
+      "id": "olva-tracking-portal-orden-de-tracking",
+      "purpose": "Portal PÚBLICO de tracking de Olva, vista «Orden de tracking» (server-side render: devuelve la variable OlvaOrder en el HTML).",
+      "method": "GET",
+      "url": "https://tracking.olvacourier.com/orden-de-tracking/?q={remito}-{año}",
+      "requestShape": { "query": "q = 46003746-26 | 46003746-2026 | 46003610-26 | 01433489-26 | (sin q)", "auth": "pública" },
+      "responseSample": "q=46003746-26 → var OlvaOrder = {\"numero\":\"46003746\",\"emision\":\"26\",\"display\":\"46003746-26\",\"orderData\":{\"serviceOrder\":\"26-46003746\",\"shipments\":[]},\"errorMsg\":\"\",\"ajaxurl\":\"https://tracking.olvacourier.com/wp-admin/admin-ajax.php\"} · q=46003746-2026 → MISMO resultado (normaliza a 46003746-26, shipments:[]) · q=46003610-26 (control FUSE) → {\"numero\":\"46003610\",…,\"shipments\":[]} · q=01433489-26 (EJEMPLO PROPIO de Olva en su documentación/bruno) → {\"numero\":\"01433489\",\"emision\":\"26\",\"display\":\"01433489-26\",\"orderData\":{\"serviceOrder\":\"26-01433489\",\"shipments\":[]},\"errorMsg\":\"\",…} · sin q → {\"numero\":\"\",\"emision\":\"\",\"display\":\"\",\"orderData\":null,\"errorMsg\":\"\",\"ajaxurl\":…}",
+      "httpStatus": 200,
+      "whatItVerifies": "El tracker público devuelve shipments:[] para TODA guía probada — las de FUSE y el remito de ejemplo 01433489-26 de la propia Olva. No es un error de URL de FUSE.",
+      "usedByFuse": "no directamente (FUSE sondea su admin-ajax, ver olva-admin-ajax-get-tracking)",
+      "evidence": "grabado:/tmp/trk_q.html, /tmp/trk_4610.html, /tmp/trk_bare.html (2026-11-24) + sondasReadonly 2026-11-24 20:49Z (-2026, ejemplo, control)"
+    },
+    {
+      "id": "olva-tracking-portal-root",
+      "purpose": "Portal PÚBLICO de tracking de Olva, vista raíz (?q=…) — server-side render de la variable OlvaTracking.",
+      "method": "GET",
+      "url": "https://tracking.olvacourier.com/?q={remito}-{año}",
+      "requestShape": { "query": "q = 46003746-26 | 01433489-26", "auth": "pública" },
+      "responseSample": "q=46003746-26 → var OlvaTracking = {\"hasQuery\":\"1\",\"queryType\":\"remito\",\"tracking\":\"46003746\",\"emision\":\"26\",\"display\":\"46003746-26\",\"trackingData\":null,\"errorMsg\":\"No se encontró información para el criterio proporcionado.\"} · q=01433489-26 (ejemplo de Olva) → MISMO errorMsg con trackingData:null · q=46003610-26 (control) → mismo resultado (grabado /tmp/olvq.html)",
+      "httpStatus": 200,
+      "whatItVerifies": "«No se encontró información para el criterio proporcionado» para cualquier remito, incluido el ejemplo documentado por Olva.",
+      "usedByFuse": false,
+      "evidence": "sondasReadonly 2026-11-24 20:49Z + grabado:/tmp/trk_root_q.html y /tmp/olvq.html"
+    },
+    {
+      "id": "olva-admin-ajax-get-tracking",
+      "purpose": "Endpoint REAL que usa el JavaScript del portal de tracking (y FUSE como 2.ª fuente del adaptador): admin-ajax `olva_get_tracking`.",
+      "method": "GET",
+      "url": "https://tracking.olvacourier.com/wp-admin/admin-ajax.php?action=olva_get_tracking&emision={aa}&tracking={remito}",
+      "requestShape": { "query": "action=olva_get_tracking, emision=26, tracking=46003746 | 46003610 | 01433489", "auth": "pública" },
+      "responseSample": "tracking=46003746 → {\"success\":false,\"data\":{\"msg\":\"No se encontró información para el criterio proporcionado.\"}} (HTTP 200) · tracking=46003610 → idem (HTTP 200) · tracking=01433489 (ejemplo de Olva) → idem (HTTP 200)",
+      "httpStatus": 200,
+      "whatItVerifies": "La API pública de tracking responde 200 PERO success:false para toda guía, incluido el ejemplo de la propia Olva: el tracker público de Olva está vacío (dato del lado de Olva).",
+      "usedByFuse": true,
+      "evidence": "sondasReadonly 2026-11-24 20:50Z + grabado:/tmp/trk_main.js (ajaxurl del portal) + código:olva-shipping.adapter.ts trackShipment()"
+    },
+    {
+      "id": "tracking-peru-v1-tracking",
+      "purpose": "Gateway documentado api.tracking-peru.com: tracking individual/masivo (spec ARQ-OLVA-001 §1.1/§1.2, bruno 03-tracking).",
+      "method": "GET / POST",
+      "url": "https://api.tracking-peru.com/v1/tracking?carrier=olva&number=46003746-26 · https://api.tracking-peru.com/v1/tracking (sin query) · https://api.tracking-peru.com/v1/tracking/bulk (POST)",
+      "requestShape": "GET query {carrier:olva, number} · POST {\"carrier\":\"olva\",\"tracking_numbers\":[\"46003746-26\"]} · headers Accept: application/json",
+      "responseSample": "GET /v1/tracking?carrier=olva&number=46003746-26 → {\"error\":{\"code\":\"unauthorized\",\"message\":\"falta X-API-Key\",\"request_id\":\"01M87N9RQ218BNXDJSJTXKY61Y\"}} (HTTP 401) · GET /v1/tracking (sin query) → mismo 401 · POST /v1/tracking/bulk → mismo 401",
+      "httpStatus": 401,
+      "whatItVerifies": "SIN X-API-Key ese gateway está cerrado (en la tarea anterior se anotó «404»; la sonda de hoy observa 401 con falta de X-API-Key). FUSE no tiene esa clave → no puede usar este tracking.",
+      "usedByFuse": false,
+      "evidence": "sondasReadonly 2026-11-24 20:50-20:53Z"
+    },
+    {
+      "id": "tracking-peru-v1-shipments-quote",
+      "purpose": "Cotizador documentado POST /v1/shipments/quote del gateway (spec §3.1, bruno 02-cotizador).",
+      "method": "POST",
+      "url": "https://api.tracking-peru.com/v1/shipments/quote",
+      "requestShape": "{\"carrier\":\"olva\",\"origin\":{…},\"destination\":{…},\"packages\":[…]} (bruno 02-cotizador/post-quote.bru)",
+      "responseSample": "{\"error\":{\"code\":\"unauthorized\",\"message\":\"falta X-API-Key\",\"request_id\":\"01M87NA3C18PYRX6157DZDCR7Y\"}}",
+      "httpStatus": 401,
+      "whatItVerifies": "El cotizador documentado es inalcanzable sin clave: por eso FUSE cotiza con el cotizador público de la web (olva-official-quote-cotizador).",
+      "usedByFuse": false,
+      "evidence": "sondaReadonly 2026-11-24 20:53Z + código:olva-official-quote.ts (comentario T28)"
+    },
+    {
+      "id": "tracking-peru-v1-agencies",
+      "purpose": "Padrón de agencias (433 puntos) del gateway documentado (spec §2.1, bruno 01-agencias).",
+      "method": "GET",
+      "url": "https://api.tracking-peru.com/v1/agencies?carrier=olva&page=1&per_page=2",
+      "requestShape": { "query": "carrier, page, per_page (sin auth)", "headers": { "Accept": "application/json" } },
+      "responseSample": "{\"agencies\":[{\"carrier\":\"olva\",\"id\":\"86\",\"name\":\"ACOBAMBA (HCV) - AV MANUEL CANDAMO  NRO 620 CERCADO  ACOBAMBA\",\"location\":{\"address\":\"AV MANUEL CANDAMO  NRO 620 CERCADO  ACOBAMBA\",\"department\":\"HUANCAVELICA\",\"province\":\"ACOBAMBA\",\"district\":\"ACOBAMBA\",\"ubigeo\":\"090201\",\"structured\":true},\"ubigeo_le…",
+      "httpStatus": 200,
+      "whatItVerifies": "Los datos PÚBLICOS del gateway (agencias) sí responden sin clave; solo tracking/quote exigen X-API-Key.",
+      "usedByFuse": false,
+      "evidence": "sondaReadonly 2026-11-24 20:53Z"
+    },
+    {
+      "id": "fuse-tracking-olva",
+      "purpose": "Tarjeta «Seguimiento del envío» de FUSE para guías Olva (rama olva de shipping.controller).",
+      "method": "GET",
+      "url": "http://localhost:3010/api/shipping/shipments/%23{orden}/tracking",
+      "requestShape": { "headers": { "Cookie": "<JWT de sesión FUSE — no registrado>" } },
+      "responseSample": "#1731 → {\"available\":false,\"orderNumber\":\"#1731\",\"carrier\":\"olva\",\"guideNumber\":\"46003746-26\",\"reason\":\"sin_datos_de_la_courier\"} (HTTP 200) · #1727 → {\"available\":false,\"orderNumber\":\"#1727\",\"carrier\":\"olva\",\"guideNumber\":\"46003610-26\",\"reason\":\"sin_datos_de_la_courier\"} (HTTP 200) · log del servidor: [OlvaShippingAdapter] [OLVA] Sin datos de tracking para 46003610-26: no se muestra seguimiento.",
+      "httpStatus": 200,
+      "whatItVerifies": "FUSE responde available:false con motivo honesto porque Olva no devuelve eventos — NO oculta datos que existan. La cadena interna del adaptador probó /v1/tracking (401/404) y admin-ajax (success:false).",
+      "usedByFuse": true,
+      "evidence": "sondas en vivo 2026-11-24 20:55Z + grabado:/tmp/fuse_api.log"
+    },
+    {
+      "id": "probe-registrodeenvios-spa-api",
+      "purpose": "HIPOTESIS del usuario («Olva tiene demasiados URLs»): ¿la SPA de emisión expone una consulta/etiqueta por remito?",
+      "method": "GET",
+      "url": "https://registrodeenvios.olvacourier.com/v1/shipping-records/cart/46003746-26/label · https://registrodeenvios.olvacourier.com/shipment-record/step/1 y /step/3 (grabado)",
+      "requestShape": { "auth": "pública (sin sesión de carrito)" },
+      "responseSample": "/v1/shipping-records/cart/46003746-26/label → HTTP 200 · Content-Type: text/html (shell Angular <!doctype html>…<base href=\"/\">, sin PDF) · /shipment-record/step/3 → HTTP 200 pero redirige a la portada (grabado /tmp/olva_probe_out.json: «¡Buenas tardes! ¿Qué enviamos hoy?…»)",
+      "httpStatus": "200 (SPA fallback, sin datos)",
+      "whatItVerifies": "La SPA no guarda historial consultable: sus rutas REST reales viven en service-registro-envios-prod (ver olva-label-by-cart) y son por carrito.",
+      "usedByFuse": false,
+      "evidence": "sondaReadonly 2026-11-24 20:54Z + grabado:/tmp/olva_probe_out.json"
+    },
+    {
+      "id": "probe-olvaexpress-pe",
+      "purpose": "HIPOTESIS del usuario: ¿olvaexpress.pe (familia olvaexpress) permite rastrear/remito público?",
+      "method": "GET",
+      "url": "https://olvaexpress.pe/",
+      "requestShape": { "headers": { "User-Agent": "Mozilla/5.0" }, "followRedirects": true },
+      "responseSample": "HTTP 200 con URL FINAL https://atc.olvaexpress.pe/user/login (portal de login de clientes; links: /atc/user/login, /atc/user/register, /atc/user/recover, /atc/coordinacion; sin buscador público; 19 250 bytes de HTML de login)",
+      "httpStatus": 200,
+      "whatItVerifies": "olvaexpress.pe NO tiene consulta pública de remitos: deriva al login del portal ATC. Ahí no se puede buscar 46003746-26 sin cuenta.",
+      "usedByFuse": false,
+      "evidence": "sondaReadonly 2026-11-24 20:47Z + grabado:/tmp/atc_root.html"
+    },
+    {
+      "id": "probe-api-olvaexpress-pe",
+      "purpose": "HIPOTESIS del usuario: ¿el API interna de Olva Express expone tracking/consulta por remito?",
+      "method": "GET",
+      "url": "https://api.olvaexpress.pe/ · /v1/tracking?number=46003746-26 · /tracking?number=46003746-26 · /envios/46003746-26",
+      "requestShape": { "headers": { "Accept": "application/json" } },
+      "responseSample": "/ → HTTP 500 {\"error\":\"Ha ocurrido un error\",\"details\":\"Too few arguments to function App\\Handler\\HomePageHandler::__construct(), 0 passed in …/api/vendor/mezzio/mezzio/src/MiddlewareContainer.php on line 57 and at least 2 expected\"} · /v1/tracking?number=… → HTTP 404 \"Cannot GET https://api.olvaexpress.pe/v1/tracking?number=46003746-26\" · /tracking?number=… → HTTP 404 · /envios/46003746-26 → HTTP 404",
+      "httpStatus": "500 (raíz) / 404 (las 3 rutas adivinadas)",
+      "whatItVerifies": "Ninguna ruta pública de ese API devuelve la guía; es un servicio interno (Mezzio/PHP) sin endpoint de tracking público conocido.",
+      "usedByFuse": false,
+      "evidence": "sondasReadonly 2026-11-24 20:48Z"
+    },
+    {
+      "id": "probe-wap-extranet-consulta",
+      "purpose": "HIPOTESIS del usuario: consulta de envío por remito en la extranet OlvaERP (wap) con la sesión del servidor.",
+      "method": "GET",
+      "url": "https://wap.olvacourier.com/OlvaERP-Extranet/ · https://wap.olvacourier.com/OlvaERP-Extranet/atencionCliente/reimpresionFacE.xhtml",
+      "requestShape": { "headers": { "User-Agent": "Mozilla/5.0" }, "auth": "sin sesión (la JSESSIONID vive SOLO dentro de probeExtranet y FUSE no expone ningún proxy de consulta por remito)" },
+      "responseSample": "/OlvaERP-Extranet/ → HTTP 200 · text/html;charset=UTF-8 (pantalla de login, sin datos) · /atencionCliente/reimpresionFacE.xhtml → HTTP 404 · text/html",
+      "httpStatus": "200 (login) / 404 (ruta reimpresión de la spec §7 no existe con ese path)",
+      "whatItVerifies": "Sin una ruta conocida de «consulta por remito» y sin un endpoint de FUSE que use la sesión de la extranet, ESTE canal no permite recuperar el rótulo hoy (queda como pregunta abierta, ver openQuestions).",
+      "usedByFuse": false,
+      "evidence": "sondasReadonly 2026-11-24 20:55Z"
+    },
+    {
+      "id": "probe-wap-rotulo-token",
+      "purpose": "HIPOTESIS del usuario: la URL que el adaptador Shalom/Olva construye para rótulo por OSE en wap.",
+      "method": "GET",
+      "url": "https://wap.olvacourier.com/rotulo/token?ose=108614515",
+      "requestShape": { "headers": { "User-Agent": "Mozilla/5.0" }, "auth": "sin sesión" },
+      "responseSample": "HTTP 200 · text/html → página de error de GlassFish Server Open Source Edition 5.0 (<!DOCTYPE html … <title>GlassFish Server Open Source Edition  5.0  - Error report</title>…), sin PDF",
+      "httpStatus": 200,
+      "whatItVerifies": "Esa URL no es una descarga directa: exige el flujo con sesión/token del portal (como en Shalom). No sirve para recuperar documentos sin sesión.",
+      "usedByFuse": false,
+      "evidence": "sondaReadonly 2026-11-24 20:55Z + código:olva-shipping.adapter.ts getLabelUrl()"
+    }
+  ],
+  "documentStorage": {
+    "whereFuseStoresIt": "orders_journal.shipping_document_url (columna añadida con SQL plano; el cliente Prisma no la conoce). Olva guarda el PDF como data URI (data:application/pdf;base64,…, tal cual lo devolvió la courier); Shalom guarda la ruta proxieda /api/shipping/shipments/{orden}/courier-document y pide el rótulo con sesión viva cada vez.",
+    "writePath": "apps/api/src/modules/shipping/flow-actions/guide-persistence.ts → persistGuideRecord() (UPDATE + SELECT de confirmación: FUSE responde SIEMPRE lo que quedó persistido, no el eco del request).",
+    "readPath": "GET /api/shipping/shipments/{orden}/courier-document (apps/api/src/modules/shipping/infrastructure/shipping.controller.ts courierDocument()) → sirve data URI decodificado o descarga URL pública, con magic bytes %PDF verificados. UI: botón «Descargar documento de la courier (PDF)» en /sales/view.",
+    "currentState2026_11_24": [
+      { "order": "#1727", "guide": "46003610-26", "carrier": "olva", "shipping_document_url_len": 5476, "state": "ÍNTEGRO (data URI)" },
+      { "order": "#1731", "guide": "46003746-26", "carrier": "olva", "shipping_document_url_len": 0, "state": "PERDIDO (vacío) — DATA LOSS" },
+      { "order": "#1732", "guide": "105143111", "carrier": "shalom", "shipping_document_url_len": 46, "state": "URL proxieda; el PDF depende de la sesión Shalom (vencida hoy)" }
+    ],
+    "rootCause": {
+      "what": "shipping_document_url de #1731 quedó en NULL (0 chars) aunque la emisión devolvió data:application/pdf;base64,… y el endpoint lo sirvió (4061 B, 3 páginas) a las 17:02:02 GMT del 2026-11-24.",
+      "mechanism": "register-guide (registro manual) escribe shipping_document_url = COALESCE(body.documentUrl, NULL): cuando un e2e registra una guía SIN documento, el UPDATE pisa el PDF con NULL. El spec guide-card-manual-register.spec.ts oculta la guía real de #1731, registra TEST-REG-0001 vía POST /register-guide (→ NULL) y su snapshot/restore SOLO cubría 5 columnas (carrier, guide, security, source, emitted): al restaurar en afterAll devolvía la guía 46003746-26 pero NO el documento → pérdida PERMANENTE. #1727 sobrevivió porque ningún spec registra guía manual sobre él (su data URI de 5476 chars sigue intacto).",
+      "whyTheKillDoesNotMatterHere": "El restore de afterAll SÍ corrió (la guía volvió): el fallo fue que el snapshot no incluía la columna, no un run interrumpido. Aun así, los helpers ahora restauran en try/finally a nivel de test."
+    },
+    "preventionApplied": [
+      "apps/api register-guide.flow-action.ts: NUNCA destruye un documento persistido sin sustituto — se conserva si la guía registrada es la MISMA o si no hay guía persistida (estado oculto); se limpia SOLO si la guía es distinta (el PDF viejo ya no corresponde). Auditoría GUIDE_REGISTERED_MANUALLY ahora incluye documentUrlKept.",
+      "tests: 3 casos nuevos en guide-flow-actions.spec.ts (misma guía conserva, guía oculta conserva, guía distinta limpia).",
+      "apps/web/e2e: snapshot/restore de guía COMPLETO (carrier, guide, security, source, emitted, shipping_document_url, shipping_ose_id) en guide-card-manual-register, sales-detail-flow, demo-flujo-completo, sales-flow-actions y t19-priority-fixes; restore en try/finally a nivel de test (donde el test muta) y GUARD en afterAll que FALLA el suite si el documento/guía no vuelven íntegros.",
+      "oclusión de la ocultamiento: hideGuideCols() ya no nula shipping_document_url/shipping_ose_id al ocultar la guía (ocultar guía ≠ borrar PDF)."
+    ],
+    "files": [
+      {
+        "path": "apps/api/docs/documentos-courier/olva-46003610-26.pdf",
+        "status": "GUARDADO",
+        "bytes": 4085,
+        "pages": 1,
+        "title": "Rotulo",
+        "producer": "dompdf 3.1.5 + CPDF",
+        "creationDate": "2026-11-21 16:18:52 -05",
+        "source": "decodificado del data URI persistido de #1727"
+      },
+      {
+        "path": "apps/api/docs/documentos-courier/olva-46003746-26.pdf",
+        "status": "NO RECUPERABLE — no se creó el archivo",
+        "reason": "Sin endpoint de re-descarga por guía/remito (ver intentos attempt-*). El PDF solo existía en memoria de la emisión y en la columna que se puso en NULL."
+      },
+      {
+        "path": "apps/api/docs/documentos-courier/shalom-105143111.pdf",
+        "status": "NO DISPONIBLE — no se creó el archivo",
+        "reason": "La sesión Shalom está vencida (GET …/#1732/courier-document → 404 SHALOM_LABEL_TOKEN_UNAVAILABLE) y el intento único de refresco (POST /couriers/shalom-session/capture) fue rechazado (ver fuse-shalom-session-capture). Con sesión viva el portal sí lo sirvió hoy: 536 269 bytes (shalom-endpoints-catalogo.md fila 13)."
+      }
+    ],
+    "recoveryAttemptsVerbatim": [
+      "GET service-registro-envios-prod/v1/shipping-records/46003746-26/label → 404 \"The route v1/shipping-records/46003746-26/label could not be found.\"",
+      "GET …/v1/shipping-records/46003746-26 → 404 \"The route v1/shipping-records/46003746-26 could not be found.\"",
+      "GET …/v1/shipping-records?remito=46003746-26 → 404 \"The route v1/shipping-records could not be found.\"",
+      "GET …/v1/cart/46003746-26 → 404 \"No se encontró el carrito para la sesión 46003746-26\"",
+      "GET …/v1/presale/46003746-26 → 500 \"Ocurrió un error interno inesperado.\"",
+      "GET registrodeenvios.olvacourier.com/labels/46003746-26.pdf → 200 text/html 14793 B (shell de la SPA, NO PDF); /labels/01433489-26.pdf (ejemplo de Olva) → igual",
+      "GET tracking.olvacourier.com/labels/46003746-26.pdf → 404",
+      "GET tracking.olvacourier.com/wp-admin/admin-ajax.php?action=olva_get_tracking&emision=26&tracking=46003746 → 200 {\"success\":false,…}",
+      "GET api.tracking-peru.com/v1/tracking?carrier=olva&number=46003746-26 → 401 falta X-API-Key",
+      "Extranet wap: sin sesión (las credenciales viven en el runtime del servidor y FUSE no expone consulta por remito) → 200 login / 404 ruta reimpresión"
+    ],
+    "conclusion": "El documento emitido de #1731 es IRRECUPERABLE por endpoints públicos/registrados. La única vía sería un rótulo reimpreso desde la extranet corporativa con sesión (consulta por remito aún no implementada) o pedirle a Olva el PDF por número de guía. La solución aplicada es PREVENCIÓN (arriba)."
+  },
+  "webVsApi": {
+    "question": "¿Por qué las guías no se ven en la web pública de Olva si sí se ven desde FUSE/«Olva» interno?",
+    "answer": "NO es un error de URL de FUSE: el tracker PÚBLICO de Olva devuelve vacío para TODA guía, incluido el remito de ejemplo que usa la propia Olva (01433489-26, presente en su bruno/spec). Las 3 superficies dan lo mismo: (1) SPA /orden-de-tracking/?q= → orderData.shipments:[]; (2) SPA /?q= → errorMsg «No se encontró información para el criterio proporcionado»; (3) su API real admin-ajax olva_get_tracking → 200 {success:false}. FUSE, al no recibir eventos, responde available:false + reason «sin_datos_de_la_courier» (honesto: no pinta tarjeta con datos inventados). Donde SÍ se ve el estado real es en FUSE (listado, tarjeta guía, rótulo PDF) y en la extranet/portal internos de Olva (con sesión de la courier).",
+    "sondasComparativas": [
+      "FUSE GET /api/shipping/shipments/#1731/tracking → 200 {available:false, reason:'sin_datos_de_la_courier'}",
+      "Olva admin-ajax olva_get_tracking (46003746/26, 46003610/26, 01433489/26) → 200 success:false en los tres",
+      "Olva SPA orden-de-tracking (46003746-26, 46003746-2026, 46003610-26, 01433489-26) → 200 shipments:[] en los cuatro",
+      "Olva SPA raíz (?q=46003746-26 y ?q=01433489-26) → 200 errorMsg «No se encontró información…»",
+      "gateway api.tracking-peru.com/v1/tracking → 401 falta X-API-Key"
+    ],
+    "urlFamiliesOlva": [
+      { "host": "www.olvacourier.com", "whatLivesThere": "Web corporativa + COTIZADOR público (wp-admin/admin-ajax.php?action=olva_calculate_shipping / olva_get_ubigeos, sin auth). Es el cotizador que usa FUSE." },
+      { "host": "tracking.olvacourier.com", "whatLivesThere": "Portal PÚBLICO de tracking (SPA con render server-side: OlvaOrder/OlvaTracking) + su propio wp-admin/admin-ajax.php (olva_get_tracking). Hoy devuelve vacío para toda guía." },
+      { "host": "registrodeenvios.olvacourier.com", "whatLivesThere": "SPA Angular de emisión 1-click (pasos de envío, pago, «Rastrear envío» → tracking.olvacourier.com). Sin historial consultable; cualquier ruta desconocida devuelve su shell (200 HTML)." },
+      { "host": "service-registro-envios-prod.olvacourier.com", "whatLivesThere": "REST del registro oficial (token, cart, geo, ubigeos, label por cartId). ES el que usa FUSE para emitir y para el rótulo." },
+      { "host": "wap.olvacourier.com", "whatLivesThere": "Extranet corporativa OlvaERP (JSF login.xhtml, JSESSIONID) + páginas de rótulo/voucher por OSE con sesión. Requiere credenciales de la courier." },
+      { "host": "api.tracking-peru.com", "whatLivesThere": "Gateway documentado (bruno/spec): /v1/agencies público; /v1/tracking, /v1/tracking/bulk y /v1/shipments/quote exigen X-API-Key (401 hoy)." },
+      { "host": "olvaexpress.pe → atc.olvaexpress.pe", "whatLivesThere": "Portal de clientes ATC (login/register/recover/coordinación). Sin consulta pública de remitos." },
+      { "host": "api.olvaexpress.pe", "whatLivesThere": "API interna Mezzio/PHP de Olva Express: raíz 500, rutas de tracking adivinadas 404. Sin superficie pública conocida." }
+    ],
+    "brunoCollection": "bruno/olva-courier/ en la raíz del monorepo (environments + 01-agencias, 02-cotizador, 03-tracking, 04-emision-guias, 05-extranet): define el contrato documentado; los valores de OLVA_USER/OLVA_PASSWORD salen de process.env y NUNCA se registran."
+  },
+  "senderIdentity": {
+    "what": "El bloque ENVIA de la etiqueta/rótulo Olva (y los campos remitente_* de Shalom) sale SOLO de la config FUSE_SENDER_* del runtime del servidor: FUSE_SENDER_NAME, FUSE_SENDER_DOCUMENT y FUSE_SENDER_PHONE (obligatorios; vacío en blanco NO cuenta) + FUSE_SENDER_LAST_NAME / FUSE_SENDER_MIDDLE_NAME (opcionales, se envían vacíos si faltan). NO existe FUSE_SENDER_ADDRESS: ninguno de los dos endpoints recibe dirección del remitente (el origen de Olva es la sede real del catálogo, no identidad del remitente).",
+    "incident": "Guía real Olva 46003610-26 (2026-11-24): los defaults de desarrollo salieron IMPRESOS en el documento de la courier — «ENVIA: FUSE APPAREL · RUC/DNI: 20601234567 · TELÉFONO: 969165044». Fuentes del default: emit-guide.flow-action.ts (FUSE_SENDER_DOCUMENT || '20601234567', FUSE_SENDER_PHONE || '969165044'), shalom-shipping.adapter.ts (FUSE_SENDER_NAME || 'FUSE APPAREL') y olva-shipping.adapter.ts (firstNames: 'FUSE APPAREL' hardcodeado como fallback del carrito).",
+    "fix": "Nuevo módulo apps/api/src/shared/config/fuse-sender-identity.ts: resolveSenderIdentity() exige FUSE_SENDER_* y, si falta cualquier obligatorio, devuelve FUSE_SENDER_CONFIG_MISSING («Falta configurar el remitente real de FUSE (FUSE_SENDER_*): no se emiten guías con datos inventados. Faltan: …») ANTES de la primera llamada a la courier — en los tres puntos de emisión: emit-guide.flow-action (400 BadRequest, patrón de SHALOM_CATEGORY_NOT_ALLOWED), adaptador Olva (registro y ruta legacy) y adaptador Shalom (save y bulk). Cero defaults: los campos del payload salen del ENV, no del input del caller. Pruebas: guide-flow-actions.spec / olva-shipping.adapter.spec / shalom-shipping.adapter.spec (RED→GREEN; suite completa 47 suites / 421 tests verdes).",
+    "fieldsSent": {
+      "olvaRegistry": "POST /v1/cart → person: document_type (DERIVADO del documento real configurado), document_number, first_names, last_name, phone, email=null (el origen es la sede real del catálogo, no identidad del remitente)",
+      "olvaLegacy": "POST /shipments → sender: document_number, phone",
+      "shalom": "POST /envia_ya/service_order/save → remitente_nombre, remitente_apellido_paterno, remitente_apellido_materno, remitente_documento, remitente_telefono (createShipmentBulk: sender_document, sender_phone)"
+    },
+    "evidence": "código: apps/api/src/shared/config/fuse-sender-identity.ts (guard) + specs RED→GREEN; etiqueta impresa con el incidente: apps/api/docs/documentos-courier/olva-46003610-26.pdf (bloque ENVIA). Cero emisiones nuevas en esta tarea."
+  },
+  "openQuestions": [
+    "¿Olva tiene algún endpoint (o página de la extranet) para RE-DESCARGAR el rótulo por número de guía/remito? Sin eso, un PDF perdido no se recupera. Pregunta para el soporte de Olva.",
+    "¿Persistir el cartId (session_id) de la emisión en FUSE (p. ej. shipping_ose_id es TEXT y está libre para Olva) permitiría re-pedir GET /v1/shipping-records/cart/{cartId}/label después? Requiere validar cuánto vive un carrito en el registro (propuesta, NO implementada en esta tarea).",
+    "¿El portal público de Olvaindexa recién las guías o está caído? Devuelve vacío incluso para su propio ejemplo 01433489-26 (comportamiento observado el 2026-11-24).",
+    "¿Existe X-API-Key para api.tracking-peru.com? Desbloquearía /v1/tracking y /v1/shipments/quote (hoy 401).",
+    "¿La extranet OlvaERP tiene consulta de envío por remito reutilizable por FUSE? Requeriría un endpoint de servidor que use OLVA_USER/OLVA_PASSWORD (credenciales que esta tarea no leyó por política).",
+    "El ejemplo de bruno para POST /v1/shipments usa payment_mode=DESTINATION, incompatible con la política prepagada de FUSE (STORE/ONLINE): si algún día se usa ese endpoint, el ejemplo debe corregirse."
+  ]
+}

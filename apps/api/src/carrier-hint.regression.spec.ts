@@ -1,0 +1,94 @@
+import { ADD_ONLY_SCHEMA_DDL } from './shared/infrastructure/prisma.service';
+import {
+  extractClientInfo,
+  IngestBsaleDocumentUseCase,
+} from './modules/sales/application/use-cases/ingest-bsale-document.use-case';
+import { PrismaOrderJournalRepository } from './modules/sales/infrastructure/prisma-order-journal.repository';
+import { ShipmentMapperService } from './modules/shipping/infrastructure/shipment-mapper.service';
+
+describe('persisted carrier hint regression probes', () => {
+  it('adds the nullable hint column and extracts trimmed/blank AGENCIA values', () => {
+    expect(
+      ADD_ONLY_SCHEMA_DDL[0].match(/ADD COLUMN IF NOT EXISTS customer_carrier_hint TEXT/g),
+    ).toHaveLength(1);
+    expect(
+      extractClientInfo({} as any, [
+        { dynamicAttribute: { name: 'AGENCIA' }, value: ' OLVA ' },
+      ]).customerCarrierHint,
+    ).toBe('OLVA');
+    expect(
+      extractClientInfo({} as any, [{ name: 'AGENCIA', value: '  ' }]).customerCarrierHint,
+    ).toBeNull();
+  });
+
+  it('persists an AGENCIA-only hint during ingestion', async () => {
+    const repo = {
+      findByBsaleDocumentId: jest.fn().mockResolvedValue(null),
+      createOrderWithLines: jest.fn().mockResolvedValue({ id: 'j1' }),
+      saveContactFields: jest.fn().mockResolvedValue(undefined),
+    };
+    const erp = {
+      readDocumentWithAttributes: jest.fn().mockResolvedValue({
+        document: { id: 1, documentType: { id: 50 }, client: {}, details: { items: [] } },
+        rawAttributes: [{ name: 'AGENCIA', value: ' OLVA DELIVERY ' }],
+      }),
+    };
+    await new IngestBsaleDocumentUseCase(repo as any, erp as any, { write: jest.fn() } as any).execute(
+      { bsaleDocumentId: 1 },
+    );
+    expect(repo.saveContactFields).toHaveBeenCalledWith(
+      'j1',
+      expect.objectContaining({ customerCarrierHint: 'OLVA DELIVERY' }),
+    );
+  });
+
+  it('uses COALESCE for every contact assignment including the hint', async () => {
+    const $executeRaw = jest.fn().mockResolvedValue(1);
+    await new PrismaOrderJournalRepository({ $executeRaw } as any).saveContactFields('j1', {
+      customerCarrierHint: 'OLVA',
+    });
+    const [strings, ...values] = $executeRaw.mock.calls[0];
+    const sql = strings.join('?');
+    expect(sql).toContain('customer_carrier_hint = COALESCE(customer_carrier_hint');
+    expect(sql.match(/customer_carrier_hint\s*=/g)).toHaveLength(1);
+    expect(values).toEqual([null, null, null, 'OLVA', 'j1']);
+  });
+
+  it('resolves address2, then persisted hint, then variant 454', async () => {
+    const order = (id: string, n: number) => ({
+      id,
+      orderNumber: `#${n}`,
+      state: 'COMPLETED',
+      documentTypeId: 50,
+      shippingServiceVariantId: 454,
+      customerName: id,
+      customerDniRuc: '1',
+      grossTotalPen: 100,
+      createdAt: new Date('2026-01-01'),
+      updatedAt: new Date('2026-01-01'),
+    });
+    const prisma = {
+      orderJournal: {
+        findMany: jest
+          .fn()
+          .mockResolvedValue([order('a', 3), order('b', 2), order('c', 1)]),
+      },
+      $queryRaw: jest.fn((strings: any) =>
+        String(strings).includes('customer_carrier_hint')
+          ? Promise.resolve([
+              { id: 'a', customer_carrier_hint: 'OLVA' },
+              { id: 'b', customer_carrier_hint: 'OLVA DELIVERY' },
+            ])
+          : Promise.resolve([]),
+      ),
+    };
+    const destinations = {
+      getDestinations: jest.fn().mockResolvedValue({ '#3': { address2: 'SHALOM' } }),
+    };
+    const result = await new ShipmentMapperService(prisma as any, destinations as any).listShipments();
+    const byId = Object.fromEntries(result.items.map((x: any) => [x.id, x]));
+    expect(byId.a).toMatchObject({ carrier: 'shalom', customerCarrierHint: 'SHALOM' });
+    expect(byId.b).toMatchObject({ carrier: 'olva', customerCarrierHint: 'OLVA DELIVERY' });
+    expect(byId.c).toMatchObject({ carrier: 'shalom', customerCarrierHint: null });
+  });
+});

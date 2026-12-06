@@ -1,0 +1,214 @@
+# ==============================================================================
+# FUSE Control App — stack de aplicación (servidor compartido fuse-ops-prod-01)
+# ==============================================================================
+#
+# Reglas de este archivo:
+#
+# - Las imágenes se construyen FUERA del servidor y llegan ya etiquetadas con el
+#   SHA del commit (`FUSE_CONTROL_TAG`). Aquí no hay `build:` a propósito: el
+#   droplet tiene 2 vCPU y ~2.5 GB libres sin swap, y un build de este monorepo
+#   puede activar el OOM killer y llevarse por delante otro servicio.
+#
+# - Ningún puerto se publica. La única entrada es Caddy, por la red `proxy`.
+#   El backend no es alcanzable desde internet ni desde el host.
+#
+# - La base de datos vive en su propio stack (`/opt/fuse-control-db`), en la red
+#   externa `fuse-control-db-net`. Desplegar o revertir esta app nunca la toca.
+#
+# - Los servicios se llaman `fuse-control-api` / `fuse-control-web` y no `api` /
+#   `web` porque en la red `fuse-ops_proxy` YA existe el alias `web` del stack
+#   `fuse-ops`. Repetirlo haría que Caddy reparta peticiones entre los dos
+#   contenedores y rompería el sitio que hoy sirve la IP.
+#
+# - `FUSE_CONTROL_TAG` no se declara en `.env`: lo exporta `deploy.sh`. Si
+#   alguien ejecuta `docker compose` a mano, falla con un mensaje claro en vez
+#   de levantar una versión que nadie eligió.
+# ==============================================================================
+
+name: fuse-control
+
+x-logging: &logging
+  driver: json-file
+  options: {max-size: "10m", max-file: "3"}
+
+services:
+  fuse-control-api:
+    image: fuse-control-api:${FUSE_CONTROL_TAG:?ejecuta ./deploy.sh <sha>, no docker compose a mano}
+    container_name: fuse-control-api
+    restart: unless-stopped
+    environment:
+      NODE_ENV: production
+      PORT: 3001
+      # La base es externa a este stack: nombre de contenedor en la red compartida.
+      DATABASE_URL: postgresql://${POSTGRES_USER}:${POSTGRES_PASSWORD:?configura POSTGRES_PASSWORD}@fuse-control-db:5432/${POSTGRES_DB}?schema=public
+
+      # --- Shopify (tienda, stock y webhooks) ---
+      SHOPIFY_SHOP_DOMAIN: ${SHOPIFY_SHOP_DOMAIN:?configura SHOPIFY_SHOP_DOMAIN}
+      # Token estático OPCIONAL (atajo). Si está vacío, el backend canjea un
+      # token OAuth con CLIENT_ID/SECRET y lo renueva solo cada 24 h
+      # (shopify-oauth-graphql.client.ts:74-80). Verificado con HTTP 200.
+      SHOPIFY_ADMIN_TOKEN: ${SHOPIFY_ADMIN_TOKEN:-}
+      SHOPIFY_CLIENT_ID: ${SHOPIFY_CLIENT_ID:?configura SHOPIFY_CLIENT_ID}
+      SHOPIFY_CLIENT_SECRET: ${SHOPIFY_CLIENT_SECRET:?configura SHOPIFY_CLIENT_SECRET}
+      SHOPIFY_LOCATION_ID: ${SHOPIFY_LOCATION_ID:?configura SHOPIFY_LOCATION_ID}
+      SHOPIFY_WEBHOOK_SECRET: ${SHOPIFY_WEBHOOK_SECRET:?configura SHOPIFY_WEBHOOK_SECRET}
+      # Guard de escrituras de stock: "false" = solo lectura. Se activa a mano.
+      SHOPIFY_INVENTORY_WRITES_ENABLED: ${SHOPIFY_INVENTORY_WRITES_ENABLED:-false}
+
+      # --- BSale (lectura de catálogo/stock y emisión de documentos) ---
+      BSALE_API_BASE: ${BSALE_API_BASE:?configura BSALE_API_BASE}
+      BSALE_ACCESS_TOKEN: ${BSALE_ACCESS_TOKEN:?configura BSALE_ACCESS_TOKEN}
+      BSALE_OFFICE_ID: ${BSALE_OFFICE_ID:?configura BSALE_OFFICE_ID}
+      BSALE_SELLER_ID: ${BSALE_SELLER_ID:?configura BSALE_SELLER_ID}
+      BSALE_PRICE_LIST_ID: ${BSALE_PRICE_LIST_ID:?configura BSALE_PRICE_LIST_ID}
+      BSALE_PAYMENT_TYPE_ID: ${BSALE_PAYMENT_TYPE_ID:?configura BSALE_PAYMENT_TYPE_ID}
+      BSALE_DISPATCH_DEFAULT: 0
+      # Tipos de comprobante (IDs). Si se dejan vacíos, el backend los resuelve
+      # por nombre contra la instancia de BSale.
+      BSALE_DOC_TYPE_RECOJO: ${BSALE_DOC_TYPE_RECOJO:-}
+      BSALE_DOC_TYPE_ENVIO: ${BSALE_DOC_TYPE_ENVIO:-}
+      BSALE_TAX_ID: ${BSALE_TAX_ID:-}
+
+      # --- Emisión automática de ventas ---
+      # Fase 1 (ingesta): "off". Solo el valor exacto "on" habilita la emisión
+      # (el validador compara contra 'on'; cualquier otro valor la apaga).
+      EMISSION_CRON: ${EMISSION_CRON:?configura EMISSION_CRON=off en la fase de ingesta}
+      EMISSION_AUTO_RETRY: ${EMISSION_AUTO_RETRY:-off}
+
+      # --- Modo de ejecución (sin default: se decide explícitamente) ---
+      EXECUTION_MODE: ${EXECUTION_MODE:?configura EXECUTION_MODE=shadow (ingesta) o live}
+
+      # --- Remitente real de FUSE (obligatorio para emitir guías) ---
+      FUSE_SENDER_NAME: ${FUSE_SENDER_NAME:?configura FUSE_SENDER_NAME}
+      FUSE_SENDER_DOCUMENT: ${FUSE_SENDER_DOCUMENT:?configura FUSE_SENDER_DOCUMENT}
+      FUSE_SENDER_PHONE: ${FUSE_SENDER_PHONE:?configura FUSE_SENDER_PHONE}
+      FUSE_SENDER_LAST_NAME: ${FUSE_SENDER_LAST_NAME:-}
+      FUSE_SENDER_MIDDLE_NAME: ${FUSE_SENDER_MIDDLE_NAME:-}
+
+      # --- Olva (extranet: guías y seguimiento) ---
+      # Credenciales de la EXTRANET de Olva (ruta legacy). Opcionales: hoy
+      # ningun modulo las consume (la ruta activa usa la identidad publica
+      # del portal y el remitente real FUSE_SENDER_*).
+      OLVA_USER: ${OLVA_USER:-}
+      OLVA_PASSWORD: ${OLVA_PASSWORD:-}
+      OLVA_BASE_URL: ${OLVA_BASE_URL:-}
+      OLVA_QUOTE_URL: ${OLVA_QUOTE_URL:-}
+      OLVA_REGISTRY_BASE_URL: ${OLVA_REGISTRY_BASE_URL:-}
+      # Credenciales propias del registro de envíos (OPCIONALES): si faltan, la
+      # sesión se obtiene con la identidad pública del portal de Olva y el
+      # remitente real (FUSE_SENDER_*) viaja en cada envío.
+      OLVA_REGISTRY_CLIENT_ID: ${OLVA_REGISTRY_CLIENT_ID:-}
+      OLVA_REGISTRY_CLIENT_SECRET: ${OLVA_REGISTRY_CLIENT_SECRET:-}
+
+      # --- Shalom (Shalom Pro: guías, rótulo y estado) ---
+      SHALOM_EMAIL: ${SHALOM_EMAIL:?configura SHALOM_EMAIL}
+      SHALOM_PASSWORD: ${SHALOM_PASSWORD:?configura SHALOM_PASSWORD}
+      SHALOM_BASE_URL: ${SHALOM_BASE_URL:-https://pro.shalom.pe/api/v1}
+      SHALOM_API_KEY: ${SHALOM_API_KEY:-}
+      # Catálogo real de agencias (copiado al contenedor en Dockerfile.api).
+      SHALOM_AGENCIES_JSON: /app/src/lib/shipping/data/shalom-agencies.json
+      # Captura de sesión de Shalom (T18c): el script viaja en la imagen y el
+      # backend lo lanza. Chromium no puede levantar su sandbox en el
+      # contenedor, por eso se desactiva solo aquí.
+      SHALOM_CAPTURE_SCRIPT: ${SHALOM_CAPTURE_SCRIPT:-/app/scripts/shalom-session-capture.mjs}
+      SHALOM_CAPTURE_NO_SANDBOX: ${SHALOM_CAPTURE_NO_SANDBOX:-1}
+      SHALOM_ORIGIN_AGENCY_ID: ${SHALOM_ORIGIN_AGENCY_ID:-175}
+      SHALOM_PRODUCT_ID: ${SHALOM_PRODUCT_ID:-}
+      # Shalom NO usa solver de captcha (decisión 2026-11-24): la sesión se
+      # captura con Playwright o se importa a mano. La variable se mantiene
+      # solo para que quede explícito que va vacía.
+      CAPTCHA_SOLVER_API_KEY: ${CAPTCHA_SOLVER_API_KEY:-}
+      CAPTCHA_V3_ENTERPRISE: ${CAPTCHA_V3_ENTERPRISE:-}
+
+      # --- Seguridad y sesión ---
+      JWT_SECRET: ${JWT_SECRET:?configura JWT_SECRET}
+      FRONTEND_URL: ${FRONTEND_URL:-https://fusecontrolapp.fuseops.app}
+      # Origins de extensiones Chrome permitidos (separados por coma). Vacio = se
+      # acepta cualquier extension; la barrera real es el JWT del usuario.
+      FUSE_EXTENSION_ORIGINS: ${FUSE_EXTENSION_ORIGINS:-}
+      # --- Evidencia de entrega (T8) ---
+      EVIDENCE_DIR: /data/evidence
+    volumes:
+      - fuse_evidence_prod:/data/evidence
+    networks:
+      - internal
+      - db
+    mem_limit: 768m
+    pids_limit: 200
+    security_opt:
+      - no-new-privileges:true
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:3001/api/health').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
+      interval: 15s
+      timeout: 5s
+      retries: 4
+      start_period: 40s
+    logging: *logging
+
+  fuse-control-web:
+    image: fuse-control-web:${FUSE_CONTROL_TAG:?ejecuta ./deploy.sh <sha>, no docker compose a mano}
+    container_name: fuse-control-web
+    restart: unless-stopped
+    depends_on:
+      fuse-control-api:
+        condition: service_healthy
+    environment:
+      NODE_ENV: production
+      PORT: 3000
+      # El dashboard llama al backend por la red interna de Docker.
+      INTERNAL_API_URL: http://fuse-control-api:3001
+    networks:
+      internal:
+      proxy:
+        # Alias propio: NO puede ser `web`, ese nombre ya existe en esta red.
+        aliases: [fuse-control-web]
+    mem_limit: 512m
+    pids_limit: 150
+    security_opt:
+      - no-new-privileges:true
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:3000/').then(r=>process.exit(r.status<400?0:1)).catch(()=>process.exit(1))"]
+      interval: 15s
+      timeout: 5s
+      retries: 4
+      start_period: 30s
+    logging: *logging
+
+  # Herramientas de base de datos (se ejecutan a mano, no arrancan con `up`).
+  #
+  # - La imagen de ejecución del API lleva solo dist + dependencias de
+  #   producción: NO trae pnpm ni el CLI de Prisma.
+  # - Se construye de la etapa `builder` del Dockerfile.api en tu máquina y se
+  #   envía solo cuando cambia el esquema (`build-and-ship.sh --with-tools`).
+  tools:
+    image: fuse-control-tools:${FUSE_CONTROL_TAG:?ejecuta ./deploy.sh <sha> --with-tools}
+    profiles: ["tools"]
+    restart: "no"
+    depends_on:
+      - fuse-control-api
+    environment:
+      NODE_ENV: production
+      DATABASE_URL: postgresql://${POSTGRES_USER}:${POSTGRES_PASSWORD:?configura POSTGRES_PASSWORD}@fuse-control-db:5432/${POSTGRES_DB}?schema=public
+    networks:
+      - internal
+      - db
+    command: ["sh", "-c", "pnpm db:init && pnpm db:seed"]
+    logging: *logging
+
+networks:
+  # Red privada del stack: solo API y web se ven entre sí.
+  internal: {}
+
+  # Base de datos en su propio stack: si ese stack no está arriba, esto no
+  # arranca (a propósito) en vez de crear una base vacía por accidente.
+  db:
+    external: true
+    name: fuse-control-db-net
+
+  # Red de borde propiedad del stack `fuse-ops`: Caddy ya está en ella.
+  proxy:
+    external: true
+    name: fuse-ops_proxy
+
+volumes:
+  fuse_evidence_prod:

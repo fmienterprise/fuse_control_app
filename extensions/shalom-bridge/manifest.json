@@ -1,0 +1,37 @@
+{
+  "manifest_version": 3,
+  "name": "FUSE × Shalom",
+  "version": "1.0.0",
+  "description": "Conecta tu sesión de pro.shalom.pe con FUSE en un clic.",
+  "icons": {
+    "16": "icon16.png",
+    "48": "icon48.png",
+    "128": "icon128.png"
+  },
+  "permissions": ["cookies", "storage"],
+  "host_permissions": [
+    "https://pro.shalom.pe/*",
+    "http://localhost:3010/*",
+    "https://fusecontrolapp.fuseops.app/*"
+  ],
+  "background": {
+    "service_worker": "background.js"
+  },
+  "content_scripts": [
+    {
+      "matches": ["https://pro.shalom.pe/*"],
+      "js": ["content.js"],
+      "run_at": "document_idle"
+    }
+  ],
+  "action": {
+    "default_popup": "popup.html",
+    "default_title": "FUSE × Shalom",
+    "default_icon": {
+      "16": "icon16.png",
+      "48": "icon48.png",
+      "128": "icon128.png"
+    }
+  },
+  "options_page": "options.html"
+}

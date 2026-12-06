@@ -1,0 +1,42 @@
+{
+  "manifest_version": 3,
+  "name": "FUSE x Olva",
+  "version": "1.0.1",
+  "description": "Pre-llena envíos de FUSE Control en registrodeenvios.olvacourier.com y captura automáticamente la guía, el rótulo PDF y el seguimiento.",
+  "permissions": ["storage", "cookies"],
+  "host_permissions": [
+    "https://registrodeenvios.olvacourier.com/*",
+    "https://service-registro-envios-prod.olvacourier.com/*",
+    "https://tracking.olvacourier.com/*",
+    "https://fusecontrolapp.fuseops.app/*",
+    "http://localhost:3000/*",
+    "http://127.0.0.1:3000/*",
+    "http://localhost:3020/*",
+    "http://127.0.0.1:3020/*"
+  ],
+  "background": {
+    "service_worker": "background.js"
+  },
+  "content_scripts": [
+    {
+      "matches": ["https://registrodeenvios.olvacourier.com/*"],
+      "js": ["page-bridge.js"],
+      "world": "MAIN",
+      "run_at": "document_start"
+    },
+    {
+      "matches": ["https://registrodeenvios.olvacourier.com/*"],
+      "js": ["content.js"],
+      "run_at": "document_idle"
+    },
+    {
+      "matches": ["https://tracking.olvacourier.com/*"],
+      "js": ["tracking-content.js"],
+      "run_at": "document_idle"
+    }
+  ],
+  "action": {
+    "default_popup": "popup.html",
+    "default_title": "FUSE x Olva"
+  }
+}

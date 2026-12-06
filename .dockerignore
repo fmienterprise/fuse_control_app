@@ -1,0 +1,38 @@
+# Contexto de build de Docker: solo lo necesario para construir las imágenes.
+# Objetivo doble: builds más rápidos y que ningún archivo sensible viaje al
+# daemon de Docker (el daemon es el que recibe el contexto completo).
+
+# Dependencias y artefactos de compilación (se reinstalan/reconstruyen dentro)
+node_modules
+**/node_modules
+.pnpm-store
+**/dist
+**/.next
+**/.turbo
+**/.cache
+
+# Secretos y entornos: NUNCA deben viajar al contexto de build
+.env
+.env.*
+**/.env
+**/.env.*
+
+# Control de versiones y artefactos de IDE
+.git
+.gitignore
+.vscode
+.idea
+
+# Pruebas, cobertura y logs
+coverage
+**/coverage
+*.log
+npm-debug.log*
+pnpm-debug.log*
+
+# Datos temporales y de prueba
+tmp
+**/tmp
+pruebas
+**/*.har
+**/*.har.sanitized.json

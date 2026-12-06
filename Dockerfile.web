@@ -1,0 +1,47 @@
+# ==============================================================================
+# Dockerfile.web — Contenedor Multi-Stage de Producción para Next.js 15 Frontend
+# ==============================================================================
+
+# Stage 1: Build
+FROM node:22-alpine AS builder
+
+WORKDIR /app
+
+RUN corepack enable && corepack prepare pnpm@11.26.0 --activate
+
+COPY package.json pnpm-workspace.yaml pnpm-lock.yaml tsconfig.base.json ./
+COPY packages/shared-types ./packages/shared-types/
+COPY apps/web ./apps/web/
+
+RUN pnpm install --frozen-lockfile
+RUN pnpm --filter @fuse/shared-types build
+# Next.js evalúa rewrites() durante `next build` y lo congela en routes-manifest.json;
+# sin este ARG la imagen queda apuntando a http://localhost:3010 e ignora el ENV en runtime.
+ARG INTERNAL_API_URL=http://fuse-control-api:3001
+ENV INTERNAL_API_URL=$INTERNAL_API_URL
+RUN pnpm --filter @fuse/web build
+
+# Stage 2: Runtime Standalone
+FROM node:22-alpine AS runner
+
+WORKDIR /app
+ENV NODE_ENV=production
+ENV PORT=3000
+# El servidor standalone de Next.js hace bind a HOSTNAME. Dentro de Docker,
+# HOSTNAME viene con el ID del contenedor, así que sin esta línea el panel
+# queda escuchando en una dirección no alcanzable desde el proxy.
+ENV HOSTNAME="0.0.0.0"
+
+RUN addgroup --system --gid 1001 nodejs && \
+    adduser --system --uid 1001 nextjs
+
+# Copiar artefactos standalone optimizados por Next.js
+COPY --from=builder /app/apps/web/.next/standalone ./
+COPY --from=builder /app/apps/web/.next/static ./apps/web/.next/static
+COPY --from=builder /app/apps/web/public ./apps/web/public
+
+USER nextjs
+
+EXPOSE 3000
+
+CMD ["node", "apps/web/server.js"]

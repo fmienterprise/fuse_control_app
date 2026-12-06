@@ -1,0 +1,164 @@
+import { BadRequestException, NotFoundException } from '@nestjs/common';
+import { ShippingController } from './shipping.controller';
+
+/**
+ * T28 — POST /shipping/shipments/:id/switch-carrier PERSISTE de verdad.
+ *
+ * El bug vivo: el endpoint respondía `{success:true}` sin escribir NADA en
+ * orders_journal, así que el listado seguía con la courier anterior (el usuario
+ * vio «carrier shalom» para #1731 después de un cambio a Olva que decía
+ * haber funcionado).
+ *
+ * Contrato:
+ *  · envío sin guía → UPDATE de shipping_carrier + auditoría + éxito;
+ *  · guía ya emitida / recojo / carrier inválido → 400 honesto (nunca un
+ *    cambio silencioso), pedido inexistente → 404.
+ */
+const ORDER_ID = '257a2a4d-f4c2-4723-88b6-69492f99f854';
+
+interface RawCall {
+  sql: string;
+  values: any[];
+}
+
+const makePrisma = (order: any) => {
+  const queries: RawCall[] = [];
+  const updates: RawCall[] = [];
+  const capture = (args: any[]): RawCall => {
+    const strings = args[0] as TemplateStringsArray;
+    const call = { sql: strings.join('?'), values: args.slice(1) };
+    return call;
+  };
+  return {
+    $queryRaw: jest.fn((...args: any[]) => {
+      queries.push(capture(args));
+      if (!order) return [];
+      const sql = queries[queries.length - 1].sql;
+      if (sql.includes('FROM orders_journal')) return [order];
+      return [];
+    }),
+    $executeRaw: jest.fn((...args: any[]) => {
+      updates.push(capture(args));
+      return 1;
+    }),
+    queries,
+    updates,
+  } as any;
+};
+
+const makeController = (prisma: any, audit?: any) =>
+  new ShippingController(
+    {} as any,
+    {} as any,
+    {} as any,
+    {} as any,
+    {} as any,
+    {} as any,
+    prisma,
+    {} as any,
+    {} as any,
+    {} as any,
+    {} as any,
+    audit,
+  );
+
+const pendingOrder = (overrides: any = {}) => ({
+  id: ORDER_ID,
+  orderNumber: '#1731',
+  documentTypeId: 50,
+  shipping_carrier: null,
+  shipping_guide_number: null,
+  ...overrides,
+});
+
+describe('POST /shipping/shipments/:id/switch-carrier — persiste el courier (T28)', () => {
+  it('escribe shipping_carrier en orders_journal y devuelve éxito (antes era un no-op)', async () => {
+    const prisma = makePrisma(pendingOrder());
+    const audit = { write: jest.fn().mockResolvedValue(null) };
+    const controller = makeController(prisma, audit);
+
+    const res = await controller.switchCarrier(
+      ORDER_ID,
+      { carrier: 'olva' },
+      { id: 'user-1', role: 'ADMIN', email: 'samir@fuseapprl.com' } as any,
+    );
+
+    expect(res).toEqual({
+      success: true,
+      id: ORDER_ID,
+      orderNumber: '#1731',
+      carrier: 'olva',
+      message: 'Transportista cambiado exitosamente a Olva Courier',
+    });
+
+    expect(prisma.updates).toHaveLength(1);
+    expect(prisma.updates[0].sql).toContain('UPDATE orders_journal');
+    expect(prisma.updates[0].sql).toContain('shipping_carrier');
+    expect(prisma.updates[0].values).toContain('olva');
+    expect(prisma.updates[0].values).toContain(ORDER_ID);
+
+    // Auditoría real para el historial de la venta (sin jerga en el texto)
+    expect(audit.write).toHaveBeenCalledTimes(1);
+    const entry = audit.write.mock.calls[0][0];
+    expect(entry.actionCode).toBe('CARRIER_SWITCHED');
+    expect(entry.targetRef).toBe(ORDER_ID);
+    expect(entry.payloadDiff.text).toContain('Olva Courier');
+  });
+
+  it('acepta también el número de pedido (#1731) como identificador', async () => {
+    const prisma = makePrisma(pendingOrder());
+    const controller = makeController(prisma);
+
+    const res = await controller.switchCarrier('#1731', { carrier: 'shalom' });
+
+    expect(res.carrier).toBe('shalom');
+    expect(prisma.queries[0].sql).toContain('"orderNumber"');
+    expect(prisma.queries[0].values).toContain('#1731');
+  });
+
+  it('con guía YA emitida → 400 honesto y NO escribe nada', async () => {
+    const prisma = makePrisma(pendingOrder({ shipping_guide_number: '46003610-26' }));
+    const audit = { write: jest.fn() };
+    const controller = makeController(prisma, audit);
+
+    await expect(
+      controller.switchCarrier(ORDER_ID, { carrier: 'shalom' }),
+    ).rejects.toThrow(BadRequestException);
+    await expect(
+      controller.switchCarrier(ORDER_ID, { carrier: 'shalom' }),
+    ).rejects.toThrow(/46003610-26/);
+
+    expect(prisma.updates).toHaveLength(0);
+    expect(audit.write).not.toHaveBeenCalled();
+  });
+
+  it('recojo (documento 49) → 400: no lleva courier de paquetería', async () => {
+    const prisma = makePrisma(pendingOrder({ documentTypeId: 49, orderNumber: '#1725' }));
+    const controller = makeController(prisma);
+
+    await expect(controller.switchCarrier(ORDER_ID, { carrier: 'olva' })).rejects.toThrow(
+      /recojo en tienda/,
+    );
+    expect(prisma.updates).toHaveLength(0);
+  });
+
+  it('carrier inválido → 400 (nunca escribe un valor desconocido)', async () => {
+    const prisma = makePrisma(pendingOrder());
+    const controller = makeController(prisma);
+
+    await expect(
+      controller.switchCarrier(ORDER_ID, { carrier: 'dhl' } as any),
+    ).rejects.toThrow(/carrier inválido/);
+    expect(prisma.updates).toHaveLength(0);
+  });
+
+  it('pedido inexistente → 404 honesto', async () => {
+    const prisma = makePrisma(null);
+    const controller = makeController(prisma);
+
+    await expect(controller.switchCarrier('no-existe', { carrier: 'olva' })).rejects.toThrow(
+      NotFoundException,
+    );
+    expect(prisma.updates).toHaveLength(0);
+  });
+});

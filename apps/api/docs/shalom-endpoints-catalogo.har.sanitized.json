@@ -1,0 +1,1249 @@
+{
+  "generatedBy": "T18d — shalom-endpoints-record.mjs (sanitizado en memoria)",
+  "generatedAt": "2026-11-23T17:49:46.070Z",
+  "origin": "https://pro.shalom.pe",
+  "sanitization": "headers cookie/xsrf/authorization/token=[REDACTED]; claves sensibles=[REDACTED]; URLs sin query; emails=[EMAIL]; cuerpos no-JSON omitidos; arreglos truncados a 3",
+  "flows": [
+    {
+      "flow": "01-login-bootstrap",
+      "ok": true,
+      "note": "login HTTP 200"
+    },
+    {
+      "flow": "02-cotizador-tarifas",
+      "ok": true,
+      "apiCalls": 4,
+      "ms": 49613
+    },
+    {
+      "flow": "03-crear-envio-emision",
+      "ok": false,
+      "apiCalls": 0,
+      "ms": 12524,
+      "note": "sin llamadas API en esta fase"
+    },
+    {
+      "flow": "04-lista-envios",
+      "ok": true,
+      "apiCalls": 1,
+      "ms": 6505
+    },
+    {
+      "flow": "05-detalle-guia",
+      "ok": false,
+      "apiCalls": 0,
+      "ms": 18506,
+      "note": "sin llamadas API en esta fase"
+    },
+    {
+      "flow": "06-descargas-ticket-etiqueta",
+      "ok": true,
+      "apiCalls": 2,
+      "ms": 51110
+    },
+    {
+      "flow": "07-tracking-estado",
+      "ok": true,
+      "apiCalls": 1,
+      "ms": 6005
+    },
+    {
+      "flow": "08-autogestiones",
+      "ok": false,
+      "apiCalls": 0,
+      "ms": 5504,
+      "note": "sin llamadas API en esta fase"
+    },
+    {
+      "flow": "02b-tarifa-directa",
+      "ok": true,
+      "apiCalls": 8,
+      "ms": 2134
+    }
+  ],
+  "endpoints": [
+    {
+      "flow": "01-login-bootstrap",
+      "method": "GET",
+      "url": "https://pro.shalom.pe/api/v1/auth/me",
+      "requestHeaders": {
+        "accept": "application/json",
+        "cookie": "[REDACTED]",
+        "referer": "https://pro.shalom.pe/login",
+        "user-agent": "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) HeadlessChrome/158.0.8127.18 Safari/537.36",
+        "x-requested-with": "XMLHttpRequest",
+        "sec-ch-ua": "\"Chromium\";v=\"158\", \"Not.A/Brand\";v=\"24\", \"HeadlessChrome\";v=\"158\"",
+        "sec-ch-ua-mobile": "?0",
+        "sec-ch-ua-platform": "\"Linux\""
+      },
+      "status": 401,
+      "responseHeaders": {
+        "strict-transport-security": "max-age=31536000; includeSubDomains, max-age=63072000; includeSubDomains",
+        "x-robots-tag": "noindex, nofollow",
+        "content-security-policy": "default-src 'self'; script-src 'self' 'unsafe-inline' 'unsafe-eval' https://www.google.com https://www.gstatic.com https://www.googletagmanager.com https://www.google-analytics.com https://ajax.googleapis.com https://maps.googleapis.com https://connect.facebook.net https://www.facebook.com https://cdn.jsdelivr.net https://cdnjs.cloudflare.com https://unpkg.com https://js.openpay.pe; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com https://cdn.jsdelivr.net https://cdnjs.cloudflare.com https://unpkg.com; img-src 'self' data: blob: https:; font-src 'self' data: https://fonts.gstatic.com https://cdnjs.cloudflare.com; connect-src 'self' https://maps.googleapis.com https://www.google-analytics.com https://fileserver.shalomcontrol.com https://unpkg.com https://cdnjs.cloudflare.com https://fastly.jsdelivr.net https://sandbox-api.openpay.pe https://api.openpay.pe; frame-src 'self' https://www.google.com https://www.youtube.com https://www.facebook.com https://sandbox-api.openpay.pe https://api.openpay.pe https://tst.kaptcha.com https://sandbox-api.opencontrol.mx; frame-ancestors 'self'; object-src 'none'; base-uri 'self', default-src 'none'; frame-ancestors 'none'",
+        "cache-control": "no-cache, private",
+        "x-content-type-options": "nosniff, nosniff",
+        "referrer-policy": "strict-origin-when-cross-origin, strict-origin-when-cross-origin",
+        "date": "Mon, 23 Nov 2026 16:55:15 GMT",
+        "content-type": "application/json",
+        "server": "nginx",
+        "x-frame-options": "SAMEORIGIN, DENY"
+      },
+      "responseBody": {
+        "success": false,
+        "message": "No autenticado. Inicie sesión para continuar.",
+        "data": {
+          "success": false,
+          "valor": false,
+          "message": "No autenticado. Inicie sesión para continuar.",
+          "exception": null
+        }
+      }
+    },
+    {
+      "flow": "01-login-bootstrap",
+      "method": "POST",
+      "url": "https://www.google.com/recaptcha/api2/reload?k=6LeGp5EtAAAAADF5427odqjDKEoxPudnerojGTt2",
+      "requestHeaders": {
+        "accept": "*/*",
+        "content-type": "application/x-protobuffer",
+        "cookie": "[REDACTED]",
+        "origin": "https://www.google.com",
+        "referer": "https://www.google.com/recaptcha/api2/anchor?ar=1&k=6LeGp5EtAAAAADF5427odqjDKEoxPudnerojGTt2&co=aHR0cHM6Ly9wcm8uc2hhbG9tLnBlOjQ0Mw..&hl=en&v=4i3aN5wAweL7i3ADI7BSX4B-&size=invisible&anchor-ms=20000&execute-ms=30000&ovv=CADq00gF&cb=89n641bl3we1",
+        "user-agent": "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) HeadlessChrome/158.0.8127.18 Safari/537.36",
+        "sec-ch-ua": "\"Chromium\";v=\"158\", \"Not.A/Brand\";v=\"24\", \"HeadlessChrome\";v=\"158\"",
+        "sec-ch-ua-mobile": "?0",
+        "sec-ch-ua-platform": "\"Linux\""
+      },
+      "status": 200,
+      "responseHeaders": {
+        "cache-control": "private",
+        "content-encoding": "gzip",
+        "cross-origin-resource-policy": "same-site",
+        "report-to": "{\"group\":\"coop_38fac9d5b82543fc4729580d18ff2d3d\",\"max_age\":2592000,\"endpoints\":[{\"url\":\"https://csp.withgoogle.com/csp/report-to/38fac9d5b82543fc4729580d18ff2d3d\"}]}",
+        "x-content-type-options": "nosniff",
+        "expires": "Mon, 23 Nov 2026 16:55:17 GMT",
+        "alt-svc": "h3=\":443\"; ma=2592000,h3-29=\":443\"; ma=2592000",
+        "cross-origin-opener-policy-report-only": "same-origin; report-to=\"coop_38fac9d5b82543fc4729580d18ff2d3d\"",
+        "date": "Mon, 23 Nov 2026 16:55:17 GMT",
+        "x-xss-protection": "0",
+        "content-type": "application/json; charset=utf-8",
+        "vary": "Sec-Fetch-Dest, Sec-Fetch-Mode, Sec-Fetch-Site",
+        "server": "ESF",
+        "x-frame-options": "SAMEORIGIN"
+      },
+      "responseBody": null
+    },
+    {
+      "flow": "01-login-bootstrap",
+      "method": "POST",
+      "url": "https://pro.shalom.pe/api/v1/auth/login",
+      "requestHeaders": {
+        "accept": "application/json",
+        "content-type": "application/json",
+        "cookie": "[REDACTED]",
+        "origin": "https://pro.shalom.pe",
+        "referer": "https://pro.shalom.pe/login",
+        "user-agent": "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) HeadlessChrome/158.0.8127.18 Safari/537.36",
+        "x-requested-with": "XMLHttpRequest",
+        "x-xsrf-token": "[REDACTED]",
+        "sec-ch-ua": "\"Chromium\";v=\"158\", \"Not.A/Brand\";v=\"24\", \"HeadlessChrome\";v=\"158\"",
+        "sec-ch-ua-mobile": "?0",
+        "sec-ch-ua-platform": "\"Linux\""
+      },
+      "requestBody": {
+        "email": "[REDACTED]",
+        "password": "[REDACTED]",
+        "remember": "[REDACTED]",
+        "recaptcha_token": "[REDACTED]"
+      },
+      "status": 200,
+      "responseHeaders": {
+        "strict-transport-security": "max-age=31536000; includeSubDomains, max-age=63072000; includeSubDomains",
+        "x-robots-tag": "noindex, nofollow",
+        "content-security-policy": "default-src 'self'; script-src 'self' 'unsafe-inline' 'unsafe-eval' https://www.google.com https://www.gstatic.com https://www.googletagmanager.com https://www.google-analytics.com https://ajax.googleapis.com https://maps.googleapis.com https://connect.facebook.net https://www.facebook.com https://cdn.jsdelivr.net https://cdnjs.cloudflare.com https://unpkg.com https://js.openpay.pe; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com https://cdn.jsdelivr.net https://cdnjs.cloudflare.com https://unpkg.com; img-src 'self' data: blob: https:; font-src 'self' data: https://fonts.gstatic.com https://cdnjs.cloudflare.com; connect-src 'self' https://maps.googleapis.com https://www.google-analytics.com https://fileserver.shalomcontrol.com https://unpkg.com https://cdnjs.cloudflare.com https://fastly.jsdelivr.net https://sandbox-api.openpay.pe https://api.openpay.pe; frame-src 'self' https://www.google.com https://www.youtube.com https://www.facebook.com https://sandbox-api.openpay.pe https://api.openpay.pe https://tst.kaptcha.com https://sandbox-api.opencontrol.mx; frame-ancestors 'self'; object-src 'none'; base-uri 'self', default-src 'none'; frame-ancestors 'none'",
+        "cache-control": "no-cache, private",
+        "content-encoding": "gzip",
+        "x-content-type-options": "nosniff, nosniff",
+        "referrer-policy": "strict-origin-when-cross-origin, strict-origin-when-cross-origin",
+        "date": "Mon, 23 Nov 2026 16:55:17 GMT",
+        "content-type": "application/json",
+        "vary": "Accept-Encoding",
+        "server": "nginx",
+        "x-frame-options": "SAMEORIGIN, DENY"
+      },
+      "responseBody": null
+    },
+    {
+      "flow": "01-login-bootstrap",
+      "method": "GET",
+      "url": "https://pro.shalom.pe/api/v1/auth/me",
+      "requestHeaders": {
+        "accept": "application/json",
+        "cookie": "[REDACTED]",
+        "referer": "https://pro.shalom.pe/",
+        "user-agent": "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) HeadlessChrome/158.0.8127.18 Safari/537.36",
+        "x-requested-with": "XMLHttpRequest",
+        "x-xsrf-token": "[REDACTED]",
+        "sec-ch-ua": "\"Chromium\";v=\"158\", \"Not.A/Brand\";v=\"24\", \"HeadlessChrome\";v=\"158\"",
+        "sec-ch-ua-mobile": "?0",
+        "sec-ch-ua-platform": "\"Linux\""
+      },
+      "status": 200,
+      "responseHeaders": {
+        "strict-transport-security": "max-age=31536000; includeSubDomains, max-age=63072000; includeSubDomains",
+        "x-robots-tag": "noindex, nofollow",
+        "content-security-policy": "default-src 'self'; script-src 'self' 'unsafe-inline' 'unsafe-eval' https://www.google.com https://www.gstatic.com https://www.googletagmanager.com https://www.google-analytics.com https://ajax.googleapis.com https://maps.googleapis.com https://connect.facebook.net https://www.facebook.com https://cdn.jsdelivr.net https://cdnjs.cloudflare.com https://unpkg.com https://js.openpay.pe; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com https://cdn.jsdelivr.net https://cdnjs.cloudflare.com https://unpkg.com; img-src 'self' data: blob: https:; font-src 'self' data: https://fonts.gstatic.com https://cdnjs.cloudflare.com; connect-src 'self' https://maps.googleapis.com https://www.google-analytics.com https://fileserver.shalomcontrol.com https://unpkg.com https://cdnjs.cloudflare.com https://fastly.jsdelivr.net https://sandbox-api.openpay.pe https://api.openpay.pe; frame-src 'self' https://www.google.com https://www.youtube.com https://www.facebook.com https://sandbox-api.openpay.pe https://api.openpay.pe https://tst.kaptcha.com https://sandbox-api.opencontrol.mx; frame-ancestors 'self'; object-src 'none'; base-uri 'self', default-src 'none'; frame-ancestors 'none'",
+        "cache-control": "no-cache, private",
+        "content-encoding": "gzip",
+        "x-content-type-options": "nosniff, nosniff",
+        "referrer-policy": "strict-origin-when-cross-origin, strict-origin-when-cross-origin",
+        "date": "Mon, 23 Nov 2026 16:55:18 GMT",
+        "content-type": "application/json",
+        "vary": "Accept-Encoding",
+        "server": "nginx",
+        "x-frame-options": "SAMEORIGIN, DENY"
+      },
+      "responseBody": {
+        "success": true,
+        "message": "",
+        "data": {
+          "id": 2156203,
+          "uuid": null,
+          "person_id": 3222444,
+          "name": "LYDAN FARID CORONADO ARIAS",
+          "email": "[REDACTED]",
+          "email_verified_at": "[REDACTED]",
+          "photo": null,
+          "status": 1,
+          "created_at": "2026-02-10 13:47:05",
+          "updated_at": "2026-02-10 13:47:05",
+          "company": null,
+          "collection_management": null,
+          "has_selfmanagement_history": false,
+          "points": 0,
+          "sender": {
+            "type": "person",
+            "id": 3222444,
+            "name": "LYDAN FARID CORONADO ARIAS",
+            "document": "[REDACTED]",
+            "document_type": "[REDACTED]",
+            "email": "[REDACTED]",
+            "phone": "[REDACTED]",
+            "address": "[REDACTED]",
+            "name_masked": "LYD***********************",
+            "document_masked": "[REDACTED]",
+            "email_masked": "[REDACTED]",
+            "phone_masked": "[REDACTED]",
+            "location": null,
+            "location_full": null,
+            "ubigeo": null
+          },
+          "person": {
+            "id": 3222444,
+            "uuid": null,
+            "name": "LYDAN FARID",
+            "last_name": "[REDACTED]",
+            "sur_name": "ARIAS",
+            "full_name": "[REDACTED]",
+            "email": "[REDACTED]",
+            "phone": "[REDACTED]",
+            "document": "[REDACTED]",
+            "ubigeo": null,
+            "birthday": null,
+            "home_reference": null,
+            "address": "[REDACTED]",
+            "register": 1,
+            "user_id": 2156203
+          }
+        }
+      }
+    },
+    {
+      "flow": "01-login-bootstrap",
+      "method": "GET",
+      "url": "https://pro.shalom.pe/api/v1/verify-person",
+      "requestHeaders": {
+        "accept": "application/json",
+        "cookie": "[REDACTED]",
+        "referer": "https://pro.shalom.pe/",
+        "user-agent": "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) HeadlessChrome/158.0.8127.18 Safari/537.36",
+        "x-requested-with": "XMLHttpRequest",
+        "x-xsrf-token": "[REDACTED]",
+        "sec-ch-ua": "\"Chromium\";v=\"158\", \"Not.A/Brand\";v=\"24\", \"HeadlessChrome\";v=\"158\"",
+        "sec-ch-ua-mobile": "?0",
+        "sec-ch-ua-platform": "\"Linux\""
+      },
+      "status": 200,
+      "responseHeaders": {
+        "strict-transport-security": "max-age=31536000; includeSubDomains, max-age=63072000; includeSubDomains",
+        "x-robots-tag": "noindex, nofollow",
+        "content-security-policy": "default-src 'self'; script-src 'self' 'unsafe-inline' 'unsafe-eval' https://www.google.com https://www.gstatic.com https://www.googletagmanager.com https://www.google-analytics.com https://ajax.googleapis.com https://maps.googleapis.com https://connect.facebook.net https://www.facebook.com https://cdn.jsdelivr.net https://cdnjs.cloudflare.com https://unpkg.com https://js.openpay.pe; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com https://cdn.jsdelivr.net https://cdnjs.cloudflare.com https://unpkg.com; img-src 'self' data: blob: https:; font-src 'self' data: https://fonts.gstatic.com https://cdnjs.cloudflare.com; connect-src 'self' https://maps.googleapis.com https://www.google-analytics.com https://fileserver.shalomcontrol.com https://unpkg.com https://cdnjs.cloudflare.com https://fastly.jsdelivr.net https://sandbox-api.openpay.pe https://api.openpay.pe; frame-src 'self' https://www.google.com https://www.youtube.com https://www.facebook.com https://sandbox-api.openpay.pe https://api.openpay.pe https://tst.kaptcha.com https://sandbox-api.opencontrol.mx; frame-ancestors 'self'; object-src 'none'; base-uri 'self', default-src 'none'; frame-ancestors 'none'",
+        "cache-control": "no-cache, private",
+        "content-encoding": "gzip",
+        "x-content-type-options": "nosniff, nosniff",
+        "referrer-policy": "strict-origin-when-cross-origin, strict-origin-when-cross-origin",
+        "date": "Mon, 23 Nov 2026 16:55:18 GMT",
+        "content-type": "application/json",
+        "vary": "Accept-Encoding",
+        "server": "nginx",
+        "x-frame-options": "SAMEORIGIN, DENY"
+      },
+      "responseBody": {
+        "success": true,
+        "message": "",
+        "data": [
+          false
+        ]
+      }
+    },
+    {
+      "flow": "01-login-bootstrap",
+      "method": "GET",
+      "url": "https://pro.shalom.pe/api/v1/home/banners",
+      "requestHeaders": {
+        "accept": "application/json",
+        "cookie": "[REDACTED]",
+        "referer": "https://pro.shalom.pe/home",
+        "user-agent": "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) HeadlessChrome/158.0.8127.18 Safari/537.36",
+        "x-requested-with": "XMLHttpRequest",
+        "x-xsrf-token": "[REDACTED]",
+        "sec-ch-ua": "\"Chromium\";v=\"158\", \"Not.A/Brand\";v=\"24\", \"HeadlessChrome\";v=\"158\"",
+        "sec-ch-ua-mobile": "?0",
+        "sec-ch-ua-platform": "\"Linux\""
+      },
+      "status": 200,
+      "responseHeaders": {
+        "strict-transport-security": "max-age=31536000; includeSubDomains, max-age=63072000; includeSubDomains",
+        "x-robots-tag": "noindex, nofollow",
+        "content-security-policy": "default-src 'self'; script-src 'self' 'unsafe-inline' 'unsafe-eval' https://www.google.com https://www.gstatic.com https://www.googletagmanager.com https://www.google-analytics.com https://ajax.googleapis.com https://maps.googleapis.com https://connect.facebook.net https://www.facebook.com https://cdn.jsdelivr.net https://cdnjs.cloudflare.com https://unpkg.com https://js.openpay.pe; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com https://cdn.jsdelivr.net https://cdnjs.cloudflare.com https://unpkg.com; img-src 'self' data: blob: https:; font-src 'self' data: https://fonts.gstatic.com https://cdnjs.cloudflare.com; connect-src 'self' https://maps.googleapis.com https://www.google-analytics.com https://fileserver.shalomcontrol.com https://unpkg.com https://cdnjs.cloudflare.com https://fastly.jsdelivr.net https://sandbox-api.openpay.pe https://api.openpay.pe; frame-src 'self' https://www.google.com https://www.youtube.com https://www.facebook.com https://sandbox-api.openpay.pe https://api.openpay.pe https://tst.kaptcha.com https://sandbox-api.opencontrol.mx; frame-ancestors 'self'; object-src 'none'; base-uri 'self', default-src 'none'; frame-ancestors 'none'",
+        "cache-control": "no-cache, private",
+        "content-encoding": "gzip",
+        "x-content-type-options": "nosniff, nosniff",
+        "referrer-policy": "strict-origin-when-cross-origin, strict-origin-when-cross-origin",
+        "date": "Mon, 23 Nov 2026 16:55:18 GMT",
+        "content-type": "application/json",
+        "vary": "Accept-Encoding",
+        "server": "nginx",
+        "x-frame-options": "SAMEORIGIN, DENY"
+      },
+      "responseBody": {
+        "success": true,
+        "message": "",
+        "data": {
+          "success": true,
+          "data": {
+            "banners": [],
+            "placements": {
+              "home_carousel": [],
+              "puntos_dashboard": [],
+              "puntos_landing": []
+            }
+          }
+        }
+      }
+    },
+    {
+      "flow": "01-login-bootstrap",
+      "method": "GET",
+      "url": "https://pro.shalom.pe/api/v1/get-message-by-ticket",
+      "requestHeaders": {
+        "accept": "application/json",
+        "cookie": "[REDACTED]",
+        "referer": "https://pro.shalom.pe/home",
+        "user-agent": "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) HeadlessChrome/158.0.8127.18 Safari/537.36",
+        "x-requested-with": "XMLHttpRequest",
+        "x-xsrf-token": "[REDACTED]",
+        "sec-ch-ua": "\"Chromium\";v=\"158\", \"Not.A/Brand\";v=\"24\", \"HeadlessChrome\";v=\"158\"",
+        "sec-ch-ua-mobile": "?0",
+        "sec-ch-ua-platform": "\"Linux\""
+      },
+      "status": 200,
+      "responseHeaders": {
+        "strict-transport-security": "max-age=31536000; includeSubDomains, max-age=63072000; includeSubDomains",
+        "x-robots-tag": "noindex, nofollow",
+        "content-security-policy": "default-src 'self'; script-src 'self' 'unsafe-inline' 'unsafe-eval' https://www.google.com https://www.gstatic.com https://www.googletagmanager.com https://www.google-analytics.com https://ajax.googleapis.com https://maps.googleapis.com https://connect.facebook.net https://www.facebook.com https://cdn.jsdelivr.net https://cdnjs.cloudflare.com https://unpkg.com https://js.openpay.pe; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com https://cdn.jsdelivr.net https://cdnjs.cloudflare.com https://unpkg.com; img-src 'self' data: blob: https:; font-src 'self' data: https://fonts.gstatic.com https://cdnjs.cloudflare.com; connect-src 'self' https://maps.googleapis.com https://www.google-analytics.com https://fileserver.shalomcontrol.com https://unpkg.com https://cdnjs.cloudflare.com https://fastly.jsdelivr.net https://sandbox-api.openpay.pe https://api.openpay.pe; frame-src 'self' https://www.google.com https://www.youtube.com https://www.facebook.com https://sandbox-api.openpay.pe https://api.openpay.pe https://tst.kaptcha.com https://sandbox-api.opencontrol.mx; frame-ancestors 'self'; object-src 'none'; base-uri 'self', default-src 'none'; frame-ancestors 'none'",
+        "cache-control": "no-cache, private",
+        "content-encoding": "gzip",
+        "x-content-type-options": "nosniff, nosniff",
+        "referrer-policy": "strict-origin-when-cross-origin, strict-origin-when-cross-origin",
+        "date": "Mon, 23 Nov 2026 16:55:18 GMT",
+        "content-type": "application/json",
+        "vary": "Accept-Encoding",
+        "server": "nginx",
+        "x-frame-options": "SAMEORIGIN, DENY"
+      },
+      "responseBody": {
+        "success": true,
+        "message": "",
+        "data": {
+          "success": true,
+          "message": false
+        }
+      }
+    },
+    {
+      "flow": "02-cotizador-tarifas",
+      "method": "POST",
+      "url": "https://pro.shalom.pe/api/v1/envia_ya/products",
+      "requestHeaders": {
+        "accept": "application/json",
+        "cookie": "[REDACTED]",
+        "origin": "https://pro.shalom.pe",
+        "referer": "https://pro.shalom.pe/registroindividual",
+        "user-agent": "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) HeadlessChrome/158.0.8127.18 Safari/537.36",
+        "x-requested-with": "XMLHttpRequest",
+        "x-xsrf-token": "[REDACTED]",
+        "sec-ch-ua": "\"Chromium\";v=\"158\", \"Not.A/Brand\";v=\"24\", \"HeadlessChrome\";v=\"158\"",
+        "sec-ch-ua-mobile": "?0",
+        "sec-ch-ua-platform": "\"Linux\""
+      },
+      "status": 200,
+      "responseHeaders": {
+        "strict-transport-security": "max-age=31536000; includeSubDomains, max-age=63072000; includeSubDomains",
+        "x-robots-tag": "noindex, nofollow",
+        "content-security-policy": "default-src 'self'; script-src 'self' 'unsafe-inline' 'unsafe-eval' https://www.google.com https://www.gstatic.com https://www.googletagmanager.com https://www.google-analytics.com https://ajax.googleapis.com https://maps.googleapis.com https://connect.facebook.net https://www.facebook.com https://cdn.jsdelivr.net https://cdnjs.cloudflare.com https://unpkg.com https://js.openpay.pe; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com https://cdn.jsdelivr.net https://cdnjs.cloudflare.com https://unpkg.com; img-src 'self' data: blob: https:; font-src 'self' data: https://fonts.gstatic.com https://cdnjs.cloudflare.com; connect-src 'self' https://maps.googleapis.com https://www.google-analytics.com https://fileserver.shalomcontrol.com https://unpkg.com https://cdnjs.cloudflare.com https://fastly.jsdelivr.net https://sandbox-api.openpay.pe https://api.openpay.pe; frame-src 'self' https://www.google.com https://www.youtube.com https://www.facebook.com https://sandbox-api.openpay.pe https://api.openpay.pe https://tst.kaptcha.com https://sandbox-api.opencontrol.mx; frame-ancestors 'self'; object-src 'none'; base-uri 'self', default-src 'none'; frame-ancestors 'none'",
+        "cache-control": "no-cache, private",
+        "content-encoding": "gzip",
+        "x-content-type-options": "nosniff, nosniff",
+        "referrer-policy": "strict-origin-when-cross-origin, strict-origin-when-cross-origin",
+        "date": "Mon, 23 Nov 2026 16:55:23 GMT",
+        "content-type": "application/json",
+        "vary": "Accept-Encoding",
+        "server": "nginx",
+        "x-frame-options": "SAMEORIGIN, DENY"
+      },
+      "responseBody": {
+        "success": true,
+        "message": "",
+        "data": {
+          "success": true,
+          "data": [
+            {
+              "id": 3,
+              "title": "Sobre",
+              "img": "/img/ENVIA_YA/sobre.png",
+              "content": "Documentos simples en sobre manila / Tamaño A4",
+              "sub_content": "",
+              "measurements": {
+                "width": 0.15,
+                "height": 0.1,
+                "length": 0.1,
+                "weight": 0.25
+              }
+            },
+            {
+              "id": 1096,
+              "title": "Caja Paquete XXS",
+              "img": "/img/ENVIA_YA/paquete_xxs.png",
+              "content": "15 x 10 x 10",
+              "sub_content": "Peso máx. 250 gr",
+              "measurements": {
+                "width": 0.15,
+                "height": 0.1,
+                "length": 0.1,
+                "weight": 0.25
+              }
+            },
+            {
+              "id": 1090,
+              "title": "Caja Paquete XS",
+              "img": "/img/ENVIA_YA/paquete_xs.png",
+              "content": "15 x 20 x 12",
+              "sub_content": "Peso máx. 500 gr",
+              "measurements": {
+                "width": 0.15,
+                "height": 0.2,
+                "length": 0.2,
+                "weight": 0.5
+              }
+            },
+            "…[7 elementos en total]"
+          ]
+        }
+      }
+    },
+    {
+      "flow": "02-cotizador-tarifas",
+      "method": "POST",
+      "url": "https://pro.shalom.pe/api/v1/envia_ya/terminals",
+      "requestHeaders": {
+        "accept": "application/json",
+        "cookie": "[REDACTED]",
+        "origin": "https://pro.shalom.pe",
+        "referer": "https://pro.shalom.pe/registroindividual",
+        "user-agent": "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) HeadlessChrome/158.0.8127.18 Safari/537.36",
+        "x-requested-with": "XMLHttpRequest",
+        "x-xsrf-token": "[REDACTED]",
+        "sec-ch-ua": "\"Chromium\";v=\"158\", \"Not.A/Brand\";v=\"24\", \"HeadlessChrome\";v=\"158\"",
+        "sec-ch-ua-mobile": "?0",
+        "sec-ch-ua-platform": "\"Linux\""
+      },
+      "status": 200,
+      "responseHeaders": {
+        "strict-transport-security": "max-age=31536000; includeSubDomains, max-age=63072000; includeSubDomains",
+        "x-robots-tag": "noindex, nofollow",
+        "content-security-policy": "default-src 'self'; script-src 'self' 'unsafe-inline' 'unsafe-eval' https://www.google.com https://www.gstatic.com https://www.googletagmanager.com https://www.google-analytics.com https://ajax.googleapis.com https://maps.googleapis.com https://connect.facebook.net https://www.facebook.com https://cdn.jsdelivr.net https://cdnjs.cloudflare.com https://unpkg.com https://js.openpay.pe; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com https://cdn.jsdelivr.net https://cdnjs.cloudflare.com https://unpkg.com; img-src 'self' data: blob: https:; font-src 'self' data: https://fonts.gstatic.com https://cdnjs.cloudflare.com; connect-src 'self' https://maps.googleapis.com https://www.google-analytics.com https://fileserver.shalomcontrol.com https://unpkg.com https://cdnjs.cloudflare.com https://fastly.jsdelivr.net https://sandbox-api.openpay.pe https://api.openpay.pe; frame-src 'self' https://www.google.com https://www.youtube.com https://www.facebook.com https://sandbox-api.openpay.pe https://api.openpay.pe https://tst.kaptcha.com https://sandbox-api.opencontrol.mx; frame-ancestors 'self'; object-src 'none'; base-uri 'self', default-src 'none'; frame-ancestors 'none'",
+        "cache-control": "no-cache, private",
+        "content-encoding": "gzip",
+        "x-content-type-options": "nosniff, nosniff",
+        "referrer-policy": "strict-origin-when-cross-origin, strict-origin-when-cross-origin",
+        "date": "Mon, 23 Nov 2026 16:55:23 GMT",
+        "content-type": "text/html; charset=utf-8",
+        "vary": "Accept-Encoding",
+        "server": "nginx",
+        "x-frame-options": "SAMEORIGIN, DENY"
+      },
+      "bodyOmitted": "text/html"
+    },
+    {
+      "flow": "02-cotizador-tarifas",
+      "method": "POST",
+      "url": "https://pro.shalom.pe/api/v1/envia_ya/service_order/count",
+      "requestHeaders": {
+        "accept": "application/json",
+        "content-type": "application/json",
+        "cookie": "[REDACTED]",
+        "origin": "https://pro.shalom.pe",
+        "referer": "https://pro.shalom.pe/registroindividual",
+        "user-agent": "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) HeadlessChrome/158.0.8127.18 Safari/537.36",
+        "x-requested-with": "XMLHttpRequest",
+        "x-xsrf-token": "[REDACTED]",
+        "sec-ch-ua": "\"Chromium\";v=\"158\", \"Not.A/Brand\";v=\"24\", \"HeadlessChrome\";v=\"158\"",
+        "sec-ch-ua-mobile": "?0",
+        "sec-ch-ua-platform": "\"Linux\""
+      },
+      "requestBody": {
+        "converted": false,
+        "send": false
+      },
+      "status": 200,
+      "responseHeaders": {
+        "strict-transport-security": "max-age=31536000; includeSubDomains, max-age=63072000; includeSubDomains",
+        "x-robots-tag": "noindex, nofollow",
+        "content-security-policy": "default-src 'self'; script-src 'self' 'unsafe-inline' 'unsafe-eval' https://www.google.com https://www.gstatic.com https://www.googletagmanager.com https://www.google-analytics.com https://ajax.googleapis.com https://maps.googleapis.com https://connect.facebook.net https://www.facebook.com https://cdn.jsdelivr.net https://cdnjs.cloudflare.com https://unpkg.com https://js.openpay.pe; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com https://cdn.jsdelivr.net https://cdnjs.cloudflare.com https://unpkg.com; img-src 'self' data: blob: https:; font-src 'self' data: https://fonts.gstatic.com https://cdnjs.cloudflare.com; connect-src 'self' https://maps.googleapis.com https://www.google-analytics.com https://fileserver.shalomcontrol.com https://unpkg.com https://cdnjs.cloudflare.com https://fastly.jsdelivr.net https://sandbox-api.openpay.pe https://api.openpay.pe; frame-src 'self' https://www.google.com https://www.youtube.com https://www.facebook.com https://sandbox-api.openpay.pe https://api.openpay.pe https://tst.kaptcha.com https://sandbox-api.opencontrol.mx; frame-ancestors 'self'; object-src 'none'; base-uri 'self', default-src 'none'; frame-ancestors 'none'",
+        "cache-control": "no-cache, private",
+        "content-encoding": "gzip",
+        "x-content-type-options": "nosniff, nosniff",
+        "referrer-policy": "strict-origin-when-cross-origin, strict-origin-when-cross-origin",
+        "date": "Mon, 23 Nov 2026 16:55:24 GMT",
+        "content-type": "application/json",
+        "vary": "Accept-Encoding",
+        "server": "nginx",
+        "x-frame-options": "SAMEORIGIN, DENY"
+      },
+      "responseBody": {
+        "success": true,
+        "message": "",
+        "data": {
+          "success": true,
+          "data": 0
+        }
+      }
+    },
+    {
+      "flow": "04-lista-envios",
+      "method": "GET",
+      "url": "https://pro.shalom.pe/api/v1/service-orders/shipments/history",
+      "requestHeaders": {
+        "accept": "application/json",
+        "cookie": "[REDACTED]",
+        "referer": "https://pro.shalom.pe/historialenvios",
+        "user-agent": "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) HeadlessChrome/158.0.8127.18 Safari/537.36",
+        "x-requested-with": "XMLHttpRequest",
+        "x-xsrf-token": "[REDACTED]",
+        "sec-ch-ua": "\"Chromium\";v=\"158\", \"Not.A/Brand\";v=\"24\", \"HeadlessChrome\";v=\"158\"",
+        "sec-ch-ua-mobile": "?0",
+        "sec-ch-ua-platform": "\"Linux\""
+      },
+      "status": 200,
+      "responseHeaders": {
+        "strict-transport-security": "max-age=31536000; includeSubDomains, max-age=63072000; includeSubDomains",
+        "x-robots-tag": "noindex, nofollow",
+        "content-security-policy": "default-src 'self'; script-src 'self' 'unsafe-inline' 'unsafe-eval' https://www.google.com https://www.gstatic.com https://www.googletagmanager.com https://www.google-analytics.com https://ajax.googleapis.com https://maps.googleapis.com https://connect.facebook.net https://www.facebook.com https://cdn.jsdelivr.net https://cdnjs.cloudflare.com https://unpkg.com https://js.openpay.pe; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com https://cdn.jsdelivr.net https://cdnjs.cloudflare.com https://unpkg.com; img-src 'self' data: blob: https:; font-src 'self' data: https://fonts.gstatic.com https://cdnjs.cloudflare.com; connect-src 'self' https://maps.googleapis.com https://www.google-analytics.com https://fileserver.shalomcontrol.com https://unpkg.com https://cdnjs.cloudflare.com https://fastly.jsdelivr.net https://sandbox-api.openpay.pe https://api.openpay.pe; frame-src 'self' https://www.google.com https://www.youtube.com https://www.facebook.com https://sandbox-api.openpay.pe https://api.openpay.pe https://tst.kaptcha.com https://sandbox-api.opencontrol.mx; frame-ancestors 'self'; object-src 'none'; base-uri 'self', default-src 'none'; frame-ancestors 'none'",
+        "cache-control": "no-cache, private",
+        "content-encoding": "gzip",
+        "x-content-type-options": "nosniff, nosniff",
+        "referrer-policy": "strict-origin-when-cross-origin, strict-origin-when-cross-origin",
+        "date": "Mon, 23 Nov 2026 16:55:54 GMT",
+        "content-type": "application/json",
+        "vary": "Accept-Encoding",
+        "server": "nginx",
+        "x-frame-options": "SAMEORIGIN, DENY"
+      },
+      "responseBody": {
+        "success": true,
+        "message": "Historial de envíos entregados.",
+        "data": {
+          "success": true,
+          "message": "Historial de envíos entregados.",
+          "data": {
+            "items": [],
+            "meta": {
+              "current_page": 1,
+              "last_page": 1,
+              "per_page": 20,
+              "total": 0
+            }
+          }
+        }
+      }
+    },
+    {
+      "flow": "06-descargas-ticket-etiqueta",
+      "method": "POST",
+      "url": "https://pro.shalom.pe/api/v1/voucher",
+      "requestHeaders": {
+        "accept": "application/json",
+        "content-type": "application/json",
+        "cookie": "[REDACTED]",
+        "origin": "https://pro.shalom.pe",
+        "referer": "https://pro.shalom.pe/comprobantes",
+        "user-agent": "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) HeadlessChrome/158.0.8127.18 Safari/537.36",
+        "x-requested-with": "XMLHttpRequest",
+        "x-xsrf-token": "[REDACTED]",
+        "sec-ch-ua": "\"Chromium\";v=\"158\", \"Not.A/Brand\";v=\"24\", \"HeadlessChrome\";v=\"158\"",
+        "sec-ch-ua-mobile": "?0",
+        "sec-ch-ua-platform": "\"Linux\""
+      },
+      "requestBody": {
+        "page": 1,
+        "per_page": 20
+      },
+      "status": 200,
+      "responseHeaders": {
+        "strict-transport-security": "max-age=31536000; includeSubDomains, max-age=63072000; includeSubDomains",
+        "x-robots-tag": "noindex, nofollow",
+        "content-security-policy": "default-src 'self'; script-src 'self' 'unsafe-inline' 'unsafe-eval' https://www.google.com https://www.gstatic.com https://www.googletagmanager.com https://www.google-analytics.com https://ajax.googleapis.com https://maps.googleapis.com https://connect.facebook.net https://www.facebook.com https://cdn.jsdelivr.net https://cdnjs.cloudflare.com https://unpkg.com https://js.openpay.pe; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com https://cdn.jsdelivr.net https://cdnjs.cloudflare.com https://unpkg.com; img-src 'self' data: blob: https:; font-src 'self' data: https://fonts.gstatic.com https://cdnjs.cloudflare.com; connect-src 'self' https://maps.googleapis.com https://www.google-analytics.com https://fileserver.shalomcontrol.com https://unpkg.com https://cdnjs.cloudflare.com https://fastly.jsdelivr.net https://sandbox-api.openpay.pe https://api.openpay.pe; frame-src 'self' https://www.google.com https://www.youtube.com https://www.facebook.com https://sandbox-api.openpay.pe https://api.openpay.pe https://tst.kaptcha.com https://sandbox-api.opencontrol.mx; frame-ancestors 'self'; object-src 'none'; base-uri 'self', default-src 'none'; frame-ancestors 'none'",
+        "cache-control": "no-cache, private",
+        "content-encoding": "gzip",
+        "x-content-type-options": "nosniff, nosniff",
+        "referrer-policy": "strict-origin-when-cross-origin, strict-origin-when-cross-origin",
+        "date": "Mon, 23 Nov 2026 16:57:05 GMT",
+        "content-type": "application/json",
+        "vary": "Accept-Encoding",
+        "server": "nginx",
+        "x-frame-options": "SAMEORIGIN, DENY"
+      },
+      "responseBody": {
+        "success": true,
+        "message": "",
+        "data": {
+          "valor": true,
+          "Message": "No se encontraron registros",
+          "data": [],
+          "total": 0,
+          "total_pages": 1,
+          "current_page": 1,
+          "per_page": 20
+        }
+      }
+    },
+    {
+      "flow": "06-descargas-ticket-etiqueta",
+      "method": "POST",
+      "url": "https://pro.shalom.pe/api/v1/voucher",
+      "requestHeaders": {
+        "accept": "application/json",
+        "content-type": "application/json",
+        "cookie": "[REDACTED]",
+        "origin": "https://pro.shalom.pe",
+        "referer": "https://pro.shalom.pe/comprobantes",
+        "user-agent": "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) HeadlessChrome/158.0.8127.18 Safari/537.36",
+        "x-requested-with": "XMLHttpRequest",
+        "x-xsrf-token": "[REDACTED]",
+        "sec-ch-ua": "\"Chromium\";v=\"158\", \"Not.A/Brand\";v=\"24\", \"HeadlessChrome\";v=\"158\"",
+        "sec-ch-ua-mobile": "?0",
+        "sec-ch-ua-platform": "\"Linux\""
+      },
+      "requestBody": {
+        "date_start": "",
+        "date_end": "",
+        "document_type": "[REDACTED]",
+        "document_number": "[REDACTED]",
+        "page": 1,
+        "per_page": 20
+      },
+      "status": 200,
+      "responseHeaders": {
+        "strict-transport-security": "max-age=31536000; includeSubDomains, max-age=63072000; includeSubDomains",
+        "x-robots-tag": "noindex, nofollow",
+        "content-security-policy": "default-src 'self'; script-src 'self' 'unsafe-inline' 'unsafe-eval' https://www.google.com https://www.gstatic.com https://www.googletagmanager.com https://www.google-analytics.com https://ajax.googleapis.com https://maps.googleapis.com https://connect.facebook.net https://www.facebook.com https://cdn.jsdelivr.net https://cdnjs.cloudflare.com https://unpkg.com https://js.openpay.pe; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com https://cdn.jsdelivr.net https://cdnjs.cloudflare.com https://unpkg.com; img-src 'self' data: blob: https:; font-src 'self' data: https://fonts.gstatic.com https://cdnjs.cloudflare.com; connect-src 'self' https://maps.googleapis.com https://www.google-analytics.com https://fileserver.shalomcontrol.com https://unpkg.com https://cdnjs.cloudflare.com https://fastly.jsdelivr.net https://sandbox-api.openpay.pe https://api.openpay.pe; frame-src 'self' https://www.google.com https://www.youtube.com https://www.facebook.com https://sandbox-api.openpay.pe https://api.openpay.pe https://tst.kaptcha.com https://sandbox-api.opencontrol.mx; frame-ancestors 'self'; object-src 'none'; base-uri 'self', default-src 'none'; frame-ancestors 'none'",
+        "cache-control": "no-cache, private",
+        "content-encoding": "gzip",
+        "x-content-type-options": "nosniff, nosniff",
+        "referrer-policy": "strict-origin-when-cross-origin, strict-origin-when-cross-origin",
+        "date": "Mon, 23 Nov 2026 16:57:05 GMT",
+        "content-type": "application/json",
+        "vary": "Accept-Encoding",
+        "server": "nginx",
+        "x-frame-options": "SAMEORIGIN, DENY"
+      },
+      "responseBody": {
+        "success": true,
+        "message": "",
+        "data": {
+          "valor": true,
+          "Message": "No se encontraron registros",
+          "data": [],
+          "total": 0,
+          "total_pages": 1,
+          "current_page": 1,
+          "per_page": 20
+        }
+      }
+    },
+    {
+      "flow": "07-tracking-estado",
+      "method": "GET",
+      "url": "https://pro.shalom.pe/api/v1/service-orders/shipments/tracking?page=1&order_by=desc&per_page=20",
+      "requestHeaders": {
+        "accept": "application/json",
+        "cookie": "[REDACTED]",
+        "referer": "https://pro.shalom.pe/seguimientoenvios",
+        "user-agent": "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) HeadlessChrome/158.0.8127.18 Safari/537.36",
+        "x-requested-with": "XMLHttpRequest",
+        "x-xsrf-token": "[REDACTED]",
+        "sec-ch-ua": "\"Chromium\";v=\"158\", \"Not.A/Brand\";v=\"24\", \"HeadlessChrome\";v=\"158\"",
+        "sec-ch-ua-mobile": "?0",
+        "sec-ch-ua-platform": "\"Linux\""
+      },
+      "status": 200,
+      "responseHeaders": {
+        "strict-transport-security": "max-age=31536000; includeSubDomains, max-age=63072000; includeSubDomains",
+        "x-robots-tag": "noindex, nofollow",
+        "content-security-policy": "default-src 'self'; script-src 'self' 'unsafe-inline' 'unsafe-eval' https://www.google.com https://www.gstatic.com https://www.googletagmanager.com https://www.google-analytics.com https://ajax.googleapis.com https://maps.googleapis.com https://connect.facebook.net https://www.facebook.com https://cdn.jsdelivr.net https://cdnjs.cloudflare.com https://unpkg.com https://js.openpay.pe; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com https://cdn.jsdelivr.net https://cdnjs.cloudflare.com https://unpkg.com; img-src 'self' data: blob: https:; font-src 'self' data: https://fonts.gstatic.com https://cdnjs.cloudflare.com; connect-src 'self' https://maps.googleapis.com https://www.google-analytics.com https://fileserver.shalomcontrol.com https://unpkg.com https://cdnjs.cloudflare.com https://fastly.jsdelivr.net https://sandbox-api.openpay.pe https://api.openpay.pe; frame-src 'self' https://www.google.com https://www.youtube.com https://www.facebook.com https://sandbox-api.openpay.pe https://api.openpay.pe https://tst.kaptcha.com https://sandbox-api.opencontrol.mx; frame-ancestors 'self'; object-src 'none'; base-uri 'self', default-src 'none'; frame-ancestors 'none'",
+        "cache-control": "no-cache, private",
+        "content-encoding": "gzip",
+        "x-content-type-options": "nosniff, nosniff",
+        "referrer-policy": "strict-origin-when-cross-origin, strict-origin-when-cross-origin",
+        "date": "Mon, 23 Nov 2026 16:57:10 GMT",
+        "content-type": "application/json",
+        "vary": "Accept-Encoding",
+        "server": "nginx",
+        "x-frame-options": "SAMEORIGIN, DENY"
+      },
+      "responseBody": {
+        "success": true,
+        "message": "Lista de envíos en tránsito.",
+        "data": {
+          "success": true,
+          "message": "Lista de envíos en tránsito.",
+          "data": {
+            "items": [],
+            "meta": {
+              "current_page": 1,
+              "last_page": 1,
+              "per_page": 20,
+              "total": 0
+            },
+            "summary": {
+              "en_origen": 0,
+              "en_transito": 0,
+              "en_reparto": 0,
+              "en_destino": 0
+            }
+          }
+        }
+      }
+    },
+    {
+      "flow": "02-cotizador-tarifas",
+      "method": "POST",
+      "url": "https://pro.shalom.pe/api/v1/service-orders/recipients/search",
+      "requestHeaders": {
+        "accept": "application/json",
+        "content-type": "application/json",
+        "cookie": "[REDACTED]",
+        "origin": "https://pro.shalom.pe",
+        "referer": "https://pro.shalom.pe/registroindividual",
+        "user-agent": "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) HeadlessChrome/158.0.8127.18 Safari/537.36",
+        "x-requested-with": "XMLHttpRequest",
+        "x-xsrf-token": "[REDACTED]",
+        "sec-ch-ua": "\"Chromium\";v=\"158\", \"Not.A/Brand\";v=\"24\", \"HeadlessChrome\";v=\"158\"",
+        "sec-ch-ua-mobile": "?0",
+        "sec-ch-ua-platform": "\"Linux\""
+      },
+      "requestBody": {
+        "document": "[REDACTED]"
+      },
+      "status": 200,
+      "responseHeaders": {
+        "strict-transport-security": "max-age=31536000; includeSubDomains, max-age=63072000; includeSubDomains",
+        "x-robots-tag": "noindex, nofollow",
+        "content-security-policy": "default-src 'self'; script-src 'self' 'unsafe-inline' 'unsafe-eval' https://www.google.com https://www.gstatic.com https://www.googletagmanager.com https://www.google-analytics.com https://ajax.googleapis.com https://maps.googleapis.com https://connect.facebook.net https://www.facebook.com https://cdn.jsdelivr.net https://cdnjs.cloudflare.com https://unpkg.com https://js.openpay.pe; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com https://cdn.jsdelivr.net https://cdnjs.cloudflare.com https://unpkg.com; img-src 'self' data: blob: https:; font-src 'self' data: https://fonts.gstatic.com https://cdnjs.cloudflare.com; connect-src 'self' https://maps.googleapis.com https://www.google-analytics.com https://fileserver.shalomcontrol.com https://unpkg.com https://cdnjs.cloudflare.com https://fastly.jsdelivr.net https://sandbox-api.openpay.pe https://api.openpay.pe; frame-src 'self' https://www.google.com https://www.youtube.com https://www.facebook.com https://sandbox-api.openpay.pe https://api.openpay.pe https://tst.kaptcha.com https://sandbox-api.opencontrol.mx; frame-ancestors 'self'; object-src 'none'; base-uri 'self', default-src 'none'; frame-ancestors 'none'",
+        "cache-control": "no-cache, private",
+        "content-encoding": "gzip",
+        "x-content-type-options": "nosniff, nosniff",
+        "referrer-policy": "strict-origin-when-cross-origin, strict-origin-when-cross-origin",
+        "date": "Mon, 23 Nov 2026 17:04:10 GMT",
+        "content-type": "application/json",
+        "vary": "Accept-Encoding",
+        "server": "nginx",
+        "x-frame-options": "SAMEORIGIN, DENY"
+      },
+      "responseBody": {
+        "success": true,
+        "message": "Destinatario encontrado.",
+        "data": {
+          "success": true,
+          "message": "Destinatario encontrado.",
+          "data": {
+            "uuid": "ecd0c9fd-0cd8-4434-8090-e0cabaaf0bac",
+            "document_masked": "[REDACTED]",
+            "first_name_masked": "[REDACTED]",
+            "last_name_masked": "[REDACTED]",
+            "surname_masked": "[REDACTED]",
+            "email_masked": "[REDACTED]",
+            "phone_masked": "[REDACTED]"
+          }
+        }
+      }
+    },
+    {
+      "flow": "02b-tarifa-directa",
+      "method": "POST",
+      "url": "https://pro.shalom.pe/api/v1/envia_ya/terminals",
+      "requestHeaders": {
+        "accept": "*/*",
+        "content-type": "application/json",
+        "cookie": "[REDACTED]",
+        "origin": "https://pro.shalom.pe",
+        "referer": "https://pro.shalom.pe/registroindividual",
+        "user-agent": "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) HeadlessChrome/158.0.8127.18 Safari/537.36",
+        "x-requested-with": "XMLHttpRequest",
+        "x-xsrf-token": "[REDACTED]",
+        "sec-ch-ua": "\"Chromium\";v=\"158\", \"Not.A/Brand\";v=\"24\", \"HeadlessChrome\";v=\"158\"",
+        "sec-ch-ua-mobile": "?0",
+        "sec-ch-ua-platform": "\"Linux\""
+      },
+      "requestBody": {},
+      "status": 200,
+      "responseHeaders": {
+        "strict-transport-security": "max-age=31536000; includeSubDomains, max-age=63072000; includeSubDomains",
+        "x-robots-tag": "noindex, nofollow",
+        "content-security-policy": "default-src 'self'; script-src 'self' 'unsafe-inline' 'unsafe-eval' https://www.google.com https://www.gstatic.com https://www.googletagmanager.com https://www.google-analytics.com https://ajax.googleapis.com https://maps.googleapis.com https://connect.facebook.net https://www.facebook.com https://cdn.jsdelivr.net https://cdnjs.cloudflare.com https://unpkg.com https://js.openpay.pe; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com https://cdn.jsdelivr.net https://cdnjs.cloudflare.com https://unpkg.com; img-src 'self' data: blob: https:; font-src 'self' data: https://fonts.gstatic.com https://cdnjs.cloudflare.com; connect-src 'self' https://maps.googleapis.com https://www.google-analytics.com https://fileserver.shalomcontrol.com https://unpkg.com https://cdnjs.cloudflare.com https://fastly.jsdelivr.net https://sandbox-api.openpay.pe https://api.openpay.pe; frame-src 'self' https://www.google.com https://www.youtube.com https://www.facebook.com https://sandbox-api.openpay.pe https://api.openpay.pe https://tst.kaptcha.com https://sandbox-api.opencontrol.mx; frame-ancestors 'self'; object-src 'none'; base-uri 'self', default-src 'none'; frame-ancestors 'none'",
+        "cache-control": "no-cache, private",
+        "content-encoding": "gzip",
+        "x-content-type-options": "nosniff, nosniff",
+        "referrer-policy": "strict-origin-when-cross-origin, strict-origin-when-cross-origin",
+        "date": "Mon, 23 Nov 2026 17:31:23 GMT",
+        "content-type": "text/html; charset=utf-8",
+        "vary": "Accept-Encoding",
+        "server": "nginx",
+        "x-frame-options": "SAMEORIGIN, DENY"
+      },
+      "bodyOmitted": "text/html"
+    },
+    {
+      "flow": "02b-tarifa-directa",
+      "method": "POST",
+      "url": "https://pro.shalom.pe/api/v1/envia_ya/tariff/calculate",
+      "requestHeaders": {
+        "accept": "*/*",
+        "content-type": "application/json",
+        "cookie": "[REDACTED]",
+        "origin": "https://pro.shalom.pe",
+        "referer": "https://pro.shalom.pe/registroindividual",
+        "user-agent": "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) HeadlessChrome/158.0.8127.18 Safari/537.36",
+        "x-requested-with": "XMLHttpRequest",
+        "x-xsrf-token": "[REDACTED]",
+        "sec-ch-ua": "\"Chromium\";v=\"158\", \"Not.A/Brand\";v=\"24\", \"HeadlessChrome\";v=\"158\"",
+        "sec-ch-ua-mobile": "?0",
+        "sec-ch-ua-platform": "\"Linux\""
+      },
+      "requestBody": {
+        "origin": 71,
+        "destiny": 23,
+        "width": 0.25,
+        "height": 0.08,
+        "length": 0.3,
+        "weight": 0.8
+      },
+      "status": 500,
+      "responseHeaders": {
+        "strict-transport-security": "max-age=63072000; includeSubDomains",
+        "x-robots-tag": "noindex, nofollow",
+        "content-security-policy": "default-src 'self'; script-src 'self' 'unsafe-inline' 'unsafe-eval' https://www.google.com https://www.gstatic.com https://www.googletagmanager.com https://www.google-analytics.com https://ajax.googleapis.com https://maps.googleapis.com https://connect.facebook.net https://www.facebook.com https://cdn.jsdelivr.net https://cdnjs.cloudflare.com https://unpkg.com https://js.openpay.pe; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com https://cdn.jsdelivr.net https://cdnjs.cloudflare.com https://unpkg.com; img-src 'self' data: blob: https:; font-src 'self' data: https://fonts.gstatic.com https://cdnjs.cloudflare.com; connect-src 'self' https://maps.googleapis.com https://www.google-analytics.com https://fileserver.shalomcontrol.com https://unpkg.com https://cdnjs.cloudflare.com https://fastly.jsdelivr.net https://sandbox-api.openpay.pe https://api.openpay.pe; frame-src 'self' https://www.google.com https://www.youtube.com https://www.facebook.com https://sandbox-api.openpay.pe https://api.openpay.pe https://tst.kaptcha.com https://sandbox-api.opencontrol.mx; frame-ancestors 'self'; object-src 'none'; base-uri 'self'",
+        "referrer-policy": "strict-origin-when-cross-origin",
+        "x-content-type-options": "nosniff",
+        "content-length": "26",
+        "date": "Mon, 23 Nov 2026 17:31:23 GMT",
+        "content-type": "application/json",
+        "server": "nginx",
+        "x-frame-options": "DENY"
+      },
+      "responseBody": {
+        "message": "Server Error"
+      }
+    },
+    {
+      "flow": "02b-tarifa-directa",
+      "method": "POST",
+      "url": "https://pro.shalom.pe/api/v1/envia_ya/tariff/calculate",
+      "requestHeaders": {
+        "accept": "*/*",
+        "content-type": "application/json",
+        "cookie": "[REDACTED]",
+        "origin": "https://pro.shalom.pe",
+        "referer": "https://pro.shalom.pe/registroindividual",
+        "user-agent": "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) HeadlessChrome/158.0.8127.18 Safari/537.36",
+        "x-requested-with": "XMLHttpRequest",
+        "x-xsrf-token": "[REDACTED]",
+        "sec-ch-ua": "\"Chromium\";v=\"158\", \"Not.A/Brand\";v=\"24\", \"HeadlessChrome\";v=\"158\"",
+        "sec-ch-ua-mobile": "?0",
+        "sec-ch-ua-platform": "\"Linux\""
+      },
+      "requestBody": {
+        "origin": 2,
+        "destiny": 23,
+        "width": 0.25,
+        "height": 0.08,
+        "length": 0.3,
+        "weight": 0.8
+      },
+      "status": 200,
+      "responseHeaders": {
+        "strict-transport-security": "max-age=31536000; includeSubDomains, max-age=63072000; includeSubDomains",
+        "x-robots-tag": "noindex, nofollow",
+        "content-security-policy": "default-src 'self'; script-src 'self' 'unsafe-inline' 'unsafe-eval' https://www.google.com https://www.gstatic.com https://www.googletagmanager.com https://www.google-analytics.com https://ajax.googleapis.com https://maps.googleapis.com https://connect.facebook.net https://www.facebook.com https://cdn.jsdelivr.net https://cdnjs.cloudflare.com https://unpkg.com https://js.openpay.pe; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com https://cdn.jsdelivr.net https://cdnjs.cloudflare.com https://unpkg.com; img-src 'self' data: blob: https:; font-src 'self' data: https://fonts.gstatic.com https://cdnjs.cloudflare.com; connect-src 'self' https://maps.googleapis.com https://www.google-analytics.com https://fileserver.shalomcontrol.com https://unpkg.com https://cdnjs.cloudflare.com https://fastly.jsdelivr.net https://sandbox-api.openpay.pe https://api.openpay.pe; frame-src 'self' https://www.google.com https://www.youtube.com https://www.facebook.com https://sandbox-api.openpay.pe https://api.openpay.pe https://tst.kaptcha.com https://sandbox-api.opencontrol.mx; frame-ancestors 'self'; object-src 'none'; base-uri 'self', default-src 'none'; frame-ancestors 'none'",
+        "cache-control": "no-cache, private",
+        "content-encoding": "gzip",
+        "x-content-type-options": "nosniff, nosniff",
+        "referrer-policy": "strict-origin-when-cross-origin, strict-origin-when-cross-origin",
+        "date": "Mon, 23 Nov 2026 17:36:52 GMT",
+        "content-type": "application/json",
+        "vary": "Accept-Encoding",
+        "server": "nginx",
+        "x-frame-options": "SAMEORIGIN, DENY"
+      },
+      "responseBody": {
+        "success": true,
+        "message": "Calculo realizado",
+        "data": {
+          "success": true,
+          "message": "Calculo realizado",
+          "data": {
+            "price": 24,
+            "tariff": {
+              "peso": 1.4,
+              "volumen": 320,
+              "sobre": 8,
+              "cajapaquetexxs": 8,
+              "cajapaquetexs": 10,
+              "cajapaquetes": 12,
+              "cajapaquetem": 18,
+              "cajapaquetel": 24,
+              "conexion_aerea": 0,
+              "caja_aerea": 0
+            },
+            "message": "",
+            "type": ""
+          }
+        }
+      }
+    },
+    {
+      "flow": "02b-tarifa-directa",
+      "method": "POST",
+      "url": "https://pro.shalom.pe/api/v1/envia_ya/tariff/calculate",
+      "requestHeaders": {
+        "accept": "*/*",
+        "content-type": "application/json",
+        "cookie": "[REDACTED]",
+        "origin": "https://pro.shalom.pe",
+        "referer": "https://pro.shalom.pe/registroindividual",
+        "user-agent": "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) HeadlessChrome/158.0.8127.18 Safari/537.36",
+        "x-requested-with": "XMLHttpRequest",
+        "x-xsrf-token": "[REDACTED]",
+        "sec-ch-ua": "\"Chromium\";v=\"158\", \"Not.A/Brand\";v=\"24\", \"HeadlessChrome\";v=\"158\"",
+        "sec-ch-ua-mobile": "?0",
+        "sec-ch-ua-platform": "\"Linux\""
+      },
+      "requestBody": {
+        "origin": 7,
+        "destiny": 23,
+        "width": 0.25,
+        "height": 0.08,
+        "length": 0.3,
+        "weight": 0.8
+      },
+      "status": 200,
+      "responseHeaders": {
+        "strict-transport-security": "max-age=31536000; includeSubDomains, max-age=63072000; includeSubDomains",
+        "x-robots-tag": "noindex, nofollow",
+        "content-security-policy": "default-src 'self'; script-src 'self' 'unsafe-inline' 'unsafe-eval' https://www.google.com https://www.gstatic.com https://www.googletagmanager.com https://www.google-analytics.com https://ajax.googleapis.com https://maps.googleapis.com https://connect.facebook.net https://www.facebook.com https://cdn.jsdelivr.net https://cdnjs.cloudflare.com https://unpkg.com https://js.openpay.pe; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com https://cdn.jsdelivr.net https://cdnjs.cloudflare.com https://unpkg.com; img-src 'self' data: blob: https:; font-src 'self' data: https://fonts.gstatic.com https://cdnjs.cloudflare.com; connect-src 'self' https://maps.googleapis.com https://www.google-analytics.com https://fileserver.shalomcontrol.com https://unpkg.com https://cdnjs.cloudflare.com https://fastly.jsdelivr.net https://sandbox-api.openpay.pe https://api.openpay.pe; frame-src 'self' https://www.google.com https://www.youtube.com https://www.facebook.com https://sandbox-api.openpay.pe https://api.openpay.pe https://tst.kaptcha.com https://sandbox-api.opencontrol.mx; frame-ancestors 'self'; object-src 'none'; base-uri 'self', default-src 'none'; frame-ancestors 'none'",
+        "cache-control": "no-cache, private",
+        "content-encoding": "gzip",
+        "x-content-type-options": "nosniff, nosniff",
+        "referrer-policy": "strict-origin-when-cross-origin, strict-origin-when-cross-origin",
+        "date": "Mon, 23 Nov 2026 17:36:53 GMT",
+        "content-type": "application/json",
+        "vary": "Accept-Encoding",
+        "server": "nginx",
+        "x-frame-options": "SAMEORIGIN, DENY"
+      },
+      "responseBody": {
+        "success": true,
+        "message": "Calculo realizado",
+        "data": {
+          "success": true,
+          "message": "Calculo realizado",
+          "data": {
+            "price": 20,
+            "tariff": {
+              "peso": 0.9,
+              "volumen": 204,
+              "sobre": 8,
+              "cajapaquetexxs": 8,
+              "cajapaquetexs": 10,
+              "cajapaquetes": 12,
+              "cajapaquetem": 15,
+              "cajapaquetel": 20,
+              "conexion_aerea": 0,
+              "caja_aerea": 0
+            },
+            "message": "",
+            "type": ""
+          }
+        }
+      }
+    },
+    {
+      "flow": "02b-tarifa-directa",
+      "method": "POST",
+      "url": "https://pro.shalom.pe/api/v1/envia_ya/tariff/calculate",
+      "requestHeaders": {
+        "accept": "*/*",
+        "content-type": "application/json",
+        "cookie": "[REDACTED]",
+        "origin": "https://pro.shalom.pe",
+        "referer": "https://pro.shalom.pe/registroindividual",
+        "user-agent": "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) HeadlessChrome/158.0.8127.18 Safari/537.36",
+        "x-requested-with": "XMLHttpRequest",
+        "x-xsrf-token": "[REDACTED]",
+        "sec-ch-ua": "\"Chromium\";v=\"158\", \"Not.A/Brand\";v=\"24\", \"HeadlessChrome\";v=\"158\"",
+        "sec-ch-ua-mobile": "?0",
+        "sec-ch-ua-platform": "\"Linux\""
+      },
+      "requestBody": {
+        "origin": 2,
+        "destiny": 7,
+        "width": 0.25,
+        "height": 0.08,
+        "length": 0.3,
+        "weight": 0.8
+      },
+      "status": 200,
+      "responseHeaders": {
+        "strict-transport-security": "max-age=31536000; includeSubDomains, max-age=63072000; includeSubDomains",
+        "x-robots-tag": "noindex, nofollow",
+        "content-security-policy": "default-src 'self'; script-src 'self' 'unsafe-inline' 'unsafe-eval' https://www.google.com https://www.gstatic.com https://www.googletagmanager.com https://www.google-analytics.com https://ajax.googleapis.com https://maps.googleapis.com https://connect.facebook.net https://www.facebook.com https://cdn.jsdelivr.net https://cdnjs.cloudflare.com https://unpkg.com https://js.openpay.pe; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com https://cdn.jsdelivr.net https://cdnjs.cloudflare.com https://unpkg.com; img-src 'self' data: blob: https:; font-src 'self' data: https://fonts.gstatic.com https://cdnjs.cloudflare.com; connect-src 'self' https://maps.googleapis.com https://www.google-analytics.com https://fileserver.shalomcontrol.com https://unpkg.com https://cdnjs.cloudflare.com https://fastly.jsdelivr.net https://sandbox-api.openpay.pe https://api.openpay.pe; frame-src 'self' https://www.google.com https://www.youtube.com https://www.facebook.com https://sandbox-api.openpay.pe https://api.openpay.pe https://tst.kaptcha.com https://sandbox-api.opencontrol.mx; frame-ancestors 'self'; object-src 'none'; base-uri 'self', default-src 'none'; frame-ancestors 'none'",
+        "cache-control": "no-cache, private",
+        "content-encoding": "gzip",
+        "x-content-type-options": "nosniff, nosniff",
+        "referrer-policy": "strict-origin-when-cross-origin, strict-origin-when-cross-origin",
+        "date": "Mon, 23 Nov 2026 17:36:53 GMT",
+        "content-type": "application/json",
+        "vary": "Accept-Encoding",
+        "server": "nginx",
+        "x-frame-options": "SAMEORIGIN, DENY"
+      },
+      "responseBody": {
+        "success": true,
+        "message": "Calculo realizado",
+        "data": {
+          "success": true,
+          "message": "Calculo realizado",
+          "data": {
+            "price": 26,
+            "tariff": {
+              "peso": 1.5,
+              "volumen": 336,
+              "sobre": 8,
+              "cajapaquetexxs": 8,
+              "cajapaquetexs": 10,
+              "cajapaquetes": 12,
+              "cajapaquetem": 19,
+              "cajapaquetel": 26,
+              "conexion_aerea": 0,
+              "caja_aerea": 0
+            },
+            "message": "",
+            "type": ""
+          }
+        }
+      }
+    },
+    {
+      "flow": "02b-tarifa-directa",
+      "method": "POST",
+      "url": "https://pro.shalom.pe/api/v1/envia_ya/tariff/calculate",
+      "requestHeaders": {
+        "accept": "*/*",
+        "content-type": "application/json",
+        "cookie": "[REDACTED]",
+        "origin": "https://pro.shalom.pe",
+        "referer": "https://pro.shalom.pe/registroindividual",
+        "user-agent": "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) HeadlessChrome/158.0.8127.18 Safari/537.36",
+        "x-requested-with": "XMLHttpRequest",
+        "x-xsrf-token": "[REDACTED]",
+        "sec-ch-ua": "\"Chromium\";v=\"158\", \"Not.A/Brand\";v=\"24\", \"HeadlessChrome\";v=\"158\"",
+        "sec-ch-ua-mobile": "?0",
+        "sec-ch-ua-platform": "\"Linux\""
+      },
+      "requestBody": {
+        "origin": 7,
+        "destiny": 582,
+        "width": 0.25,
+        "height": 0.08,
+        "length": 0.3,
+        "weight": 0.8
+      },
+      "status": 200,
+      "responseHeaders": {
+        "strict-transport-security": "max-age=31536000; includeSubDomains, max-age=63072000; includeSubDomains",
+        "x-robots-tag": "noindex, nofollow",
+        "content-security-policy": "default-src 'self'; script-src 'self' 'unsafe-inline' 'unsafe-eval' https://www.google.com https://www.gstatic.com https://www.googletagmanager.com https://www.google-analytics.com https://ajax.googleapis.com https://maps.googleapis.com https://connect.facebook.net https://www.facebook.com https://cdn.jsdelivr.net https://cdnjs.cloudflare.com https://unpkg.com https://js.openpay.pe; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com https://cdn.jsdelivr.net https://cdnjs.cloudflare.com https://unpkg.com; img-src 'self' data: blob: https:; font-src 'self' data: https://fonts.gstatic.com https://cdnjs.cloudflare.com; connect-src 'self' https://maps.googleapis.com https://www.google-analytics.com https://fileserver.shalomcontrol.com https://unpkg.com https://cdnjs.cloudflare.com https://fastly.jsdelivr.net https://sandbox-api.openpay.pe https://api.openpay.pe; frame-src 'self' https://www.google.com https://www.youtube.com https://www.facebook.com https://sandbox-api.openpay.pe https://api.openpay.pe https://tst.kaptcha.com https://sandbox-api.opencontrol.mx; frame-ancestors 'self'; object-src 'none'; base-uri 'self', default-src 'none'; frame-ancestors 'none'",
+        "cache-control": "no-cache, private",
+        "content-encoding": "gzip",
+        "x-content-type-options": "nosniff, nosniff",
+        "referrer-policy": "strict-origin-when-cross-origin, strict-origin-when-cross-origin",
+        "date": "Mon, 23 Nov 2026 17:36:53 GMT",
+        "content-type": "application/json",
+        "vary": "Accept-Encoding",
+        "server": "nginx",
+        "x-frame-options": "SAMEORIGIN, DENY"
+      },
+      "responseBody": {
+        "success": true,
+        "message": "Calculo realizado",
+        "data": {
+          "success": true,
+          "message": "Calculo realizado",
+          "data": {
+            "price": 20,
+            "tariff": {
+              "peso": 0.9,
+              "volumen": 198,
+              "sobre": 8,
+              "cajapaquetexxs": 8,
+              "cajapaquetexs": 10,
+              "cajapaquetes": 12,
+              "cajapaquetem": 16,
+              "cajapaquetel": 20,
+              "conexion_aerea": 0,
+              "caja_aerea": 0
+            },
+            "message": "",
+            "type": ""
+          }
+        }
+      }
+    },
+    {
+      "flow": "02b-tarifa-directa",
+      "method": "POST",
+      "url": "https://pro.shalom.pe/api/v1/envia_ya/tariff/calculate",
+      "requestHeaders": {
+        "accept": "*/*",
+        "content-type": "application/json",
+        "cookie": "[REDACTED]",
+        "origin": "https://pro.shalom.pe",
+        "referer": "https://pro.shalom.pe/registroindividual",
+        "user-agent": "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) HeadlessChrome/158.0.8127.18 Safari/537.36",
+        "x-requested-with": "XMLHttpRequest",
+        "x-xsrf-token": "[REDACTED]",
+        "sec-ch-ua": "\"Chromium\";v=\"158\", \"Not.A/Brand\";v=\"24\", \"HeadlessChrome\";v=\"158\"",
+        "sec-ch-ua-mobile": "?0",
+        "sec-ch-ua-platform": "\"Linux\""
+      },
+      "requestBody": {
+        "origin": 175,
+        "destiny": 23,
+        "width": 0.25,
+        "height": 0.08,
+        "length": 0.3,
+        "weight": 0.8
+      },
+      "status": 200,
+      "responseHeaders": {
+        "strict-transport-security": "max-age=31536000; includeSubDomains, max-age=63072000; includeSubDomains",
+        "x-robots-tag": "noindex, nofollow",
+        "content-security-policy": "default-src 'self'; script-src 'self' 'unsafe-inline' 'unsafe-eval' https://www.google.com https://www.gstatic.com https://www.googletagmanager.com https://www.google-analytics.com https://ajax.googleapis.com https://maps.googleapis.com https://connect.facebook.net https://www.facebook.com https://cdn.jsdelivr.net https://cdnjs.cloudflare.com https://unpkg.com https://js.openpay.pe; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com https://cdn.jsdelivr.net https://cdnjs.cloudflare.com https://unpkg.com; img-src 'self' data: blob: https:; font-src 'self' data: https://fonts.gstatic.com https://cdnjs.cloudflare.com; connect-src 'self' https://maps.googleapis.com https://www.google-analytics.com https://fileserver.shalomcontrol.com https://unpkg.com https://cdnjs.cloudflare.com https://fastly.jsdelivr.net https://sandbox-api.openpay.pe https://api.openpay.pe; frame-src 'self' https://www.google.com https://www.youtube.com https://www.facebook.com https://sandbox-api.openpay.pe https://api.openpay.pe https://tst.kaptcha.com https://sandbox-api.opencontrol.mx; frame-ancestors 'self'; object-src 'none'; base-uri 'self', default-src 'none'; frame-ancestors 'none'",
+        "cache-control": "no-cache, private",
+        "content-encoding": "gzip",
+        "x-content-type-options": "nosniff, nosniff",
+        "referrer-policy": "strict-origin-when-cross-origin, strict-origin-when-cross-origin",
+        "date": "Mon, 23 Nov 2026 17:41:40 GMT",
+        "content-type": "application/json",
+        "vary": "Accept-Encoding",
+        "server": "nginx",
+        "x-frame-options": "SAMEORIGIN, DENY"
+      },
+      "responseBody": {
+        "success": true,
+        "message": "Calculo realizado",
+        "data": {
+          "success": true,
+          "message": "Calculo realizado",
+          "data": {
+            "price": 18,
+            "tariff": {
+              "peso": 0.9,
+              "volumen": 210,
+              "sobre": 8,
+              "cajapaquetexxs": 8,
+              "cajapaquetexs": 10,
+              "cajapaquetes": 12,
+              "cajapaquetem": 14,
+              "cajapaquetel": 18,
+              "conexion_aerea": 0,
+              "caja_aerea": 0
+            },
+            "message": "",
+            "type": ""
+          }
+        }
+      }
+    },
+    {
+      "flow": "02b-tarifa-directa",
+      "method": "GET",
+      "url": "https://pro.shalom.pe/api/v1/agencies",
+      "requestHeaders": {
+        "accept": "application/json",
+        "cookie": "[REDACTED]",
+        "referer": "https://pro.shalom.pe/registroindividual",
+        "user-agent": "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) HeadlessChrome/158.0.8127.18 Safari/537.36",
+        "x-requested-with": "XMLHttpRequest",
+        "x-xsrf-token": "[REDACTED]",
+        "sec-ch-ua": "\"Chromium\";v=\"158\", \"Not.A/Brand\";v=\"24\", \"HeadlessChrome\";v=\"158\"",
+        "sec-ch-ua-mobile": "?0",
+        "sec-ch-ua-platform": "\"Linux\""
+      },
+      "status": 404,
+      "responseHeaders": {
+        "strict-transport-security": "max-age=31536000; includeSubDomains, max-age=63072000; includeSubDomains",
+        "x-robots-tag": "noindex, nofollow",
+        "content-security-policy": "default-src 'self'; script-src 'self' 'unsafe-inline' 'unsafe-eval' https://www.google.com https://www.gstatic.com https://www.googletagmanager.com https://www.google-analytics.com https://ajax.googleapis.com https://maps.googleapis.com https://connect.facebook.net https://www.facebook.com https://cdn.jsdelivr.net https://cdnjs.cloudflare.com https://unpkg.com https://js.openpay.pe; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com https://cdn.jsdelivr.net https://cdnjs.cloudflare.com https://unpkg.com; img-src 'self' data: blob: https:; font-src 'self' data: https://fonts.gstatic.com https://cdnjs.cloudflare.com; connect-src 'self' https://maps.googleapis.com https://www.google-analytics.com https://fileserver.shalomcontrol.com https://unpkg.com https://cdnjs.cloudflare.com https://fastly.jsdelivr.net https://sandbox-api.openpay.pe https://api.openpay.pe; frame-src 'self' https://www.google.com https://www.youtube.com https://www.facebook.com https://sandbox-api.openpay.pe https://api.openpay.pe https://tst.kaptcha.com https://sandbox-api.opencontrol.mx; frame-ancestors 'self'; object-src 'none'; base-uri 'self', default-src 'none'; frame-ancestors 'none'",
+        "cache-control": "no-cache, private",
+        "content-encoding": "gzip",
+        "x-content-type-options": "nosniff, nosniff",
+        "referrer-policy": "strict-origin-when-cross-origin, strict-origin-when-cross-origin",
+        "date": "Mon, 23 Nov 2026 17:48:03 GMT",
+        "content-type": "application/json",
+        "vary": "Accept-Encoding",
+        "server": "nginx",
+        "x-frame-options": "SAMEORIGIN, DENY"
+      },
+      "responseBody": {
+        "success": false,
+        "valor": false,
+        "message": "Recurso no encontrado.",
+        "exception": null
+      }
+    }
+  ],
+  "totalRecorded": 198
+}

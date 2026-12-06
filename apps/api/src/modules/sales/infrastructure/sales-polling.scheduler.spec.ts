@@ -1,0 +1,145 @@
+import { SalesPollingScheduler } from './sales-polling.scheduler';
+import { IngestPaidOrderUseCase } from '../application/use-cases/ingest-paid-order.use-case';
+
+/**
+ * HU-004 — Captura REAL de descuentos de checkout en el poller GraphQL.
+ * El query pide discountAllocations por línea y la suma viaja como discountPen
+ * hasta order_lines."allocatedDiscountPen".
+ */
+describe('SalesPollingScheduler (HU-004 — descuentos reales en el poller)', () => {
+  let scheduler: SalesPollingScheduler;
+  let ingest: { execute: jest.Mock };
+  let prisma: any;
+  const originalFetch = global.fetch;
+  const originalEnv: Record<string, string | undefined> = {
+    SHOPIFY_SHOP_DOMAIN: process.env.SHOPIFY_SHOP_DOMAIN,
+    SHOPIFY_CLIENT_ID: process.env.SHOPIFY_CLIENT_ID,
+    SHOPIFY_CLIENT_SECRET: process.env.SHOPIFY_CLIENT_SECRET,
+  };
+
+  const orderNode = {
+    id: 'gid://shopify/Order/6190482190',
+    name: '#1620',
+    createdAt: '2026-11-10T12:00:00.000Z',
+    displayFinancialStatus: 'PAID',
+    note: '  Entregar por la tarde  ',
+    cancelledAt: null,
+    totalPriceSet: { shopMoney: { amount: '96.15' } },
+    shippingAddress: {
+      firstName: 'Ana',
+      lastName: 'Torres',
+      company: '',
+      address1: '',
+      city: '',
+      province: '',
+    },
+    billingAddress: { firstName: 'Ana', lastName: 'Torres', company: '' },
+    shippingLine: { title: 'ENVIO LIMA', originalPriceSet: { shopMoney: { amount: '0.00' } } },
+    lineItems: {
+      nodes: [
+        {
+          id: 'gid://shopify/LineItem/1',
+          name: 'Camiseta',
+          quantity: 1,
+          variant: { id: 'gid://shopify/ProductVariant/48879461826660', sku: 'CAM-01' },
+          originalUnitPriceSet: { shopMoney: { amount: '99.00' } },
+          discountAllocations: [{ allocatedAmount: { amount: '2.85' } }],
+          image: { url: 'https://cdn.shopify.com/x.png' },
+        },
+      ],
+    },
+  };
+
+  beforeEach(() => {
+    ingest = {
+      execute: jest.fn().mockResolvedValue({ success: true, isDuplicate: false }),
+    };
+    prisma = {
+      orderJournal: {
+        findUnique: jest.fn().mockResolvedValue(null),
+        count: jest.fn().mockResolvedValue(0),
+        updateMany: jest.fn().mockResolvedValue({ count: 0 }),
+      },
+      orderLine: {
+        count: jest.fn().mockResolvedValue(0),
+        updateMany: jest.fn().mockResolvedValue({ count: 0 }),
+        update: jest.fn().mockResolvedValue({}),
+      },
+    };
+    scheduler = new SalesPollingScheduler(
+      ingest as unknown as IngestPaidOrderUseCase,
+      prisma as any,
+    );
+
+    process.env.SHOPIFY_SHOP_DOMAIN = 'test-shop.myshopify.com';
+    process.env.SHOPIFY_CLIENT_ID = 'cid';
+    process.env.SHOPIFY_CLIENT_SECRET = 'csecret';
+
+    global.fetch = jest.fn(async (url: any, init?: any) => {
+      const u = String(url);
+      if (u.includes('/admin/oauth/access_token')) {
+        return {
+          ok: true,
+          json: async () => ({ access_token: 'tok-1', expires_in: 3600 }),
+        } as any;
+      }
+      if (u.includes('graphql.json')) {
+        const body = String(init?.body ?? '{}');
+        if (body.includes('GetRecentPaidOrders')) {
+          return {
+            ok: true,
+            json: async () => ({ data: { orders: { nodes: [orderNode] } } }),
+          } as any;
+        }
+        // Backfills S1/S1b/S1c: sin pendientes en estas pruebas.
+        return { ok: true, json: async () => ({ data: { orders: { nodes: [] } } }) } as any;
+      }
+      throw new Error(`Fetch inesperado en el test: ${u}`);
+    }) as any;
+  });
+
+  afterEach(() => {
+    global.fetch = originalFetch;
+    for (const [key, value] of Object.entries(originalEnv)) {
+      if (value === undefined) delete process.env[key];
+      else process.env[key] = value;
+    }
+  });
+
+  it('pide discountAllocations en el query y pasa el descuento sumado como discountPen', async () => {
+    const result = await scheduler.pollRecentOrders();
+
+    expect(result.newOrdersIngested).toBe(1);
+    expect(ingest.execute).toHaveBeenCalledWith(
+      expect.objectContaining({
+        shopifyOrderId: '6190482190',
+        lineItems: [
+          expect.objectContaining({
+            shopifyVariantId: '48879461826660',
+            discountPen: '2.85',
+          }),
+        ],
+      }),
+    );
+
+    const gqlCall = (global.fetch as jest.Mock).mock.calls.find(
+      (call) =>
+        String(call[0]).includes('graphql.json') &&
+        String(call[1]?.body ?? '').includes('GetRecentPaidOrders'),
+    );
+    expect(gqlCall).toBeDefined();
+    expect(String(gqlCall![1].body)).toContain('discountAllocations');
+  });
+
+  it('selecciona note en el query y lo pasa como shopifyNote', async () => {
+    await scheduler.pollRecentOrders();
+
+    const gqlCall = (global.fetch as jest.Mock).mock.calls.find((call) =>
+      String(call[1]?.body ?? '').includes('GetRecentPaidOrders'),
+    );
+    expect(String(gqlCall![1].body)).toMatch(/\bnote\b/);
+    expect(ingest.execute).toHaveBeenCalledWith(
+      expect.objectContaining({ shopifyNote: '  Entregar por la tarde  ' }),
+    );
+  });
+});

@@ -1,0 +1,338 @@
+import { BadRequestException, Inject, Injectable, Logger, Optional } from '@nestjs/common';
+import { AuthUser } from '@fuse/shared-types';
+import { PrismaService } from '../../../shared/infrastructure/prisma.service';
+import { AuditLogWriter } from '../../../shared/infrastructure/audit-log.writer';
+import { ERP_PORT, IErpPort } from '../../../shared/ports/erp.port';
+import {
+  formatFechaEs,
+  loadSalesFlowOrder,
+  SALES_FLOW_STATES,
+} from './sales-flow-persistence';
+import { reflectToBsale } from './bsale-reflection';
+import { assertNotFraudHeld } from './fraud-hold';
+
+/** Cuerpo de POST /api/sales/orders/:orderId/dispatch (HU-010/HU-011). */
+export interface DispatchInput {
+  responsibleName?: string;
+}
+
+export interface DispatchResult {
+  success: boolean;
+  orderNumber: string;
+  shippingFlowState: 'DISPATCHED';
+  guideNumber: string;
+  /** Correlativo del DESPACHO creado en BSale (`DC01-xxxx`); null si no se creó. */
+  dispatchSerial: string | null;
+  responsibleName: string;
+  reflection: 'ok' | 'pending';
+  bsaleComment: string;
+  /** true cuando falló la creación del despacho BSale (DC01) y quedó marcado para reintento. */
+  bsaleDispatchRetry?: boolean;
+  /** Alerta legible cuando BSale no generó el DC01 en este intento. */
+  bsaleDispatchWarning?: string;
+}
+
+export interface RetryDispatchResult {
+  retried: boolean;
+  created: boolean;
+  dispatchSerial: string | null;
+  reason?: string;
+}
+
+/**
+ * POST /api/sales/orders/:orderId/dispatch — Despacho de envío
+ * (documentos 45 y 50; recojo/tienda → 400).
+ *
+ * Requiere una guía PERSISTIDA (emit-guide o register-guide): sin guía →
+ * 400 con mensaje claro (nunca se despacha con datos inventados). Persiste
+ * shipping_flow_state='DISPATCHED' + responsable (HU-010), audita
+ * ORDER_DISPATCHED {name, guide} e intenta el reflejo HU-011:
+ *   DESPACHADO <fecha> — Guía <número>
+ * El reflejo es NO FATAL (404 → REFLECTION_PENDING, el despacho persiste).
+ */
+@Injectable()
+export class DispatchFlowAction {
+  private readonly logger = new Logger(DispatchFlowAction.name);
+
+  constructor(
+    private readonly prisma: PrismaService,
+    private readonly audit: AuditLogWriter,
+    @Optional() @Inject(ERP_PORT) private readonly erp?: IErpPort | null,
+  ) {}
+
+  async execute(
+    orderId: string,
+    body: DispatchInput,
+    user?: AuthUser,
+  ): Promise<DispatchResult> {
+    const order = await loadSalesFlowOrder(this.prisma, orderId);
+
+    // HU-007 CA-5 — guard duro: un pedido en retención por contracargo no se
+    // despacha (400 con mensaje de negocio, antes de cualquier escritura).
+    await assertNotFraudHeld(this.prisma, order.id);
+
+    // Doc 50 (VENTA WEB ENVIO) y doc 45 (VENTA ENVIO) son envíos con courier;
+    // recojo (49/51) y venta en tienda no se despachan por esta vía.
+    if (![45, 50].includes(Number(order.documentTypeId))) {
+      throw new BadRequestException(
+        `${order.orderNumber} no es un envío con courier (documento 45 o 50): el despacho aplica solo a envíos.`,
+      );
+    }
+
+    const name = String(body?.responsibleName ?? '').trim();
+    if (!name) {
+      throw new BadRequestException(
+        'El nombre del responsable del despacho es obligatorio (HU-010).',
+      );
+    }
+
+    const guide = order.shipping_guide_number?.trim();
+    if (!guide) {
+      throw new BadRequestException(
+        `${order.orderNumber} no tiene guía de courier registrada: emite la guía (emit-guide) o regístrala (register-guide) antes de despachar.`,
+      );
+    }
+
+    // Solo columnas de flujo — jamás `state` (fiscal, terminal).
+    // responsibleName/responsibleAt son camelCase en Postgres → entre "comillas".
+    await this.prisma.$executeRaw`
+      UPDATE orders_journal
+         SET shipping_flow_state = ${SALES_FLOW_STATES.DISPATCHED},
+             "responsibleName" = ${name},
+             "responsibleAt" = COALESCE("responsibleAt", NOW())
+       WHERE id = ${orderId}::uuid
+    `;
+
+    await this.audit.write({
+      userId: user?.id ?? null,
+      actorRole: user?.role || 'Sistema',
+      actionCode: 'ORDER_DISPATCHED',
+      targetRef: order.id,
+      payloadDiff: {
+        name,
+        guide,
+        text: `Despachado — guía ${guide} · responsable: ${name}`,
+      },
+    });
+
+    const comment = `DESPACHADO ${formatFechaEs()} — Guía ${guide}`;
+    let reflection: 'ok' | 'pending';
+    let dispatchSerial: string | null = null;
+    let bsaleDispatchRetry = false;
+    let bsaleDispatchWarning: string | undefined;
+
+    if (order.bsaleDocumentId && typeof this.erp?.createDocumentShipping === 'function') {
+      const outcome = await this.tryCreateBsaleShipping({
+        orderId: order.id,
+        bsaleDocumentId: order.bsaleDocumentId,
+        comment,
+        user,
+        retried: false,
+      });
+      if (outcome.created === true) {
+        reflection = 'ok';
+        dispatchSerial = outcome.dispatchSerial;
+      } else {
+        const failureReason = 'reason' in outcome ? outcome.reason : 'Error desconocido';
+        bsaleDispatchRetry = true;
+        bsaleDispatchWarning = `Despacho marcado localmente sin DC01 en BSale (${failureReason}). Quedó en cola de reintento automático.`;
+        await this.ensureObservation(
+          order.id,
+          `Alerta: despacho sin DC01 en BSale (${failureReason}). Marcado para reintento automático.`,
+        );
+        const fallback = await reflectToBsale(this.audit, {
+          orderId: order.id,
+          bsaleDocumentId: order.bsaleDocumentId ?? null,
+          text: comment,
+          user,
+          erp: this.erp,
+        });
+        reflection = fallback.reflection;
+      }
+    } else {
+      const reflected = await reflectToBsale(this.audit, {
+        orderId: order.id,
+        bsaleDocumentId: order.bsaleDocumentId ?? null,
+        text: comment,
+        user,
+        erp: this.erp,
+      });
+      reflection = reflected.reflection;
+    }
+
+    return {
+      success: true,
+      orderNumber: order.orderNumber,
+      shippingFlowState: 'DISPATCHED',
+      guideNumber: guide,
+      dispatchSerial,
+      responsibleName: name,
+      reflection,
+      bsaleComment: comment,
+      ...(bsaleDispatchRetry ? { bsaleDispatchRetry: true, bsaleDispatchWarning } : {}),
+    };
+  }
+
+  /**
+   * T22 — Reintento manual o programado de creación de despacho BSale (DC01)
+   * para un pedido ya marcado en DISPATCHED sin `shipping_dispatch_serial`.
+   */
+  async retryPendingDispatch(
+    orderId: string,
+    user?: AuthUser,
+  ): Promise<RetryDispatchResult> {
+    const order = await loadSalesFlowOrder(this.prisma, orderId);
+    await assertNotFraudHeld(this.prisma, order.id);
+
+    if (![45, 50].includes(Number(order.documentTypeId))) {
+      throw new BadRequestException(
+        `${order.orderNumber} no es un envío con courier (documento 45 o 50): no aplica despacho BSale.`,
+      );
+    }
+    if (order.shipping_flow_state !== SALES_FLOW_STATES.DISPATCHED) {
+      throw new BadRequestException(
+        `${order.orderNumber} no está en estado DISPATCHED (actual: ${order.shipping_flow_state ?? 'sin flujo'}).`,
+      );
+    }
+    if (!order.bsaleDocumentId || typeof this.erp?.createDocumentShipping !== 'function') {
+      return {
+        retried: false,
+        created: false,
+        dispatchSerial: null,
+        reason: 'SIN_DOCUMENTO_O_PUERTO_ERP',
+      };
+    }
+
+    const serialRows: any[] = await this.prisma.$queryRaw`
+      SELECT shipping_dispatch_serial, shipping_dispatch_retry
+        FROM orders_journal
+       WHERE id = ${orderId}::uuid
+    `;
+    const existingSerial = String(serialRows?.[0]?.shipping_dispatch_serial ?? '').trim() || null;
+    if (existingSerial) {
+      if (serialRows?.[0]?.shipping_dispatch_retry === true) {
+        await this.prisma.$executeRaw`
+          UPDATE orders_journal
+             SET shipping_dispatch_retry = FALSE
+           WHERE id = ${orderId}::uuid
+        `;
+      }
+      return { retried: false, created: false, dispatchSerial: existingSerial };
+    }
+
+    const guide = order.shipping_guide_number?.trim() || 'sin guía';
+    const comment = `DESPACHADO ${formatFechaEs()} — Guía ${guide}`;
+    const outcome = await this.tryCreateBsaleShipping({
+      orderId: order.id,
+      bsaleDocumentId: order.bsaleDocumentId,
+      comment,
+      user,
+      retried: true,
+    });
+    if (outcome.created === true) {
+      if (outcome.dispatchSerial) {
+        await this.ensureObservation(
+          order.id,
+          `Despacho BSale ${outcome.dispatchSerial} creado en reintento.`,
+        );
+      }
+      return {
+        retried: true,
+        created: true,
+        dispatchSerial: outcome.dispatchSerial,
+      };
+    }
+    return {
+      retried: true,
+      created: false,
+      dispatchSerial: null,
+      reason: 'reason' in outcome ? outcome.reason : undefined,
+    };
+  }
+
+  private async tryCreateBsaleShipping(opts: {
+    orderId: string;
+    bsaleDocumentId: number;
+    comment: string;
+    user?: AuthUser;
+    retried: boolean;
+  }): Promise<{ created: true; dispatchSerial: string | null } | { created: false; reason: string }> {
+    const { orderId, bsaleDocumentId, comment, user, retried } = opts;
+    try {
+      const shippingRes = await this.erp!.createDocumentShipping!({
+        bsaleDocumentId,
+        observation: comment,
+      });
+      // El DESPACHO real de BSale (doc 47) tiene su propio correlativo
+      // (DC01-xxxx). Se persiste aparte de la guía de la courier para que
+      // «N° Despacho» muestre el correlativo BSale y no la guía courier.
+      const dispatchSerial = String(shippingRes.guideSerial ?? '').trim() || null;
+      if (dispatchSerial) {
+        await this.prisma.$executeRaw`
+          UPDATE orders_journal
+             SET shipping_dispatch_serial = COALESCE(NULLIF(shipping_dispatch_serial, ''), ${dispatchSerial}),
+                 shipping_dispatch_retry = FALSE
+           WHERE id = ${orderId}::uuid
+        `;
+      }
+      await this.audit.write({
+        userId: user?.id ?? null,
+        actorRole: user?.role || 'Sistema',
+        actionCode: 'BSALE_SHIPPING_CREATED',
+        targetRef: orderId,
+        payloadDiff: {
+          bsaleDocumentId,
+          shippingId: shippingRes.shippingId,
+          guideNumber: shippingRes.guideNumber ?? null,
+          dispatchSerial,
+          text: comment,
+          ...(retried ? { retried: true } : {}),
+        },
+      });
+      return { created: true, dispatchSerial };
+    } catch (err: any) {
+      const reason = String(err?.message || err);
+      this.logger.warn(
+        `[BSALE_SHIPPING] Falló el despacho BSale para doc ${bsaleDocumentId} (pedido ${orderId}): ${reason}. Marcando para reintento.`,
+      );
+      await this.prisma.$executeRaw`
+        UPDATE orders_journal
+           SET shipping_dispatch_retry = TRUE
+         WHERE id = ${orderId}::uuid
+      `;
+      await this.audit.write({
+        userId: user?.id ?? null,
+        actorRole: user?.role || 'Sistema',
+        actionCode: 'BSALE_SHIPPING_FAILED',
+        targetRef: orderId,
+        payloadDiff: {
+          bsaleDocumentId,
+          reason,
+          text: comment,
+          dispatchRetry: true,
+          ...(retried ? { retried: true } : {}),
+        },
+      });
+      return { created: false, reason };
+    }
+  }
+
+  private async ensureObservation(orderId: string, text: string): Promise<void> {
+    const repo = (this.prisma as any)?.orderObservation;
+    if (typeof repo?.findFirst !== 'function' || typeof repo?.create !== 'function') return;
+    const existing = await repo.findFirst({
+      where: { orderId, text },
+      select: { id: true },
+    });
+    if (existing) return;
+    await repo.create({
+      data: {
+        orderId,
+        authorName: 'FUSE Despacho',
+        authorRole: 'Sistema',
+        kind: 'OTRO',
+        text,
+      },
+    });
+  }
+}

@@ -1,0 +1,89 @@
+import { BadRequestException, Injectable } from '@nestjs/common';
+import { AuthUser } from '@fuse/shared-types';
+import { PrismaService } from '../../../shared/infrastructure/prisma.service';
+import { AuditLogWriter } from '../../../shared/infrastructure/audit-log.writer';
+import { loadSalesFlowOrder, SALES_FLOW_STATES } from './sales-flow-persistence';
+
+/** Cuerpo de POST /api/sales/orders/:orderId/prepare (HU-010, T15). */
+export interface PrepareInput {
+  preparedByName?: string;
+}
+
+export interface PrepareResult {
+  success: boolean;
+  orderNumber: string;
+  shippingFlowState: 'PREPARED';
+  responsibleName: string;
+  responsibleAt: string;
+}
+
+/**
+ * POST /api/sales/orders/:orderId/prepare — HU-010 Responsable de alistado.
+ *
+ * Regla de negocio (flujos-envios-recojos-tarifas.md §6): el trabajador
+ * registra SU NOMBRE + fecha/hora exacta; SIN responsable NO avanza el
+ * pedido. Las columnas responsibleName/responsibleAt YA existían en
+ * orders_journal (escritura con SQL plano) y ahora también queda
+ * shipping_flow_state='PREPARED'. Auditado ORDER_PREPARED {name, at}.
+ */
+@Injectable()
+export class PrepareFlowAction {
+  constructor(
+    private readonly prisma: PrismaService,
+    private readonly audit: AuditLogWriter,
+  ) {}
+
+  async execute(
+    orderId: string,
+    body: PrepareInput,
+    user?: AuthUser,
+  ): Promise<PrepareResult> {
+    const order = await loadSalesFlowOrder(this.prisma, orderId);
+
+    const name = String(body?.preparedByName ?? '').trim();
+    if (!name) {
+      throw new BadRequestException(
+        'El nombre del responsable del alistado es obligatorio (HU-010): sin responsable no avanza.',
+      );
+    }
+
+    // Solo columnas de flujo — jamás `state` (fiscal, terminal).
+    // Nota: responsibleName/responsibleAt son camelCase en Postgres → entre "comillas".
+    await this.prisma.$executeRaw`
+      UPDATE orders_journal
+         SET "responsibleName" = ${name},
+             "responsibleAt" = NOW(),
+             shipping_flow_state = ${SALES_FLOW_STATES.PREPARED}
+       WHERE id = ${orderId}::uuid
+    `;
+
+    // Lectura de vuelta: la fecha/hora REAL persistida (no el eco del request)
+    const rows: any[] = await this.prisma.$queryRaw`
+      SELECT "responsibleName", "responsibleAt", shipping_flow_state
+        FROM orders_journal
+       WHERE id = ${orderId}::uuid
+    `;
+    const saved = rows?.[0] ?? {};
+    const responsibleAt = new Date(saved.responsibleAt ?? Date.now()).toISOString();
+
+    await this.audit.write({
+      userId: user?.id ?? null,
+      actorRole: user?.role || 'Sistema',
+      actionCode: 'ORDER_PREPARED',
+      targetRef: order.id,
+      payloadDiff: {
+        name,
+        at: responsibleAt,
+        text: `Pedido alistado — responsable: ${name}`,
+      },
+    });
+
+    return {
+      success: true,
+      orderNumber: order.orderNumber,
+      shippingFlowState: 'PREPARED',
+      responsibleName: String(saved.responsibleName ?? name),
+      responsibleAt,
+    };
+  }
+}

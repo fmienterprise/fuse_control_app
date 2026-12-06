@@ -1,0 +1,259 @@
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+generator client {
+  provider = "prisma-client-js"
+}
+
+enum Role {
+  Sa
+  Ow
+  Op
+  Cat
+}
+
+enum OrderState {
+  RECEIVED
+  VALIDATED
+  MAY_WRITE
+  RECONCILING
+  COMPLETED
+  REVIEW_REQUIRED
+  FAILED
+}
+
+enum MatchStatus {
+  MATCH_CONFIRMADO
+  AUTO_SKU
+  REVIEW_REQUIRED
+}
+
+enum CampaignStatus {
+  SCHEDULED
+  SNAPSHOT_TAKEN
+  ACTIVE
+  COMPLETED
+  ROLLED_BACK
+}
+
+model User {
+  id                 String     @id @default(uuid()) @db.Uuid
+  email              String     @unique
+  fullName           String
+  passwordHash       String
+  role               Role       @default(Op)
+  stepUpPinHash      String?
+  failedAttempts     Int        @default(0)
+  lockedUntil        DateTime?
+  isActive           Boolean    @default(true)
+  createdAt          DateTime   @default(now())
+  updatedAt          DateTime   @updatedAt
+  auditLogs          AuditLog[]
+
+  @@map("users")
+}
+
+model AuditLog {
+  id          String   @id @default(uuid()) @db.Uuid
+  userId      String?  @db.Uuid
+  actorRole   String
+  actionCode  String
+  targetRef   String
+  payloadDiff Json?
+  ipAddress   String
+  createdAt   DateTime @default(now())
+
+  user        User?    @relation(fields: [userId], references: [id], onDelete: SetNull)
+
+  @@index([actionCode])
+  @@index([createdAt])
+  @@map("audit_logs")
+}
+
+model SharedStockGroup {
+  id                 String           @id @default(uuid()) @db.Uuid
+  bsaleVariantId     Int              @unique
+  bsaleProductId     Int
+  bsaleSku           String
+  allocationStrategy String           @default("CONSERVATIVE_CAP")
+  memberCount        Int              @default(1)
+  createdAt          DateTime         @default(now())
+  variants           VariantMapping[]
+
+  @@map("shared_stock_groups")
+}
+
+model VariantMapping {
+  id               String            @id @default(uuid()) @db.Uuid
+  shopifyVariantId String            @unique
+  shopifyProductId String?
+  /// ID del InventoryItem de Shopify (gid distinto del de ProductVariant).
+  /// Es el objetivo real de `inventorySetQuantities` y de la lectura de cantidades.
+  shopifyInventoryItemId String?
+  shopifySku       String?
+  bsaleProductId   Int
+  bsaleVariantId   Int
+  bsaleSku         String
+  productName      String
+  size             String
+  imageUrl         String?
+  matchStatus      MatchStatus       @default(MATCH_CONFIRMADO)
+  sharedGroupId    String?           @db.Uuid
+  verifiedAt       DateTime?
+  createdAt        DateTime          @default(now())
+  updatedAt        DateTime          @updatedAt
+
+  sharedGroup      SharedStockGroup? @relation(fields: [sharedGroupId], references: [id], onDelete: SetNull)
+  snapshot         InventorySnapshot?
+  campaignItems    CampaignItem[]
+
+  @@index([bsaleVariantId])
+  @@index([bsaleSku])
+  @@index([shopifySku])
+  @@map("variant_mappings")
+}
+
+model InventorySnapshot {
+  id                     String         @id @default(uuid()) @db.Uuid
+  shopifyVariantId       String         @unique
+  bsaleOfficeAvailable   Int            @default(0)
+  reservedUnfulfilledQty Int            @default(0)
+  effectiveTargetQty     Int            @default(0)
+  shopifyPublishedQty    Int            @default(0)
+  lastSyncedAt           DateTime       @default(now())
+
+  variantMapping         VariantMapping @relation(fields: [shopifyVariantId], references: [shopifyVariantId], onDelete: Cascade)
+
+  @@map("inventory_snapshots")
+}
+
+model OrderJournal {
+  id                        String                  @id @default(uuid()) @db.Uuid
+  shopifyOrderId            String?                 @unique
+  orderNumber               String
+  salesId                   String                  @unique // SHOPIFY-{order_id} o BSALE-{doc_id}
+  source                    String                  @default("SHOPIFY") // 'SHOPIFY' | 'BSALE'
+  channel                   String                  @default("WEB") // 'WEB' | 'REDES' | 'TIENDA'
+  state                     OrderState              @default(RECEIVED)
+  documentTypeId            Int                     // 49 (Recojo LN) o 50 (Envío) / 45 / 51 / tienda
+  shippingServiceVariantId  Int?                    // 453 (Lima) o 454 (Provincia)
+  bsaleDocumentId           Int?
+  bsaleSerialNumber         String?
+  sellerId                  Int?
+  customerDniRuc            String
+  customerName              String
+  grossTotalPen             Decimal                 @db.Decimal(12, 2)
+  errorCode                 String?
+  reviewContext             Json?
+  paidAt                    DateTime
+  shopifyCreatedAt          DateTime? // Fecha de compra real en Shopify (null en registros legacy)
+  createdAt                 DateTime                @default(now())
+  updatedAt                 DateTime                @updatedAt
+
+  lines                     OrderLine[]
+  reconciliations           ReconciliationAttempt[]
+  observations              OrderObservation[]
+
+  @@unique([bsaleDocumentId, documentTypeId])
+  @@index([state])
+  @@index([source])
+  @@index([channel])
+  @@index([customerDniRuc])
+  @@index([createdAt])
+  @@map("orders_journal")
+}
+
+model OrderLine {
+  id                     String       @id @default(uuid()) @db.Uuid
+  orderJournalId         String       @db.Uuid
+  shopifyVariantId       String?
+  bsaleVariantId         Int
+  quantity               Int
+  shopifyUnitPricePen    Decimal      @db.Decimal(12, 2)
+  allocatedDiscountPen   Decimal      @default(0) @db.Decimal(12, 2)
+  bsaleNetUnitValue      Decimal      @db.Decimal(18, 12)
+  bsaleDiscountPercent   Decimal      @db.Decimal(18, 12)
+  isShippingService      Boolean      @default(false)
+  imageUrl               String?      // Imagen real del producto en Shopify (null en legacy sin imagen)
+
+  order                  OrderJournal @relation(fields: [orderJournalId], references: [id], onDelete: Cascade)
+
+  @@map("order_lines")
+}
+
+model ReconciliationAttempt {
+  id                String       @id @default(uuid()) @db.Uuid
+  orderJournalId    String       @db.Uuid
+  triggerReason     String
+  outcome           String
+  matchedBsaleDocId Int?
+  checkedAt         DateTime     @default(now())
+
+  order             OrderJournal @relation(fields: [orderJournalId], references: [id], onDelete: Cascade)
+
+  @@map("reconciliation_attempts")
+}
+
+model OrderObservation {
+  id         String   @id @default(uuid()) @db.Uuid
+  orderId    String   @db.Uuid
+  authorName String
+  authorRole String
+  text       String
+  kind       String   @default("OTRO") // 'UNIR_PEDIDOS' | 'OTRO' (HU-009)
+  createdAt  DateTime @default(now())
+
+  order      OrderJournal @relation(fields: [orderId], references: [id], onDelete: Cascade)
+
+  @@index([orderId])
+  @@index([createdAt])
+  @@map("order_observations")
+}
+
+model DeliveryEvidence {
+  id            String    @id @default(cuid())
+  orderId       String    @map("order_id")
+  fileName      String    @map("file_name")
+  mimeType      String    @map("mime_type")
+  sizeBytes     Int       @map("size_bytes")
+  sha256        String
+  storageKey    String    @map("storage_key")
+  uploadedBy    String    @map("uploaded_by")
+  uploadedAt    DateTime  @default(now()) @map("uploaded_at")
+  deletedAt     DateTime? @map("deleted_at")
+
+  @@index([orderId])
+  @@map("delivery_evidence")
+}
+
+model Campaign {
+  id          String         @id @default(uuid()) @db.Uuid
+  name        String
+  startAt     DateTime
+  endAt       DateTime
+  status      CampaignStatus @default(SCHEDULED)
+  createdBy   String
+  createdAt   DateTime       @default(now())
+
+  items       CampaignItem[]
+
+  @@map("campaigns")
+}
+
+model CampaignItem {
+  id                    String         @id @default(uuid()) @db.Uuid
+  campaignId            String         @db.Uuid
+  variantMappingId      String         @db.Uuid
+  originalPricePen      Decimal        @db.Decimal(12, 2)
+  salePricePen          Decimal        @db.Decimal(12, 2)
+  originalCompareAtPen  Decimal?       @db.Decimal(12, 2)
+  appliedAt             DateTime?
+  restoredAt            DateTime?
+
+  campaign              Campaign       @relation(fields: [campaignId], references: [id], onDelete: Cascade)
+  variantMapping        VariantMapping @relation(fields: [variantMappingId], references: [id], onDelete: Cascade)
+
+  @@map("campaign_items")
+}

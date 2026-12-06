@@ -1,0 +1,72 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import { fileURLToPath } from 'node:url';
+
+const source = readFileSync(fileURLToPath(new URL('./page.tsx', import.meta.url)), 'utf8');
+
+
+test('S4: quote has a persisted editable delivery address used by guide emission', () => {
+  assert.match(source, /data-testid="quote-delivery-address"/);
+  assert.match(source, /const \[quoteDeliveryAddress, setQuoteDeliveryAddress\]/);
+  assert.match(source, /deliveryAddress: quoteDeliveryAddress\.trim\(\)/);
+  assert.match(source, /destinationAddress: quoteDeliveryAddress\.trim\(\)/);
+});
+
+test('S5/S6: paid shipping status and explicit payment line use real order lines', () => {
+  assert.match(source, /data-testid="shipping-payment-status"/);
+  assert.match(source, /Envío pagado/);
+  assert.match(source, /Envío no pagado/);
+  assert.match(source, /Sin información de pago de envío/);
+  assert.match(source, /data-testid="payment-shipping-line"/);
+  assert.match(source, /paidShippingLinesAmountPen/);
+});
+
+test('S9: address participates in destination suggestion and live quote', () => {
+  assert.match(source, /params\.set\('addressCard', quoteDeliveryAddress\.trim\(\)\)/);
+  assert.match(source, /addressCard: quoteDeliveryAddress\.trim\(\)/);
+  assert.match(source, /quoteDeliveryAddress,\s*\n\s*\]/);
+  assert.match(source, /olvaManualUbigeoRef/);
+});
+
+test('S8 return: both Volver actions use a validated internal returnTo path', () => {
+  assert.equal((source.match(/router\.push\(salesReturnPath\)/g) ?? []).length, 2);
+  assert.doesNotMatch(source, /router\.push\('\/sales'\)/);
+  assert.match(source, /function resolveSalesReturnPath/);
+  assert.match(source, /\/sales\(\?:\\\?|\$\)/);
+});
+
+test('Shalom quote hides destination zone and searches all destination agencies', () => {
+  assert.match(source, /envioCarrier === 'olva' \? \(\s*<div className="lg:col-span-2">[\s\S]*?id="quote-zone"/);
+  assert.match(source, /options=\{SHALOM_DEST_AGENCIES\.map/);
+  assert.doesNotMatch(source, /SHALOM_DEST_AGENCIES\.filter\(\(a\) => a\.department/);
+  assert.match(source, /searchPlaceholder="Buscar sucursal \(ej. Santa Clara, Ate, Trujillo…\)"/);
+});
+
+test('void confirmations show the BSale serial, not the internal document id', () => {
+  // The order payload carries the real BSale correlative (p. ej. RT09-1092).
+  assert.match(source, /bsaleSerialNumber\?: string \| null;/);
+  // Single formatter prefers the serial and only falls back to #id.
+  assert.match(source, /function bsaleDocRef\(/);
+  assert.match(source, /const serial = String\(order\.bsaleSerialNumber \?\? ''\)\.trim\(\);/);
+  assert.match(source, /return order\.bsaleDocumentId \? `#\$\{order\.bsaleDocumentId\}` : 'el comprobante';/);
+  // Every void-confirmation copy uses the formatter instead of the raw id.
+  assert.equal((source.match(/bsaleDocRef\(order\)/g) ?? []).length >= 4, true);
+  assert.doesNotMatch(source, /comprobante RT en BSale <strong>\(#\{order\.bsaleDocumentId\}\)<\/strong>/);
+  assert.doesNotMatch(source, /comprobante de envío anterior \(#\{order\.bsaleDocumentId\}\)/);
+  assert.doesNotMatch(source, /comprobante BSale <strong>#\{order\.bsaleDocumentId\}<\/strong>/);
+});
+
+test('RT LN (documento 51) se trata como recojo y una venta BSale sin flujo no ofrece envío', () => {
+  // Un único predicado compartido decide recojo (49 y 51); nunca comparar 49 a mano.
+  assert.match(source, /import \{[^}]*isPickupDocumentType[^}]*\} from '@\/lib\/shipping\/sales-operational-status'/);
+  assert.match(source, /const isRecojo = isPickupDocumentType\(order\.documentTypeId\);/);
+  assert.doesNotMatch(source, /order\.documentTypeId === 49/);
+  assert.doesNotMatch(source, /order\.documentTypeId !== 49/);
+
+  // Venta emitida directamente en BSale: sin flujo FUSE no hay acciones de envío.
+  assert.match(source, /const isBsaleOnlyNoFlow = isBsaleNoFlowOrder\(order\);/);
+  assert.match(source, /ctaLabel = 'Sin acciones en FUSE';/);
+  assert.match(source, /heroTitle = 'Documento BSale emitido';/);
+  assert.match(source, /aria-label="Sin flujo FUSE"/);
+});

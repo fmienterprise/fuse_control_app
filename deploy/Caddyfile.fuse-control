@@ -1,0 +1,45 @@
+# ==============================================================================
+# Bloque a añadir en /opt/fuse-ops/Caddyfile — NO está aplicado todavía.
+# ==============================================================================
+#
+# Requisitos antes de insertarlo:
+#   1. El stack `fuse-control` está arriba y `fuse-control-web` responde.
+#   2. El registro A de fusecontrolapp.fuseops.app apunta a
+#      <VPS_IP>, en modo "DNS only" (nube gris) durante el primer corte.
+#   3. Validar SIEMPRE antes de recargar:
+#        sudo docker exec fuse-ops-caddy-1 caddy validate --config /etc/caddy/Caddyfile
+#      Si falla, NO recargar: una recarga mala tumba los 6 sitios y los 4
+#      conectores de ChatGPT.
+#
+# Cómo se recarga sin reiniciar el contenedor:
+#        sudo docker exec fuse-ops-caddy-1 caddy reload --config /etc/caddy/Caddyfile
+# ==============================================================================
+
+http://fusecontrolapp.fuseops.app {
+	redir https://fusecontrolapp.fuseops.app{uri} 308
+}
+
+https://fusecontrolapp.fuseops.app {
+	tls {
+		issuer acme {
+			dir https://acme-v02.api.letsencrypt.org/directory
+		}
+	}
+	# Log de acceso activo: este servicio ingiere datos de negocio y hay que
+	# poder responder quién llamó a qué.
+	log {
+		output stdout
+		format json
+	}
+	header {
+		-Server
+		-Via
+		Cache-Control "no-store"
+		X-Content-Type-Options "nosniff"
+	}
+	reverse_proxy fuse-control-web:3000 {
+		header_up -X-Real-IP
+		header_up -X-Vercel-Forwarded-For
+		header_up X-Fuse-Client-IP {remote_host}
+	}
+}

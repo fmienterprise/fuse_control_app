@@ -1,0 +1,32 @@
+{
+  "name": "fuse-control-app-monorepo",
+  "version": "1.0.0",
+  "private": true,
+  "description": "FUSE Control App — Control Plane 24/7 para Integración Shopify x BSale y Gestión Operativa",
+  "scripts": {
+    "dev:api": "pnpm --filter @fuse/api dev",
+    "dev:web": "pnpm --filter @fuse/web dev",
+    "dev": "pnpm --parallel --filter @fuse/* dev",
+    "build": "pnpm --filter @fuse/* build",
+    "test": "pnpm --filter @fuse/* test",
+    "lint": "pnpm --filter @fuse/* lint",
+    "db:generate": "pnpm --filter @fuse/api prisma:generate",
+    "db:migrate": "pnpm --filter @fuse/api prisma:migrate",
+    "db:init": "pnpm --filter @fuse/api exec prisma db push --skip-generate --schema=../../prisma/schema.prisma --accept-data-loss",
+    "db:deploy": "pnpm --filter @fuse/api exec prisma migrate deploy --schema=../../prisma/schema.prisma",
+    "db:seed": "pnpm --filter @fuse/api prisma:seed"
+  },
+  "devDependencies": {
+    "@prisma/client": "^6.4.0",
+    "prettier": "^3.5.0",
+    "prisma": "^6.4.0",
+    "typescript": "^5.7.3"
+  },
+  "engines": {
+    "node": ">=20.0.0",
+    "pnpm": ">=9.0.0"
+  },
+  "dependencies": {
+    "exceljs": "^4.4.0"
+  }
+}

@@ -1,0 +1,244 @@
+import { BadRequestException, HttpException } from '@nestjs/common';
+import { ShippingController } from './shipping.controller';
+
+/**
+ * T28 — POST /shipping/quote: el cotizador REAL de Olva en la superficie que
+ * el cliente web ya llama (`shippingApi.quoteTariff` → /api/shipping/quote,
+ * que hasta ahora respondía 404).
+ *
+ * Contrato:
+ *  · destino resuelto desde la ciudad/provincia REALES contra el catálogo
+ *    oficial de ubigeos de Olva (sin destino único → 400 honesto);
+ *  · precio leído del cotizador OFICIAL de Olva (olva_calculate_shipping);
+ *  · courier no alcanzable → 502 con el error VERBATIM (la cotización queda
+ *    pendiente: FUSE jamás sustituye la tarifa por una interna).
+ */
+
+const REAL_CATALOG = [
+  { ubigeo_code: '180101', department: 'MOQUEGUA', province: 'MARISCAL NIETO', district: 'MOQUEGUA', ubigeo_id: '1648' },
+  { ubigeo_code: '150119', department: 'LIMA', province: 'LIMA', district: 'LURIN', ubigeo_id: '1410' },
+  { ubigeo_code: '150117', department: 'LIMA', province: 'LIMA', district: 'LOS OLIVOS', ubigeo_id: '1408' },
+  { ubigeo_code: '150101', department: 'LIMA', province: 'LIMA', district: 'LIMA', ubigeo_id: '1392' },
+  { ubigeo_code: '150125', department: 'LIMA', province: 'LIMA', district: 'PUENTE PIEDRA', ubigeo_id: '1416' },
+];
+
+const jsonResponse = (body: any, ok = true, status = 200) => ({
+  ok,
+  status,
+  text: async () => JSON.stringify(body),
+  json: async () => body,
+});
+
+const makeController = (catalog: any[] = REAL_CATALOG) => {
+  const olvaRegistry = { ubigeos: jest.fn().mockResolvedValue({ data: catalog }) };
+  const controller = new ShippingController(
+    {} as any,
+    {} as any,
+    {} as any,
+    {} as any,
+    olvaRegistry as any,
+    {} as any,
+    {} as any,
+    {} as any,
+    {} as any,
+    {} as any,
+    {} as any,
+  );
+  return { controller, olvaRegistry };
+};
+
+describe('POST /shipping/quote — cotizador oficial de Olva (T28)', () => {
+  let fetchSpy: jest.SpyInstance;
+
+  afterEach(() => {
+    fetchSpy?.mockRestore();
+  });
+
+  it('cotiza con la ciudad/provincia reales resueltas al ubigeo del catálogo (S/ reales, cero tarifas internas)', async () => {
+    const { controller } = makeController();
+    fetchSpy = jest.spyOn(global, 'fetch').mockResolvedValue(
+      jsonResponse({ success: true, data: { status: true, amount: '17.61', delivery_type: 'D' } }) as any,
+    );
+
+    const res = await controller.quote({
+      carrier: 'olva',
+      city: 'SAN ANTONIO',
+      province: 'Moquegua',
+    });
+
+    expect(res).toEqual({
+      success: true,
+      carrier: 'olva',
+      amountPen: 17.61,
+      deliveryType: 'D',
+      // Origen real de FUSE para Olva: Independencia (150112)
+      originUbigeo: '150112',
+      destinationUbigeo: '180101',
+      source: 'https://www.olvacourier.com/cotizar/ (olva_calculate_shipping)',
+    });
+
+    // Payload REAL del cotizador oficial (action + partner_rate + ubigeos + medidas)
+    expect(fetchSpy).toHaveBeenCalledTimes(1);
+    const [url, init] = fetchSpy.mock.calls[0];
+    expect(String(url)).toContain('olvacourier.com/wp-admin/admin-ajax.php');
+    const params = new URLSearchParams(String(init.body));
+    expect(params.get('action')).toBe('olva_calculate_shipping');
+    expect(params.get('partner_rate')).toBe('true');
+    expect(params.get('ubigeo_code_origin')).toBe('150112');
+    expect(params.get('ubigeo_code_destiny')).toBe('180101');
+    expect(params.get('delivery_type')).toBe('D');
+    expect(params.get('shipment_type')).toBe('2');
+    expect(params.get('weight')).toBe('0.6');
+  });
+
+  it('usa el ubigeo REAL del origen Olva FUSE (Independencia 150112), jamás Lurín', async () => {
+    const { controller } = makeController();
+    fetchSpy = jest.spyOn(global, 'fetch').mockResolvedValue(
+      jsonResponse({ success: true, data: { status: true, amount: '7.50' } }) as any,
+    );
+
+    const res = await controller.quote({ destinationUbigeo: '150125' });
+
+    expect(res.originUbigeo).toBe('150112');
+    expect(res.amountPen).toBe(7.5);
+    const [, init] = fetchSpy.mock.calls[0];
+    const params = new URLSearchParams(String(init.body));
+    expect(params.get('ubigeo_code_origin')).toBe('150112');
+    expect(params.get('partner_rate')).toBe('true');
+  });
+
+  it('soporta shipmentType=1 (Documentos) con peso 0.2kg y dimensiones 0 como olvacourier.com/cotizar/', async () => {
+    const { controller } = makeController();
+    fetchSpy = jest.spyOn(global, 'fetch').mockResolvedValue(
+      jsonResponse({ success: true, data: { status: true, amount: '7.50' } }) as any,
+    );
+
+    const res = await controller.quote({
+      destinationUbigeo: '150125',
+      shipmentType: '1',
+      deliveryType: 'D',
+    });
+
+    expect(res.amountPen).toBe(7.5);
+    const [, init] = fetchSpy.mock.calls[0];
+    const params = new URLSearchParams(String(init.body));
+    expect(params.get('shipment_type')).toBe('1');
+    expect(params.get('weight')).toBe('0.2');
+    expect(params.get('length')).toBe('0');
+    expect(params.get('width')).toBe('0');
+    expect(params.get('height')).toBe('0');
+  });
+
+  it('acepta el ubigeo de destino ya resuelto y respeta el origen indicado', async () => {
+    const { controller } = makeController();
+    fetchSpy = jest.spyOn(global, 'fetch').mockResolvedValue(
+      jsonResponse({ success: true, data: { status: true, amount: '7.00' } }) as any,
+    );
+
+    const res = await controller.quote({
+      originUbigeo: '150117',
+      destinationUbigeo: '150101',
+    });
+
+    expect(res.amountPen).toBe(7);
+    expect(res.originUbigeo).toBe('150117');
+    expect(res.destinationUbigeo).toBe('150101');
+    expect(fetchSpy).toHaveBeenCalledTimes(1);
+  });
+
+  it('sin destino resoluble → 400 honesto y NO se llama al cotizador', async () => {
+    const { controller } = makeController();
+    fetchSpy = jest.spyOn(global, 'fetch');
+
+    await expect(
+      controller.quote({ city: 'Ciudad de Narnia', province: 'Narnia' }),
+    ).rejects.toThrow(BadRequestException);
+    await expect(controller.quote({})).rejects.toThrow(/ciudad\/provincia reales/);
+    expect(fetchSpy).not.toHaveBeenCalled();
+  });
+
+  it('la courier responde un error → 502 con el texto VERBATIM (la cotización queda pendiente)', async () => {
+    const { controller } = makeController();
+    fetchSpy = jest
+      .spyOn(global, 'fetch')
+      .mockResolvedValue(jsonResponse({ success: false, data: { message: 'Información incorrecta' } }, false, 500) as any);
+
+    const err = await controller
+      .quote({ destinationUbigeo: '180101' })
+      .catch((e) => e);
+
+    expect(err).toBeInstanceOf(HttpException);
+    expect(err.getStatus()).toBe(502);
+    expect(err.message).toContain('Información incorrecta');
+  });
+
+  it('S9: addressCard + Lima/Lima resuelve Puente Piedra, no el ubigeo genérico de Lima', async () => {
+    const { controller } = makeController();
+    fetchSpy = jest.spyOn(global, 'fetch').mockResolvedValue(
+      jsonResponse({ success: true, data: { status: true, amount: '12.50' } }) as any,
+    );
+
+    const res = await controller.quote({
+      carrier: 'olva',
+      addressCard: 'Mz A Lt 5 Urb. El Trebol, Puente Piedra, Lima',
+      city: 'Lima',
+      province: 'Lima',
+    });
+
+    expect(res.destinationUbigeo).toBe('150125');
+    const [, init] = fetchSpy.mock.calls[0];
+    expect(new URLSearchParams(String(init.body)).get('ubigeo_code_destiny')).toBe('150125');
+  });
+
+  it('S9: destinationUbigeo explícito conserva prioridad aunque addressCard indique otro distrito', async () => {
+    const { controller, olvaRegistry } = makeController();
+    fetchSpy = jest.spyOn(global, 'fetch').mockResolvedValue(
+      jsonResponse({ success: true, data: { status: true, amount: '12.50' } }) as any,
+    );
+
+    const res = await controller.quote({
+      destinationUbigeo: '150101',
+      addressCard: 'Puente Piedra, Lima',
+      city: 'Lima',
+      province: 'Lima',
+    });
+
+    expect(res.destinationUbigeo).toBe('150101');
+    expect(olvaRegistry.ubigeos).not.toHaveBeenCalled();
+  });
+
+  it('S9: addressCard ambigua → 400 y no llama al cotizador', async () => {
+    const { controller } = makeController();
+    fetchSpy = jest.spyOn(global, 'fetch');
+
+    await expect(
+      controller.quote({
+        addressCard: 'Entre Puente Piedra y Los Olivos, Lima',
+        city: 'Lima',
+        province: 'Lima',
+      }),
+    ).rejects.toThrow(BadRequestException);
+    expect(fetchSpy).not.toHaveBeenCalled();
+  });
+
+  it('S9: la sugerencia usa addressCard para distinguir Puente Piedra de Lima', async () => {
+    const { controller } = makeController();
+
+    const res = await controller.getOlvaUbigeos(
+      'Lima',
+      'Lima',
+      'Mz A Lt 5 Urb. El Trebol, Puente Piedra, Lima',
+    );
+
+    expect(res.suggestedUbigeoId).toBe('1416');
+    expect(res.suggestedLabel).toContain('PUENTE PIEDRA');
+  });
+
+  it('courier distinta de Olva → 400 honesto (no se finge un cotizador Shalom)', async () => {
+    const { controller } = makeController();
+    fetchSpy = jest.spyOn(global, 'fetch');
+
+    await expect(controller.quote({ carrier: 'shalom' })).rejects.toThrow(/OLVA/i);
+    expect(fetchSpy).not.toHaveBeenCalled();
+  });
+});

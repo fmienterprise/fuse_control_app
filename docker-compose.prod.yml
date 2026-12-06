@@ -1,0 +1,189 @@
+# FUSE Control App — despliegue de producción (DigitalOcean / Linux).
+#
+# Reglas de este archivo (aplican a toda variable de negocio o credencial):
+# - Se declara EXPLÍCITA: si falta, el contenedor NO arranca (`:?`) en vez de
+#   usar un valor por defecto que apunte a la oficina equivocada, a otro
+#   almacén o que habilite escrituras en sistemas externos.
+# - Ningún default habilita escrituras: `EXECUTION_MODE` se declara siempre y
+#   `SHOPIFY_INVENTORY_WRITES_ENABLED` arranca en "false".
+# - Inventario completo de variables: `apps/api/docs/valores-por-defecto.md`.
+# - Procedimiento completo paso a paso: `DEPLOYMENT_PRODUCTION.md`.
+
+services:
+  # 1. Base de Datos Transaccional (PostgreSQL 17)
+  postgres:
+    image: postgres:17-alpine
+    container_name: fuse-postgres-prod
+    restart: always
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:?configura POSTGRES_USER}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?configura POSTGRES_PASSWORD}
+      POSTGRES_DB: ${POSTGRES_DB:?configura POSTGRES_DB}
+    volumes:
+      - fuse_pgdata_prod:/var/lib/postgresql/data
+    networks:
+      - fuse_internal_network
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER} -d ${POSTGRES_DB}"]
+      interval: 5s
+      timeout: 5s
+      retries: 5
+
+  # 1b. Herramienta de base de datos (se ejecuta a mano, una sola vez).
+  #
+  # La imagen de ejecución del API lleva solo `dist` y las dependencias de
+  # producción: NO tiene pnpm ni el CLI de Prisma, y la base de datos no
+  # publica puerto fuera de la red interna. Por eso el esquema se crea y se
+  # siembra desde la etapa de compilación (que sí trae esas herramientas),
+  # dentro de la misma red.
+  #
+  #   docker compose -f docker-compose.prod.yml --profile tools run --rm migrate
+  migrate:
+    build:
+      context: .
+      dockerfile: Dockerfile.api
+      target: builder
+    profiles: ["tools"]
+    restart: "no"
+    depends_on:
+      postgres:
+        condition: service_healthy
+    environment:
+      DATABASE_URL: postgresql://${POSTGRES_USER}:${POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB}?schema=public
+    command: sh -c "pnpm db:init && pnpm db:seed"
+    networks:
+      - fuse_internal_network
+
+  # 2. Backend NestJS (Hexagonal API + Workers de Sincronización)
+  api:
+    build:
+      context: .
+      dockerfile: Dockerfile.api
+    container_name: fuse-api-prod
+    restart: always
+    depends_on:
+      postgres:
+        condition: service_healthy
+    environment:
+      NODE_ENV: production
+      PORT: 3001
+      DATABASE_URL: postgresql://${POSTGRES_USER}:${POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB}?schema=public
+
+      # --- Shopify (tienda, stock y webhooks) ---
+      SHOPIFY_SHOP_DOMAIN: ${SHOPIFY_SHOP_DOMAIN:?configura SHOPIFY_SHOP_DOMAIN}
+      # Token estático OPCIONAL: si está vacío, el backend canjea un token
+      # OAuth con SHOPIFY_CLIENT_ID / SHOPIFY_CLIENT_SECRET (obligatorios).
+      SHOPIFY_ADMIN_TOKEN: ${SHOPIFY_ADMIN_TOKEN:-}
+      SHOPIFY_CLIENT_ID: ${SHOPIFY_CLIENT_ID:?configura SHOPIFY_CLIENT_ID}
+      SHOPIFY_CLIENT_SECRET: ${SHOPIFY_CLIENT_SECRET:?configura SHOPIFY_CLIENT_SECRET}
+      SHOPIFY_LOCATION_ID: ${SHOPIFY_LOCATION_ID:?configura SHOPIFY_LOCATION_ID}
+      SHOPIFY_WEBHOOK_SECRET: ${SHOPIFY_WEBHOOK_SECRET:?configura SHOPIFY_WEBHOOK_SECRET}
+      # Guard de escrituras de stock: "false" = solo lectura. Se activa a mano.
+      SHOPIFY_INVENTORY_WRITES_ENABLED: ${SHOPIFY_INVENTORY_WRITES_ENABLED:-false}
+
+      # --- BSale (lectura de catálogo/stock y emisión de documentos) ---
+      BSALE_API_BASE: ${BSALE_API_BASE:?configura BSALE_API_BASE}
+      BSALE_ACCESS_TOKEN: ${BSALE_ACCESS_TOKEN:?configura BSALE_ACCESS_TOKEN}
+      BSALE_OFFICE_ID: ${BSALE_OFFICE_ID:?configura BSALE_OFFICE_ID}
+      BSALE_SELLER_ID: ${BSALE_SELLER_ID:?configura BSALE_SELLER_ID}
+      BSALE_PRICE_LIST_ID: ${BSALE_PRICE_LIST_ID:?configura BSALE_PRICE_LIST_ID}
+      BSALE_PAYMENT_TYPE_ID: ${BSALE_PAYMENT_TYPE_ID:?configura BSALE_PAYMENT_TYPE_ID}
+      BSALE_DISPATCH_DEFAULT: 0
+      # Tipos de comprobante (IDs). Si se dejan vacíos, el backend los resuelve
+      # por nombre contra la instancia de BSale.
+      BSALE_DOC_TYPE_RECOJO: ${BSALE_DOC_TYPE_RECOJO:-}
+      BSALE_DOC_TYPE_ENVIO: ${BSALE_DOC_TYPE_ENVIO:-}
+      BSALE_TAX_ID: ${BSALE_TAX_ID:-}
+
+      # --- Emisión automática de ventas (apagada si no se declara 'on') ---
+      EMISSION_CRON: ${EMISSION_CRON:?configura EMISSION_CRON=on para emitir ventas automáticamente}
+      EMISSION_AUTO_RETRY: ${EMISSION_AUTO_RETRY:-off}
+
+      # --- Modo de ejecución (sin default: se decide explícitamente) ---
+      EXECUTION_MODE: ${EXECUTION_MODE:?configura EXECUTION_MODE=shadow o live}
+
+      # --- Remitente real de FUSE (obligatorio para emitir guías) ---
+      FUSE_SENDER_NAME: ${FUSE_SENDER_NAME:?configura FUSE_SENDER_NAME}
+      FUSE_SENDER_DOCUMENT: ${FUSE_SENDER_DOCUMENT:?configura FUSE_SENDER_DOCUMENT}
+      FUSE_SENDER_PHONE: ${FUSE_SENDER_PHONE:?configura FUSE_SENDER_PHONE}
+      FUSE_SENDER_LAST_NAME: ${FUSE_SENDER_LAST_NAME:-}
+      FUSE_SENDER_MIDDLE_NAME: ${FUSE_SENDER_MIDDLE_NAME:-}
+
+      # --- Olva (extranet: guías y seguimiento) ---
+      # Credenciales de la EXTRANET de Olva (ruta legacy). Opcionales: hoy
+      # ningun modulo las consume (la ruta activa usa la identidad publica
+      # del portal y el remitente real FUSE_SENDER_*).
+      OLVA_USER: ${OLVA_USER:-}
+      OLVA_PASSWORD: ${OLVA_PASSWORD:-}
+      OLVA_BASE_URL: ${OLVA_BASE_URL:-}
+      OLVA_QUOTE_URL: ${OLVA_QUOTE_URL:-}
+      OLVA_REGISTRY_BASE_URL: ${OLVA_REGISTRY_BASE_URL:-}
+      # Credenciales propias del registro de envíos (OPCIONALES): si faltan, la
+      # sesión se obtiene con la identidad pública del portal de Olva (avisa
+      # por log) y el remitente real (FUSE_SENDER_*) viaja en cada envío.
+      OLVA_REGISTRY_CLIENT_ID: ${OLVA_REGISTRY_CLIENT_ID:-}
+      OLVA_REGISTRY_CLIENT_SECRET: ${OLVA_REGISTRY_CLIENT_SECRET:-}
+
+      # --- Shalom (Shalom Pro: guías, rótulo y estado) ---
+      SHALOM_EMAIL: ${SHALOM_EMAIL:?configura SHALOM_EMAIL}
+      SHALOM_PASSWORD: ${SHALOM_PASSWORD:?configura SHALOM_PASSWORD}
+      SHALOM_BASE_URL: ${SHALOM_BASE_URL:-https://pro.shalom.pe/api/v1}
+      SHALOM_API_KEY: ${SHALOM_API_KEY:-}
+      # Catálogo real de agencias (copiado al contenedor en Dockerfile.api).
+      SHALOM_AGENCIES_JSON: /app/src/lib/shipping/data/shalom-agencies.json
+      # Captura de sesión de Shalom (T18c): el script viaja en la imagen y el
+      # backend lo lanza. Chromium no puede levantar su sandbox en el
+      # contenedor, por eso se desactiva solo aquí.
+      SHALOM_CAPTURE_SCRIPT: ${SHALOM_CAPTURE_SCRIPT:-/app/scripts/shalom-session-capture.mjs}
+      SHALOM_CAPTURE_NO_SANDBOX: ${SHALOM_CAPTURE_NO_SANDBOX:-1}
+      # Agencia de origen: 175 = Los Olivos (PRO). Confirmar con Samir.
+      SHALOM_ORIGIN_AGENCY_ID: ${SHALOM_ORIGIN_AGENCY_ID:-175}
+      SHALOM_PRODUCT_ID: ${SHALOM_PRODUCT_ID:-}
+      # Resolvedor de captcha (opcional). Shalom exige verificación humana en
+      # el primer ingreso; con esta clave el ingreso puede ser automático.
+      CAPTCHA_SOLVER_API_KEY: ${CAPTCHA_SOLVER_API_KEY:-}
+      CAPTCHA_V3_ENTERPRISE: ${CAPTCHA_V3_ENTERPRISE:-}
+
+      # --- Seguridad y sesión ---
+      JWT_SECRET: ${JWT_SECRET:?configura JWT_SECRET}
+      FRONTEND_URL: ${FRONTEND_URL:-https://fusecontrolapp.fuseops.app}
+      # Origins de extensiones Chrome permitidos (separados por coma). Vacio = se
+      # acepta cualquier extension; la barrera real es el JWT del usuario.
+      FUSE_EXTENSION_ORIGINS: ${FUSE_EXTENSION_ORIGINS:-}
+      # --- Evidencia de entrega (T8) ---
+      EVIDENCE_DIR: /data/evidence
+    volumes:
+      - fuse_evidence_prod:/data/evidence
+    ports:
+      - "3001:3001"
+    networks:
+      - fuse_internal_network
+
+  # 3. Frontend Next.js 15 (FUSE Control App Dashboard)
+  web:
+    build:
+      context: .
+      dockerfile: Dockerfile.web
+      args:
+        INTERNAL_API_URL: http://api:3001
+    container_name: fuse-web-prod
+    restart: always
+    depends_on:
+      - api
+    environment:
+      NODE_ENV: production
+      PORT: 3000
+      # El dashboard llama al backend por la red interna de Docker.
+      INTERNAL_API_URL: http://api:3001
+    ports:
+      - "3000:3000"
+    networks:
+      - fuse_internal_network
+
+networks:
+  fuse_internal_network:
+    driver: bridge
+
+volumes:
+  fuse_pgdata_prod:
+  fuse_evidence_prod:

@@ -1,0 +1,236 @@
+import { SyncOfficeStockUseCase, SyncStockRepositories } from './sync-office-stock.use-case';
+import { IErpPort } from '../../../shared/ports/erp.port';
+import { IShopifyPort } from '../../../shared/ports/shopify.port';
+import { EffectiveStockPolicy } from '../domain/effective-stock-policy';
+import { DeltaCalculator } from '../domain/delta-calculator';
+
+describe('SyncOfficeStockUseCase (TDD Suite — línea base publicada en Shopify)', () => {
+  let useCase: SyncOfficeStockUseCase;
+  let mockErpPort: jest.Mocked<IErpPort>;
+  let mockShopifyPort: jest.Mocked<IShopifyPort>;
+  let mockRepos: jest.Mocked<SyncStockRepositories>;
+  let policy: EffectiveStockPolicy;
+  let deltaCalc: DeltaCalculator;
+
+  const VARIANT_ID = '49085196468324';
+  const INVENTORY_ITEM_ID = '51228954722404';
+
+  beforeEach(() => {
+    mockErpPort = {
+      fetchOfficeStocks: jest.fn(),
+      fetchVariantPrices: jest.fn(),
+      fetchStockHistory: jest.fn(),
+      emitSalesDocument: jest.fn(),
+      resolveOrCreateClient: jest.fn(),
+      addDocumentComment: jest.fn(),
+      addClientNote: jest.fn(),
+      readDocumentObservations: jest.fn(),
+      readClientNote: jest.fn(),
+    };
+    mockShopifyPort = {
+      setInventoryQuantities: jest.fn(),
+      fetchVariantPrices: jest.fn(),
+      fetchInventoryQuantities: jest.fn(),
+    };
+    mockRepos = {
+      getMappingsWithGroups: jest.fn(),
+      getUnfulfilledPaidReservations: jest.fn(),
+      saveSnapshots: jest.fn(),
+    };
+
+    policy = new EffectiveStockPolicy();
+    deltaCalc = new DeltaCalculator();
+
+    useCase = new SyncOfficeStockUseCase(
+      mockErpPort,
+      mockShopifyPort,
+      mockRepos,
+      policy,
+      deltaCalc,
+    );
+  });
+
+  function givenOneMapping(inventoryItemId: string | null = INVENTORY_ITEM_ID): void {
+    mockRepos.getMappingsWithGroups.mockResolvedValueOnce([
+      {
+        shopifyVariantId: VARIANT_ID,
+        shopifyInventoryItemId: inventoryItemId,
+        bsaleVariantId: 1563,
+        sharedGroup: null,
+      },
+    ]);
+    mockRepos.getUnfulfilledPaidReservations.mockResolvedValueOnce(new Map());
+  }
+
+  it('en SHADOW calcula el delta contra la cantidad publicada real en Shopify y deja snapshot de auditoría', async () => {
+    mockErpPort.fetchOfficeStocks.mockResolvedValueOnce([
+      { variantId: 1563, quantity: 14, quantityReserved: 0, quantityAvailable: 14 },
+    ]);
+    givenOneMapping();
+    // Shopify está mostrando 1 unidad: la base del delta NO puede venir de una tabla vacía.
+    mockShopifyPort.fetchInventoryQuantities.mockResolvedValueOnce(
+      new Map([[INVENTORY_ITEM_ID, 1]]),
+    );
+
+    const result = await useCase.execute({ mode: 'shadow' });
+
+    // Se consulta por id de inventario, no por id de variante (son distintos en Shopify).
+    expect(mockShopifyPort.fetchInventoryQuantities).toHaveBeenCalledWith([INVENTORY_ITEM_ID]);
+    expect(result.mode).toBe('shadow');
+    expect(result.deltasCount).toBe(1);
+    expect(result.liveWritesExecuted).toBe(0);
+    expect(mockShopifyPort.setInventoryQuantities).not.toHaveBeenCalled();
+    expect(mockRepos.saveSnapshots).toHaveBeenCalledTimes(1);
+    expect(mockRepos.saveSnapshots).toHaveBeenCalledWith([
+      {
+        shopifyVariantId: VARIANT_ID,
+        bsaleAvailable: 14,
+        reservedPending: 0,
+        effectiveTarget: 3,
+        shopifyPublished: 1,
+      },
+    ]);
+  });
+
+  it('en SHADOW deja snapshot incluso cuando no hay delta (objetivo 0 y publicado 0)', async () => {
+    mockErpPort.fetchOfficeStocks.mockResolvedValueOnce([
+      { variantId: 1563, quantity: 0, quantityReserved: 0, quantityAvailable: 0 },
+    ]);
+    givenOneMapping();
+    mockShopifyPort.fetchInventoryQuantities.mockResolvedValueOnce(
+      new Map([[INVENTORY_ITEM_ID, 0]]),
+    );
+
+    const result = await useCase.execute({ mode: 'shadow' });
+
+    expect(result.deltasCount).toBe(0);
+    expect(result.omittedCount).toBe(1);
+    expect(mockRepos.saveSnapshots).toHaveBeenCalledWith([
+      {
+        shopifyVariantId: VARIANT_ID,
+        bsaleAvailable: 0,
+        reservedPending: 0,
+        effectiveTarget: 0,
+        shopifyPublished: 0,
+      },
+    ]);
+  });
+
+  it('en LIVE escribe sobre el inventoryItemId real y persiste lo que Shopify quedó mostrando', async () => {
+    mockErpPort.fetchOfficeStocks.mockResolvedValueOnce([
+      { variantId: 1563, quantity: 14, quantityReserved: 0, quantityAvailable: 14 },
+    ]);
+    givenOneMapping();
+    mockShopifyPort.fetchInventoryQuantities.mockResolvedValueOnce(
+      new Map([[INVENTORY_ITEM_ID, 1]]),
+    );
+    mockShopifyPort.setInventoryQuantities.mockResolvedValueOnce({
+      success: true,
+      updatedCount: 1,
+      adjustmentGroupId: 'adj-1',
+    });
+
+    const result = await useCase.execute({ mode: 'live' });
+
+    expect(result.liveWritesExecuted).toBe(1);
+    expect(mockShopifyPort.setInventoryQuantities).toHaveBeenCalledWith([
+      { inventoryItemId: INVENTORY_ITEM_ID, quantity: 3 },
+    ]);
+    expect(mockRepos.saveSnapshots).toHaveBeenCalledWith([
+      {
+        shopifyVariantId: VARIANT_ID,
+        bsaleAvailable: 14,
+        reservedPending: 0,
+        effectiveTarget: 3,
+        shopifyPublished: 3,
+      },
+    ]);
+  });
+
+  it('en LIVE no registra una escritura que Shopify no aplicó', async () => {
+    mockErpPort.fetchOfficeStocks.mockResolvedValueOnce([
+      { variantId: 1563, quantity: 14, quantityReserved: 0, quantityAvailable: 14 },
+    ]);
+    givenOneMapping();
+    mockShopifyPort.fetchInventoryQuantities.mockResolvedValueOnce(
+      new Map([[INVENTORY_ITEM_ID, 1]]),
+    );
+    // El candado de escrituras puede devolver 0 aunque haya deltas.
+    mockShopifyPort.setInventoryQuantities.mockResolvedValueOnce({
+      success: true,
+      updatedCount: 0,
+    });
+
+    const result = await useCase.execute({ mode: 'live' });
+
+    expect(result.liveWritesExecuted).toBe(0);
+    expect(mockRepos.saveSnapshots).toHaveBeenCalledWith([
+      {
+        shopifyVariantId: VARIANT_ID,
+        bsaleAvailable: 14,
+        reservedPending: 0,
+        effectiveTarget: 3,
+        shopifyPublished: 1,
+      },
+    ]);
+  });
+
+  it('aborta el ciclo si no puede leer las cantidades publicadas en vez de asumir cero', async () => {
+    mockErpPort.fetchOfficeStocks.mockResolvedValueOnce([
+      { variantId: 1563, quantity: 14, quantityReserved: 0, quantityAvailable: 14 },
+    ]);
+    givenOneMapping();
+    mockShopifyPort.fetchInventoryQuantities.mockRejectedValueOnce(
+      new Error('SHOPIFY_READ_FAILED: throttled'),
+    );
+
+    await expect(useCase.execute({ mode: 'shadow' })).rejects.toThrow(/SHOPIFY_READ_FAILED/);
+    expect(mockRepos.saveSnapshots).not.toHaveBeenCalled();
+    expect(mockShopifyPort.setInventoryQuantities).not.toHaveBeenCalled();
+  });
+
+  it('aborta el ciclo si un mapeo no tiene inventoryItemId: no se puede medir ni escribir a ciegas', async () => {
+    mockErpPort.fetchOfficeStocks.mockResolvedValueOnce([
+      { variantId: 1563, quantity: 14, quantityReserved: 0, quantityAvailable: 14 },
+    ]);
+    givenOneMapping(null);
+
+    await expect(useCase.execute({ mode: 'shadow' })).rejects.toThrow(
+      /MAPPING_WITHOUT_INVENTORY_ITEM_ID/,
+    );
+    expect(mockShopifyPort.fetchInventoryQuantities).not.toHaveBeenCalled();
+    expect(mockShopifyPort.setInventoryQuantities).not.toHaveBeenCalled();
+    expect(mockRepos.saveSnapshots).not.toHaveBeenCalled();
+  });
+
+  it('en LIVE nunca envía delta a Shopify ni asigna reservas a variantes sin mapear (bsaleVariantId = 0)', async () => {
+    mockErpPort.fetchOfficeStocks.mockResolvedValueOnce([]);
+    mockRepos.getMappingsWithGroups.mockResolvedValueOnce([
+      {
+        shopifyVariantId: '67917270876260',
+        shopifyInventoryItemId: INVENTORY_ITEM_ID,
+        bsaleVariantId: 0,
+        sharedGroup: null,
+      },
+    ]);
+    mockRepos.getUnfulfilledPaidReservations.mockResolvedValueOnce(new Map([[0, 27]]));
+    mockShopifyPort.fetchInventoryQuantities.mockResolvedValueOnce(
+      new Map([[INVENTORY_ITEM_ID, 5]]),
+    );
+
+    const summary = await useCase.execute({ mode: 'live' });
+
+    expect(summary.deltasCount).toBe(0);
+    expect(summary.liveWritesExecuted).toBe(0);
+    expect(mockShopifyPort.setInventoryQuantities).not.toHaveBeenCalled();
+    expect(mockRepos.saveSnapshots).toHaveBeenCalledWith([
+      {
+        shopifyVariantId: '67917270876260',
+        bsaleAvailable: 0,
+        reservedPending: 0,
+        effectiveTarget: 5,
+        shopifyPublished: 5,
+      },
+    ]);
+  });
+});

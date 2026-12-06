@@ -1,0 +1,286 @@
+import {
+  IngestPaidOrderUseCase,
+  ShopifyOrderPayload,
+} from './ingest-paid-order.use-case';
+import { IOrderJournalRepository } from '../../domain/order-journal.repository';
+
+describe('IngestPaidOrderUseCase (TDD Suite — Ingesta Idempotente / HU-003)', () => {
+  let useCase: IngestPaidOrderUseCase;
+  let mockRepo: jest.Mocked<IOrderJournalRepository>;
+  let mockObservations: { createFromShopify: jest.Mock };
+
+  beforeEach(() => {
+    mockRepo = {
+      findByShopifyOrderId: jest.fn(),
+      findByBsaleDocumentId: jest.fn(),
+      createOrderWithLines: jest.fn(),
+    };
+    mockObservations = {
+      createFromShopify: jest.fn().mockResolvedValue({ created: true, observationId: 'obs-1' }),
+    };
+    useCase = new IngestPaidOrderUseCase(mockRepo, mockObservations as any);
+  });
+
+  const samplePaidOrder: ShopifyOrderPayload = {
+    shopifyOrderId: '6190482190',
+    orderNumber: '#1842',
+    financialStatus: 'paid',
+    cancelledAt: null,
+    totalPricePen: '171.00',
+    customerDniRuc: '72849102',
+    customerName: 'María Fernanda Ríos',
+    shippingTitle: 'ENVIO LIMA',
+    shippingPricePen: '12.00',
+    lineItems: [
+      {
+        shopifyVariantId: '49085196468324',
+        bsaleVariantId: 1534,
+        quantity: 1,
+        unitPricePen: '159.00',
+        discountPen: '0.00',
+      },
+    ],
+  };
+
+  it('debe conservar la fecha de compra de Shopify (shopifyCreatedAt) en lugar de la hora de ingestión', async () => {
+    mockRepo.findByShopifyOrderId.mockResolvedValueOnce(null);
+    mockRepo.createOrderWithLines.mockResolvedValueOnce({
+      id: 'journal-uuid-fecha',
+      salesId: 'SHOPIFY-6190482190',
+      state: 'RECEIVED',
+    });
+
+    // Samir: "george alrbert compró en web el 17 pero aca sale el 19"
+    // La fecha de compra real de Shopify DEBE viajar hasta el journal.
+    await useCase.execute({
+      ...samplePaidOrder,
+      shopifyCreatedAt: '2026-11-17T10:24:00.000Z',
+    });
+
+    expect(mockRepo.createOrderWithLines).toHaveBeenCalledWith(
+      expect.objectContaining({
+        shopifyCreatedAt: '2026-11-17T10:24:00.000Z',
+      }),
+    );
+  });
+
+  it('T23: conserva contacto, dirección, provincia y cotización hasta el repositorio', async () => {
+    mockRepo.findByShopifyOrderId.mockResolvedValueOnce(null);
+    mockRepo.createOrderWithLines.mockResolvedValueOnce({ id: 'journal-t23' });
+
+    await useCase.execute({
+      ...samplePaidOrder,
+      customerPhone: '+51 987 654 321',
+      customerAddress: 'Av. Los Rosales 123',
+      customerDistrict: 'Los Olivos',
+      customerProvince: 'Lima',
+      quoteBulto: 'M',
+      quoteZona: 'Lima Norte',
+      quoteTariffPen: '12.00',
+    });
+
+    expect(mockRepo.createOrderWithLines).toHaveBeenCalledWith(
+      expect.objectContaining({
+        customerPhone: '+51 987 654 321',
+        customerAddress: 'Av. Los Rosales 123',
+        customerDistrict: 'Los Olivos',
+        customerProvince: 'Lima',
+        quoteBulto: 'M',
+        quoteZona: 'Lima Norte',
+        quoteTariffPen: '12.00',
+      }),
+    );
+  });
+
+  it('debe conservar la URL de imagen de cada línea (imageUrl) hasta createOrderWithLines', async () => {
+    mockRepo.findByShopifyOrderId.mockResolvedValueOnce(null);
+    mockRepo.createOrderWithLines.mockResolvedValueOnce({
+      id: 'journal-uuid-imagen',
+      salesId: 'SHOPIFY-6190482190',
+      state: 'RECEIVED',
+    });
+
+    // Imagen real del producto en Shopify: debe viajar hasta el journal.
+    // La línea SIN imagen debe viajar como null explícito (nunca undefined).
+    await useCase.execute({
+      ...samplePaidOrder,
+      lineItems: [
+        {
+          shopifyVariantId: '49085196468324',
+          bsaleVariantId: 1534,
+          quantity: 1,
+          unitPricePen: '159.00',
+          discountPen: '0.00',
+          imageUrl: 'https://cdn.shopify.com/s/files/1/0000/0001/products/camiseta.png',
+        },
+        {
+          shopifyVariantId: '49085196468325',
+          bsaleVariantId: 1535,
+          quantity: 2,
+          unitPricePen: '99.00',
+          discountPen: '0.00',
+        },
+      ],
+    });
+
+    expect(mockRepo.createOrderWithLines).toHaveBeenCalledWith(
+      expect.objectContaining({
+        lines: [
+          expect.objectContaining({
+            shopifyVariantId: '49085196468324',
+            imageUrl: 'https://cdn.shopify.com/s/files/1/0000/0001/products/camiseta.png',
+          }),
+          expect.objectContaining({
+            shopifyVariantId: '49085196468325',
+            imageUrl: null,
+          }),
+        ],
+      }),
+    );
+  });
+
+  it('debe registrar exitosamente una orden pagada con documento Tipo 50 y servicio de envío 453 (Lima)', async () => {
+    mockRepo.findByShopifyOrderId.mockResolvedValueOnce(null); // No existe
+    mockRepo.createOrderWithLines.mockResolvedValueOnce({
+      id: 'journal-uuid-1',
+      salesId: 'SHOPIFY-6190482190',
+      state: 'RECEIVED',
+    });
+
+    const result = await useCase.execute(samplePaidOrder);
+
+    expect(result.success).toBe(true);
+    expect(result.salesId).toBe('SHOPIFY-6190482190');
+    expect(mockRepo.createOrderWithLines).toHaveBeenCalledWith(
+      expect.objectContaining({
+        shopifyOrderId: '6190482190',
+        salesId: 'SHOPIFY-6190482190',
+        documentTypeId: 50, // Envío
+        shippingServiceVariantId: 453, // Variante de servicio ENVIO LIMA
+      }),
+    );
+  });
+
+  it('debe clasificar como documento Tipo 49 (Recojo Lima Norte) cuando el flete es RECOJO TIENDA LIMA NORTE', async () => {
+    const pickupOrder: ShopifyOrderPayload = {
+      ...samplePaidOrder,
+      shopifyOrderId: '6190471104',
+      orderNumber: '#1840',
+      shippingTitle: 'Recojo Tienda Lima Norte',
+      shippingPricePen: '0.00',
+    };
+
+    mockRepo.findByShopifyOrderId.mockResolvedValueOnce(null);
+    mockRepo.createOrderWithLines.mockResolvedValueOnce({
+      id: 'journal-uuid-2',
+      salesId: 'SHOPIFY-6190471104',
+      state: 'RECEIVED',
+    });
+
+    const result = await useCase.execute(pickupOrder);
+
+    expect(result.success).toBe(true);
+    expect(mockRepo.createOrderWithLines).toHaveBeenCalledWith(
+      expect.objectContaining({
+        documentTypeId: 49, // Recojo Lima Norte
+        shippingServiceVariantId: null, // Sin ítem de envío en BSale
+      }),
+    );
+  });
+
+  it('debe responder idempotente de inmediato si la orden ya existe en el journal sin duplicar', async () => {
+    mockRepo.findByShopifyOrderId.mockResolvedValueOnce({
+      id: 'journal-uuid-existing',
+      salesId: 'SHOPIFY-6190482190',
+      state: 'COMPLETED',
+    } as any);
+
+    const result = await useCase.execute(samplePaidOrder);
+
+    expect(result.success).toBe(true);
+    expect(result.isDuplicate).toBe(true);
+    expect(mockRepo.createOrderWithLines).not.toHaveBeenCalled(); // CERO RE-INSERCIONES
+  });
+
+  it('debe ignorar pedidos cuyo estado financiero no sea estrictamente paid (ej: pending o voided)', async () => {
+    const pendingOrder: ShopifyOrderPayload = {
+      ...samplePaidOrder,
+      financialStatus: 'pending',
+    };
+
+    const result = await useCase.execute(pendingOrder);
+
+    expect(result.success).toBe(false);
+    expect(result.reason).toBe('ORDER_NOT_PAID');
+    expect(mockRepo.findByShopifyOrderId).not.toHaveBeenCalled();
+  });
+
+  describe('S6 — nota de Shopify como observación', () => {
+    it('persiste una nota no vacía con el id del journal creado', async () => {
+      mockRepo.findByShopifyOrderId.mockResolvedValueOnce(null);
+      mockRepo.createOrderWithLines.mockResolvedValueOnce({ id: 'journal-1' });
+
+      await useCase.execute({ ...samplePaidOrder, shopifyNote: 'Entregar por la tarde' });
+
+      expect(mockObservations.createFromShopify).toHaveBeenCalledWith('journal-1', 'Entregar por la tarde');
+    });
+
+    it('no persiste nada cuando la nota está vacía o ausente', async () => {
+      mockRepo.findByShopifyOrderId.mockResolvedValue(null);
+      mockRepo.createOrderWithLines.mockResolvedValue({ id: 'journal-1' });
+
+      await useCase.execute({ ...samplePaidOrder, shopifyNote: '   ' });
+      await useCase.execute({ ...samplePaidOrder, shopifyNote: null });
+      await useCase.execute({ ...samplePaidOrder });
+
+      expect(mockObservations.createFromShopify).not.toHaveBeenCalled();
+    });
+
+    it('en la ruta de duplicado reintenta la nota (idempotente en el servicio)', async () => {
+      mockRepo.findByShopifyOrderId.mockResolvedValueOnce({ id: 'journal-9' });
+
+      const result = await useCase.execute({ ...samplePaidOrder, shopifyNote: 'Nota X' });
+
+      expect(result.isDuplicate).toBe(true);
+      expect(mockRepo.createOrderWithLines).not.toHaveBeenCalled();
+      expect(mockObservations.createFromShopify).toHaveBeenCalledWith('journal-9', 'Nota X');
+    });
+
+    it('un fallo al guardar la nota no rompe la ingesta de la orden', async () => {
+      mockRepo.findByShopifyOrderId.mockResolvedValueOnce(null);
+      mockRepo.createOrderWithLines.mockResolvedValueOnce({ id: 'journal-1' });
+      mockObservations.createFromShopify.mockRejectedValueOnce(new Error('db down'));
+
+      const result = await useCase.execute({ ...samplePaidOrder, shopifyNote: 'Nota' });
+
+      expect(result.success).toBe(true);
+      expect(result.orderJournalId).toBe('journal-1');
+    });
+  });
+
+  describe('T9a — coexistencia e idempotencia multi-canal', () => {
+    it('deduplica exclusivamente por shopifyOrderId sin consultar findByBsaleDocumentId', async () => {
+      mockRepo.findByShopifyOrderId.mockResolvedValueOnce({
+        id: 'journal-shopify-dup',
+        salesId: 'SHOPIFY-6190482190',
+        state: 'RECEIVED',
+      });
+
+      const result = await useCase.execute(samplePaidOrder);
+
+      expect(result.isDuplicate).toBe(true);
+      expect(mockRepo.findByShopifyOrderId).toHaveBeenCalledWith('6190482190');
+      expect(mockRepo.findByBsaleDocumentId).not.toHaveBeenCalled();
+      expect(mockRepo.createOrderWithLines).not.toHaveBeenCalled();
+    });
+
+    it('propaga error de unicidad si una carrera concurrente intenta duplicar shopifyOrderId', async () => {
+      mockRepo.findByShopifyOrderId.mockResolvedValueOnce(null);
+      mockRepo.createOrderWithLines.mockRejectedValueOnce(
+        Object.assign(new Error('Unique constraint failed'), { code: 'P2002' }),
+      );
+
+      await expect(useCase.execute(samplePaidOrder)).rejects.toMatchObject({ code: 'P2002' });
+    });
+  });
+});

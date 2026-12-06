@@ -1,0 +1,16 @@
+services:
+  postgres:
+    image: postgres:17-alpine
+    container_name: fuse-postgres
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD: postgrespassword
+      POSTGRES_DB: fuse_control_db
+    ports:
+      - "5439:5432"
+    volumes:
+      - fuse_pgdata:/var/lib/postgresql/data
+
+volumes:
+  fuse_pgdata:

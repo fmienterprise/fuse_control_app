@@ -1,0 +1,353 @@
+import { Inject, Injectable, Logger, Optional } from '@nestjs/common';
+import { Cron } from '@nestjs/schedule';
+import { BsaleErpAdapter } from '../../../shared/adapters/bsale/bsale-erp.adapter';
+import { DefaultBsaleHttpClient } from '../../../shared/adapters/bsale/bsale-http.client';
+import { ERP_PORT } from '../../../shared/ports/erp.port';
+import { PrismaService } from '../../../shared/infrastructure/prisma.service';
+
+export const BSALE_DOCUMENT_INGESTION_USE_CASE = Symbol('BSALE_DOCUMENT_INGESTION_USE_CASE');
+
+export interface IBsaleDocumentIngestionUseCase {
+  execute(payload: { bsaleDocumentId: number }): Promise<{
+    success: boolean;
+    salesId: string;
+    isDuplicate: boolean;
+    channel?: 'WEB' | 'REDES' | 'TIENDA';
+  }>;
+}
+
+export interface BsalePollingRunSummary {
+  totalFetched: number;
+  created: number;
+  duplicates: number;
+  errors: number;
+}
+
+const DEFAULT_OFFICE_ID = 3; // Lima Norte
+const DEFAULT_DOCUMENT_TYPE_IDS = [10, 45, 49, 50, 51];
+const DEFAULT_POLL_LIMIT = 50;
+const DEFAULT_VOID_SWEEP_BATCH = 25;
+const DEFAULT_POLL_INTERVAL_MINUTES = 5;
+const DEFAULT_MIN_POLL_DATE = '2026-12-01T00:00:00.000Z';
+
+function resolveMinPollDate(): Date {
+  const raw = process.env.BSALE_POLL_MIN_DATE?.trim();
+  if (raw) {
+    const parsed = new Date(raw);
+    if (!Number.isNaN(parsed.getTime())) {
+      return parsed;
+    }
+  }
+  return new Date(DEFAULT_MIN_POLL_DATE);
+}
+
+function parsePositiveInt(raw: string | undefined, fallback: number): number {
+  if (!raw) return fallback;
+  const parsed = Number.parseInt(raw.trim(), 10);
+  return Number.isFinite(parsed) && parsed > 0 ? parsed : fallback;
+}
+
+function parseDocumentTypeIds(raw: string | undefined): number[] {
+  if (!raw || !raw.trim()) return [...DEFAULT_DOCUMENT_TYPE_IDS];
+  const parsed = raw
+    .split(',')
+    .map((part) => Number.parseInt(part.trim(), 10))
+    .filter((id) => Number.isFinite(id) && id > 0);
+  return parsed.length > 0 ? parsed : [...DEFAULT_DOCUMENT_TYPE_IDS];
+}
+
+export function resolveBsaleCronExpressionFromEnv(): string {
+  const minutes = parsePositiveInt(
+    process.env.BSALE_POLL_INTERVAL_MINUTES,
+    DEFAULT_POLL_INTERVAL_MINUTES,
+  );
+  if (minutes >= 60) {
+    return '0 * * * *';
+  }
+  return `*/${minutes} * * * *`;
+}
+
+/**
+ * T36 (S32-API) — Pure helper computing intervalMs and the next scheduled
+ * run timestamp for standard minute/second step cron expressions.
+ */
+export function computeNextCronRun(
+  cronExpression: string,
+  now: Date = new Date(),
+): { intervalMs: number; nextRunAt: string } {
+  const parts = String(cronExpression ?? '').trim().split(/\s+/);
+  const nowMs = now.getTime();
+
+  const nextAlignedMinute = (step: number): string => {
+    if (step >= 60) {
+      const next = new Date(nowMs);
+      next.setMinutes(0, 0, 0);
+      if (next.getTime() <= nowMs) next.setHours(next.getHours() + 1);
+      return next.toISOString();
+    }
+    let t = Math.floor(nowMs / 60_000) * 60_000 + 60_000;
+    for (let i = 0; i < 60; i += 1) {
+      if (new Date(t).getMinutes() % step === 0) {
+        return new Date(t).toISOString();
+      }
+      t += 60_000;
+    }
+    return new Date(Math.floor(nowMs / 60_000) * 60_000 + step * 60_000).toISOString();
+  };
+
+  if (parts.length === 6) {
+    const [secExpr, minExpr, hourExpr] = parts;
+    const secStepMatch = /^\*\/(\d+)$/.exec(secExpr);
+    if (secStepMatch) {
+      const step = Math.max(1, Number.parseInt(secStepMatch[1], 10));
+      const intervalMs = step * 1_000;
+      let t = Math.floor(nowMs / 1_000) * 1_000 + 1_000;
+      for (let i = 0; i < 60; i += 1) {
+        if (new Date(t).getSeconds() % step === 0) {
+          return { intervalMs, nextRunAt: new Date(t).toISOString() };
+        }
+        t += 1_000;
+      }
+      return { intervalMs, nextRunAt: new Date(t).toISOString() };
+    }
+    const minStepMatch = /^\*\/(\d+)$/.exec(minExpr);
+    if (secExpr === '0' && minStepMatch) {
+      const step = Math.max(1, Number.parseInt(minStepMatch[1], 10));
+      const intervalMs = step >= 60 ? 3_600_000 : step * 60_000;
+      return { intervalMs, nextRunAt: nextAlignedMinute(step) };
+    }
+    if (secExpr === '0' && minExpr === '0' && hourExpr === '*') {
+      return { intervalMs: 3_600_000, nextRunAt: nextAlignedMinute(60) };
+    }
+  } else if (parts.length === 5) {
+    const [minExpr, hourExpr] = parts;
+    const minStepMatch = /^\*\/(\d+)$/.exec(minExpr);
+    if (minStepMatch) {
+      const step = Math.max(1, Number.parseInt(minStepMatch[1], 10));
+      const intervalMs = step >= 60 ? 3_600_000 : step * 60_000;
+      return { intervalMs, nextRunAt: nextAlignedMinute(step) };
+    }
+    if (minExpr === '0' && hourExpr === '*') {
+      return { intervalMs: 3_600_000, nextRunAt: nextAlignedMinute(60) };
+    }
+  }
+
+  const fallbackIntervalMs = DEFAULT_POLL_INTERVAL_MINUTES * 60_000;
+  return {
+    intervalMs: fallbackIntervalMs,
+    nextRunAt: nextAlignedMinute(DEFAULT_POLL_INTERVAL_MINUTES),
+  };
+}
+
+/**
+ * T9c — Scheduler de polling multi-canal contra BSale (S5).
+ * Consulta periódicamente documentos emitidos/actualizados en la sucursal Lima Norte
+ * (officeId=3) para los tipos relevantes y delega su ingesta idempotente en
+ * `IngestBsaleDocumentUseCase`.
+ */
+@Injectable()
+export class SalesBsalePollingScheduler {
+  private readonly logger = new Logger(SalesBsalePollingScheduler.name);
+  private readonly bsaleErp: BsaleErpAdapter;
+  private isPolling = false;
+  private lastSync: Date | null = null;
+  private lastRunAt: Date | null = null;
+  private lastCronTriggeredAt = 0;
+  private isSweeping = false;
+  private sweepOffset = 0;
+
+  constructor(
+    @Optional()
+    @Inject(ERP_PORT)
+    bsaleErp?: BsaleErpAdapter,
+    @Optional()
+    @Inject(BSALE_DOCUMENT_INGESTION_USE_CASE)
+    private readonly ingestBsaleDocumentUseCase?: IBsaleDocumentIngestionUseCase | null,
+    @Optional()
+    private readonly prisma?: PrismaService | null,
+  ) {
+    this.bsaleErp = bsaleErp ?? new BsaleErpAdapter(new DefaultBsaleHttpClient());
+  }
+
+  getLastSync(): Date | null {
+    return this.lastSync;
+  }
+
+  getCronStatus(now: Date = new Date()): {
+    cronExpression: string;
+    intervalMs: number;
+    lastRunAt: string | null;
+    nextRunAt: string;
+    serverTime: string;
+  } {
+    const cronExpression = resolveBsaleCronExpressionFromEnv();
+    const { intervalMs, nextRunAt } = computeNextCronRun(cronExpression, now);
+    return {
+      cronExpression,
+      intervalMs,
+      lastRunAt: this.lastRunAt ? this.lastRunAt.toISOString() : null,
+      nextRunAt,
+      serverTime: now.toISOString(),
+    };
+  }
+
+  private resolveIntervalMs(): number {
+    const minutes = parsePositiveInt(
+      process.env.BSALE_POLL_INTERVAL_MINUTES,
+      DEFAULT_POLL_INTERVAL_MINUTES,
+    );
+    return minutes * 60 * 1000;
+  }
+
+  @Cron(resolveBsaleCronExpressionFromEnv())
+  async handleCron(): Promise<void> {
+    const now = Date.now();
+    const intervalMs = this.resolveIntervalMs();
+    // Margen de 5s para jitter de cron: un tick de */10 que llegue 1ms antes no debe saltarse el ciclo.
+    const jitterGraceMs = Math.min(5_000, Math.floor(intervalMs / 2));
+    if (
+      this.lastCronTriggeredAt > 0 &&
+      now - this.lastCronTriggeredAt < intervalMs - jitterGraceMs
+    ) {
+      return;
+    }
+    this.lastCronTriggeredAt = now;
+    this.lastRunAt = new Date(now);
+    await this.pollRecentDocuments();
+    await this.sweepOpenDocumentsForVoids();
+  }
+
+  /**
+   * The recent-documents poll only sees documents emitted since the last sync,
+   * so a document voided in BSale weeks after emission is never re-read. This
+   * sweep re-ingests (idempotent, void-aware) open emitted orders in rotating
+   * batches so a void always reaches FUSE.
+   */
+  async sweepOpenDocumentsForVoids(): Promise<{ checked: number; errors: number }> {
+    if (this.isSweeping || !this.prisma || !this.ingestBsaleDocumentUseCase) {
+      return { checked: 0, errors: 0 };
+    }
+    this.isSweeping = true;
+    const batch = parsePositiveInt(process.env.BSALE_VOID_SWEEP_BATCH, DEFAULT_VOID_SWEEP_BATCH);
+    let checked = 0;
+    let errors = 0;
+    try {
+      const rows = await this.prisma.$queryRaw<Array<{ bsaleDocumentId: number }>>`
+        SELECT "bsaleDocumentId"
+          FROM orders_journal
+         WHERE "bsaleDocumentId" IS NOT NULL
+           AND NOT (state = 'FAILED' AND "errorCode" = 'BSALE_VOIDED')
+           AND COALESCE(shipping_flow_state, '') NOT IN ('DISPATCHED', 'DELIVERED_STORE')
+         ORDER BY "bsaleDocumentId" ASC
+         OFFSET ${this.sweepOffset} LIMIT ${batch}
+      `;
+      this.sweepOffset = rows.length < batch ? 0 : this.sweepOffset + batch;
+      for (const row of rows) {
+        try {
+          await this.ingestBsaleDocumentUseCase.execute({
+            bsaleDocumentId: Number(row.bsaleDocumentId),
+          });
+          checked += 1;
+        } catch (err: any) {
+          errors += 1;
+          this.logger.error(
+            `[BSALE VOID SWEEP] Error revisando documento #${row.bsaleDocumentId}: ${String(err?.message || err)}`,
+          );
+        }
+      }
+      this.logger.log(`[BSALE VOID SWEEP] revisados=${checked} errores=${errors}`);
+    } catch (err: any) {
+      errors += 1;
+      this.logger.error(`[BSALE VOID SWEEP] ${String(err?.message || err)}`);
+    } finally {
+      this.isSweeping = false;
+    }
+    return { checked, errors };
+  }
+
+  async pollRecentDocuments(): Promise<BsalePollingRunSummary> {
+    if (this.isPolling) {
+      return { totalFetched: 0, created: 0, duplicates: 0, errors: 0 };
+    }
+
+    if (!this.ingestBsaleDocumentUseCase) {
+      this.logger.warn(
+        '[BSALE POLLER] IngestBsaleDocumentUseCase no disponible aún; omitiendo ciclo.',
+      );
+      return { totalFetched: 0, created: 0, duplicates: 0, errors: 0 };
+    }
+
+    this.isPolling = true;
+    const cycleStartedAt = new Date();
+    this.lastRunAt = cycleStartedAt;
+    const minDate = resolveMinPollDate();
+    const since =
+      this.lastSync && this.lastSync.getTime() > minDate.getTime()
+        ? this.lastSync
+        : minDate;
+    const officeId = parsePositiveInt(process.env.BSALE_POLL_OFFICE_ID, DEFAULT_OFFICE_ID);
+    const documentTypeIds = parseDocumentTypeIds(process.env.BSALE_POLL_DOCUMENT_TYPE_IDS);
+    const limit = parsePositiveInt(process.env.BSALE_POLL_LIMIT, DEFAULT_POLL_LIMIT);
+
+    let totalFetched = 0;
+    let created = 0;
+    let duplicates = 0;
+    let errors = 0;
+
+    try {
+      const documents = await this.bsaleErp.listDocuments({
+        officeId,
+        documentTypeIds,
+        since,
+        limit,
+      });
+
+      const eligibleDocs = documents.filter((doc) => {
+        if (doc.officeId !== null && doc.officeId !== officeId) return false;
+        if (doc.emissionDate && doc.emissionDate.getTime() < minDate.getTime()) return false;
+        return true;
+      });
+
+      totalFetched = eligibleDocs.length;
+
+      for (const doc of eligibleDocs) {
+        try {
+          const result = await this.ingestBsaleDocumentUseCase.execute({
+            bsaleDocumentId: doc.id,
+          });
+          if (result.isDuplicate) {
+            duplicates += 1;
+          } else if (result.success) {
+            created += 1;
+          }
+        } catch (docErr: any) {
+          errors += 1;
+          const detail =
+            (docErr && typeof docErr.message === 'string' && docErr.message.trim()) ||
+            String(docErr);
+          this.logger.error(
+            `[BSALE POLLER] Error ingiriendo documento BSale #${doc.id}: ${detail}`,
+          );
+        }
+      }
+
+      if (errors === 0) {
+        this.lastSync = cycleStartedAt;
+      }
+
+      this.logger.log(
+        `[BSALE POLLER] Ciclo completado (officeId=${officeId}, fetched=${totalFetched}): ` +
+          `creados=${created} | duplicados=${duplicates} | errores=${errors}`,
+      );
+    } catch (err: any) {
+      errors += 1;
+      const detail =
+        (err && typeof err.message === 'string' && err.message.trim()) || String(err);
+      this.logger.error(`[BSALE POLLER] Error en ciclo de polling BSale: ${detail}`);
+    } finally {
+      this.isPolling = false;
+    }
+
+    return { totalFetched, created, duplicates, errors };
+  }
+}

@@ -1,0 +1,178 @@
+<!DOCTYPE html>
+<html lang="es">
+  <head>
+    <meta charset="utf-8" />
+    <title>FUSE x Olva</title>
+    <style>
+      * {
+        box-sizing: border-box;
+      }
+      body {
+        width: 340px;
+        margin: 0;
+        font-family: system-ui, -apple-system, 'Segoe UI', sans-serif;
+        background: #ffffff;
+        color: #111827;
+      }
+      header {
+        background: #072c2c;
+        color: #ffffff;
+        padding: 12px 16px;
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+      }
+      header h1 {
+        margin: 0;
+        font-size: 14px;
+        font-weight: 700;
+        letter-spacing: 0.2px;
+      }
+      header .badge {
+        font-size: 11px;
+        font-weight: 700;
+        background: rgba(255, 255, 255, 0.16);
+        padding: 2px 8px;
+        border-radius: 999px;
+      }
+      main {
+        padding: 14px 16px 16px;
+        display: flex;
+        flex-direction: column;
+        gap: 10px;
+      }
+      .card {
+        border: 1px solid #e5e7eb;
+        border-radius: 8px;
+        padding: 10px 12px;
+        background: #f9fafb;
+        font-size: 12px;
+        line-height: 1.45;
+      }
+      .card-title {
+        font-size: 11px;
+        font-weight: 700;
+        text-transform: uppercase;
+        letter-spacing: 0.4px;
+        color: #6b7280;
+        margin: 0 0 6px;
+      }
+      .row {
+        display: flex;
+        justify-content: space-between;
+        gap: 8px;
+        margin: 2px 0;
+      }
+      .row .k {
+        color: #4b5563;
+        font-weight: 600;
+      }
+      .row .v {
+        color: #111827;
+        text-align: right;
+        word-break: break-word;
+      }
+      .empty {
+        color: #6b7280;
+        margin: 0;
+        font-size: 12px;
+      }
+      #status {
+        margin: 0;
+        padding: 8px 10px;
+        border-radius: 8px;
+        font-size: 12px;
+        font-weight: 600;
+        background: #f3f4f6;
+        color: #374151;
+        border: 1px solid #e5e7eb;
+      }
+      #status.ok {
+        background: #ecfdf5;
+        color: #065f46;
+        border-color: #a7f3d0;
+      }
+      #status.error {
+        background: #fef2f2;
+        color: #991b1b;
+        border-color: #fecaca;
+      }
+      #status.warn {
+        background: #fffbeb;
+        color: #92400e;
+        border-color: #fde68a;
+      }
+      .actions {
+        display: flex;
+        flex-direction: column;
+        gap: 8px;
+      }
+      button {
+        width: 100%;
+        height: 38px;
+        border-radius: 8px;
+        font-size: 13px;
+        font-weight: 700;
+        cursor: pointer;
+      }
+      button:disabled {
+        opacity: 0.55;
+        cursor: not-allowed;
+      }
+      #retry-attach {
+        border: 0;
+        background: #16a34a;
+        color: #ffffff;
+      }
+      #retry-attach:hover:not(:disabled) {
+        background: #15803d;
+      }
+      #clear-active {
+        border: 1px solid #d1d5db;
+        background: #ffffff;
+        color: #374151;
+        font-weight: 600;
+      }
+      #clear-active:hover:not(:disabled) {
+        background: #f3f4f6;
+      }
+      .meta {
+        margin: 0;
+        font-size: 11px;
+        color: #6b7280;
+        text-align: center;
+      }
+    </style>
+  </head>
+  <body>
+    <header>
+      <h1>FUSE × Olva</h1>
+      <span id="order-badge" class="badge">Sin pedido</span>
+    </header>
+    <main>
+      <section class="card" aria-label="Pedido activo">
+        <p class="card-title">Pedido activo</p>
+        <div id="order-details">
+          <p class="empty">Abre un pedido desde FUSE Control con «Abrir en Olva (SEDE LIMA)».</p>
+        </div>
+      </section>
+
+      <section class="card" aria-label="Última captura">
+        <p class="card-title">Última guía / PDF capturado</p>
+        <div id="capture-details">
+          <p class="empty">Aún no se ha capturado ninguna guía post-pago.</p>
+        </div>
+      </section>
+
+      <p id="status" role="status">Listo</p>
+
+      <div class="actions">
+        <button id="retry-attach" type="button" disabled>Re-enviar guía a FUSE Control</button>
+        <button id="clear-active" type="button">Limpiar pedido activo</button>
+      </div>
+
+      <p id="updated-at" class="meta"></p>
+    </main>
+    <script src="popup.js"></script>
+  </body>
+</html>

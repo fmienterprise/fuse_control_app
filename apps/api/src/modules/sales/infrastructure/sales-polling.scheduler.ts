@@ -1,0 +1,438 @@
+import { Injectable, Logger } from '@nestjs/common';
+import { Cron } from '@nestjs/schedule';
+import { IngestPaidOrderUseCase } from '../application/use-cases/ingest-paid-order.use-case';
+import { PrismaService } from '../../../shared/infrastructure/prisma.service';
+import { DefaultShopifyGraphqlClient } from '../../../shared/adapters/shopify/shopify-oauth-graphql.client';
+import {
+  mapDiscountUpdates,
+  sumGraphqlDiscountAllocations,
+} from '../domain/discount-allocations';
+
+@Injectable()
+export class SalesPollingScheduler {
+  private readonly logger = new Logger(SalesPollingScheduler.name);
+  private readonly shopifyClient = new DefaultShopifyGraphqlClient({
+    apiVersion: '2026-10',
+  });
+  private isPolling = false;
+  private backfillDone = false;
+  private discountBackfillDone = false;
+
+  constructor(
+    private readonly ingestUseCase: IngestPaidOrderUseCase,
+    private readonly prisma: PrismaService,
+  ) {}
+
+  // Consulta automática periódica cada 60 segundos
+  @Cron('*/60 * * * * *')
+  async handleCron() {
+    await this.pollRecentOrders();
+  }
+
+  private async resolveShopifyToken(shop?: string): Promise<string | null> {
+    if (!shop) return null;
+    return this.shopifyClient.tryGetAccessToken({
+      shop,
+      allowAdminToken: false,
+      onOAuthHttpError: (status) =>
+        this.logger.error(`[SALES POLLER] Fallo de autenticación OAuth Shopify: ${status}`),
+      onError: (err) =>
+        this.logger.error(`[SALES POLLER] Error obteniendo token: ${err.message}`),
+    });
+  }
+
+  // Polling de órdenes pagadas recientes
+  async pollRecentOrders(): Promise<{ totalFetched: number; newOrdersIngested: number }> {
+    if (this.isPolling) {
+      return { totalFetched: 0, newOrdersIngested: 0 };
+    }
+
+    this.isPolling = true;
+    const shop = process.env.SHOPIFY_SHOP_DOMAIN;
+    let newOrdersIngested = 0;
+    let totalFetched = 0;
+
+    try {
+      const token = await this.resolveShopifyToken(shop);
+      if (!token || !shop) {
+        return { totalFetched: 0, newOrdersIngested: 0 };
+      }
+
+      const query = `
+        query GetRecentPaidOrders {
+          orders(first: 20, reverse: true) {
+            nodes {
+              id
+              name
+              createdAt
+              note
+              displayFinancialStatus
+              cancelledAt
+              totalPriceSet {
+                shopMoney {
+                  amount
+                }
+              }
+              shippingAddress {
+                firstName
+                lastName
+                company
+                address1
+                city
+                province
+              }
+              billingAddress {
+                firstName
+                lastName
+                company
+              }
+              shippingLine {
+                title
+                originalPriceSet {
+                  shopMoney {
+                    amount
+                  }
+                }
+              }
+              lineItems(first: 10) {
+                nodes {
+                  id
+                  name
+                  quantity
+                  variant {
+                    id
+                    sku
+                  }
+                  originalUnitPriceSet {
+                    shopMoney {
+                      amount
+                    }
+                  }
+                  discountAllocations {
+                    allocatedAmount {
+                      amount
+                    }
+                  }
+                  image {
+                    url
+                  }
+                }
+              }
+            }
+          }
+        }
+      `;
+
+      const gqlRes = await this.shopifyClient.requestGraphql(query, undefined, {
+        shop,
+        token,
+        apiVersion: '2026-10',
+      });
+
+      if (!gqlRes.ok) {
+        return { totalFetched: 0, newOrdersIngested: 0 };
+      }
+
+      const data = gqlRes.body;
+      const orders = data.data?.orders?.nodes || [];
+      totalFetched = orders.length;
+
+      for (const order of orders) {
+        // Solo órdenes pagadas y no canceladas
+        if (order.displayFinancialStatus !== 'PAID' || order.cancelledAt !== null) {
+          continue;
+        }
+
+        const rawNumericId = order.id.replace('gid://shopify/Order/', '');
+
+        // Revisar si ya existe en la base de datos
+        const existing = await this.prisma.orderJournal.findUnique({
+          where: { shopifyOrderId: rawNumericId },
+        });
+
+        if (existing) {
+          continue; // Ya está registrada
+        }
+
+        // Extraer DNI de shippingAddress.company o billingAddress.company (Regla FUSE RES-003)
+        const company =
+          order.shippingAddress?.company || order.billingAddress?.company || '';
+        const dniMatch = company.trim().match(/^[0-9]{8}$|^[0-9]{11}$/);
+        const customerDniRuc = dniMatch ? dniMatch[0] : '';
+
+        const customerName = [
+          order.shippingAddress?.firstName || order.billingAddress?.firstName,
+          order.shippingAddress?.lastName || order.billingAddress?.lastName,
+        ]
+          .filter(Boolean)
+          .join(' ');
+
+        const shippingTitle = order.shippingLine?.title || 'ENVIO LIMA';
+        const shippingPrice = order.shippingLine?.originalPriceSet?.shopMoney?.amount || '0.00';
+
+        const lineItems = (order.lineItems?.nodes || []).map((li: any) => ({
+          shopifyVariantId: li.variant?.id ? li.variant.id.replace('gid://shopify/ProductVariant/', '') : '',
+          bsaleVariantId: 0,
+          quantity: li.quantity,
+          unitPricePen: li.originalUnitPriceSet?.shopMoney?.amount || '0.00',
+          discountPen: sumGraphqlDiscountAllocations(li).toFixed(2),
+          // Imagen real del producto (GraphQL image.url de la línea/variante)
+          imageUrl: li.image?.url || null,
+        }));
+
+        const result = await this.ingestUseCase.execute({
+          shopifyOrderId: rawNumericId,
+          orderNumber: order.name,
+          financialStatus: 'paid',
+          cancelledAt: null,
+          totalPricePen: order.totalPriceSet?.shopMoney?.amount || '0.00',
+          customerDniRuc,
+          customerName: customerName || 'CLIENTE FUSE',
+          shippingTitle,
+          shippingPricePen: shippingPrice,
+          // Fecha de compra real de Shopify (campo createdAt del GraphQL)
+          shopifyCreatedAt: order.createdAt || null,
+          shopifyNote: order.note || null,
+          lineItems,
+        });
+
+        if (result.success && !result.isDuplicate) {
+          newOrdersIngested++;
+          this.logger.log(
+            `[SALES POLLER] ✓ Nueva orden detectada e importada en vivo: ${order.name} (S/ ${order.totalPriceSet?.shopMoney?.amount}, Cliente: ${customerName}, DNI: ${customerDniRuc || 'sin DNI'})`,
+          );
+        }
+      }
+
+      // Backfill S1: completar datos legacy de Shopify en un solo pase por proceso
+      // (fecha de compra real + imagen de línea). Lo nuevo ya trae ambos al ingerirse;
+      // las filas #SIM/inyectadas por scripts no tienen contraparte en Shopify y
+      // conservan sus valores nulos. Nunca se crea un segundo ciclo: todo comparte
+      // el guard backfillDone.
+      try {
+        if (!this.backfillDone) {
+          const missing = await this.prisma.orderJournal.count({
+            where: { shopifyCreatedAt: null },
+          });
+          const missingImages = await this.prisma.orderLine.count({
+            where: { imageUrl: null },
+          });
+          // Consultas GraphQL acotadas por ventana de fechas (sin depender de pageInfo)
+          const windows = [
+            'created_at:<2026-11-11',
+            'created_at:>=2026-11-11 AND created_at:<2026-11-16',
+            'created_at:>=2026-11-16',
+          ];
+
+          if (missing > 0) {
+            let pages = 0;
+            let filled = 0;
+            for (const w of windows) {
+              const backfillRes = await this.shopifyClient.requestGraphql(
+                `{ orders(first: 100, query: "${w}") { nodes { id createdAt } } }`,
+                undefined,
+                { shop, token, apiVersion: '2026-10' },
+              );
+              if (!backfillRes.ok) {
+                this.logger.warn(
+                  `[SALES POLLER] Backfill GraphQL HTTP ${backfillRes.status} en ventana «${w}»`,
+                );
+                continue;
+              }
+              const bd = backfillRes.body;
+              if (bd.errors) {
+                this.logger.warn(
+                  `[SALES POLLER] Backfill GraphQL errors en «${w}»: ${JSON.stringify(bd.errors).slice(0, 200)}`,
+                );
+                continue;
+              }
+              const backfillNodes = bd.data?.orders?.nodes || [];
+              for (const bo of backfillNodes) {
+                const backfillId = String(bo.id).replace('gid://shopify/Order/', '');
+                const r = await this.prisma.orderJournal.updateMany({
+                  where: { shopifyOrderId: backfillId, shopifyCreatedAt: null },
+                  data: { shopifyCreatedAt: new Date(bo.createdAt) },
+                });
+                filled += r.count;
+              }
+              pages++;
+            }
+            if (filled > 0) {
+              this.logger.log(
+                `[SALES POLLER] ✓ Backfill shopifyCreatedAt: ${filled} registros legacy completados`,
+              );
+            } else {
+              this.logger.log(
+                `[SALES POLLER] Backfill shopifyCreatedAt: 0 completados (${pages} páginas consultadas, ${missing} pendientes)`,
+              );
+            }
+          }
+
+          // Backfill S1b: imagen real del producto por línea (image { url } de cada
+          // lineItem). Se cruza por shopifyOrderId → id del journal → shopifyVariantId
+          // y solo toca filas con imageUrl IS NULL (idempotente).
+          if (missingImages > 0) {
+            let imagePages = 0;
+            let imageLines = 0;
+            for (const w of windows) {
+              const imgRes = await this.shopifyClient.requestGraphql(
+                `{ orders(first: 100, query: "${w}") { nodes { id lineItems(first: 10) { nodes { variant { id } image { url } } } } } }`,
+                undefined,
+                { shop, token, apiVersion: '2026-10' },
+              );
+              if (!imgRes.ok) {
+                this.logger.warn(
+                  `[SALES POLLER] Backfill imágenes GraphQL HTTP ${imgRes.status} en ventana «${w}»`,
+                );
+                continue;
+              }
+              const imgData = imgRes.body;
+              if (imgData.errors) {
+                this.logger.warn(
+                  `[SALES POLLER] Backfill imágenes GraphQL errors en «${w}»: ${JSON.stringify(imgData.errors).slice(0, 200)}`,
+                );
+                continue;
+              }
+              const imgOrders = imgData.data?.orders?.nodes || [];
+              for (const io of imgOrders) {
+                const imgShopifyId = String(io.id).replace('gid://shopify/Order/', '');
+                const journal = await this.prisma.orderJournal.findUnique({
+                  where: { shopifyOrderId: imgShopifyId },
+                  select: { id: true },
+                });
+                if (!journal) continue;
+                for (const li of io.lineItems?.nodes || []) {
+                  const variantId = li.variant?.id
+                    ? String(li.variant.id).replace('gid://shopify/ProductVariant/', '')
+                    : '';
+                  const imageUrl = li.image?.url || null;
+                  if (!variantId || !imageUrl) continue;
+                  const r = await this.prisma.orderLine.updateMany({
+                    where: {
+                      orderJournalId: journal.id,
+                      shopifyVariantId: variantId,
+                      imageUrl: null,
+                    },
+                    data: { imageUrl },
+                  });
+                  imageLines += r.count;
+                }
+              }
+              imagePages++;
+            }
+            this.logger.log(
+              `[SALES POLLER] ✓ Backfill imágenes: ${imageLines} líneas actualizadas (${imagePages} ventanas consultadas, ${missingImages} pendientes)`,
+            );
+          }
+
+          this.backfillDone = true;
+        }
+
+        // ── Backfill S1c (HU-004): descuentos reales de checkout ──
+        if (!this.discountBackfillDone) {
+          await this.backfillDiscounts(token, shop);
+          this.discountBackfillDone = true;
+        }
+      } catch (bfErr: any) {
+        this.logger.warn(`[SALES POLLER] Backfill shopifyCreatedAt/imágenes falló: ${bfErr.message}`);
+      }
+    } catch (err: any) {
+      this.logger.error(`[SALES POLLER] Error en ciclo de polling: ${err.message}`);
+    } finally {
+      this.isPolling = false;
+    }
+
+    return { totalFetched, newOrdersIngested };
+  }
+
+  /**
+   * Backfill S1c (HU-004): descuentos de checkout reales de Shopify hacia
+   * order_lines."allocatedDiscountPen". Solo toca líneas cuyo descuento local
+   * es 0 y solo cuando Shopify reporta un descuento > 0. Cruce por
+   * shopifyOrderId + variante + cantidad (ver domain/discount-allocations).
+   * Corre una vez por proceso (discountBackfillDone).
+   */
+  private async backfillDiscounts(token: string, shop: string): Promise<void> {
+    const windows = [
+      'created_at:<2026-11-11',
+      'created_at:>=2026-11-11 AND created_at:<2026-11-16',
+      'created_at:>=2026-11-16',
+    ];
+
+    const pending = await this.prisma.orderLine.count({
+      where: { allocatedDiscountPen: 0 },
+    });
+    if (pending === 0) {
+      this.logger.log('[SALES POLLER] Backfill descuentos: 0 líneas pendientes.');
+      return;
+    }
+
+    let updated = 0;
+    let pages = 0;
+
+    for (const w of windows) {
+      const res = await this.shopifyClient.requestGraphql(
+        `{ orders(first: 100, query: "${w}") { nodes { id lineItems(first: 10) { nodes { variant { id } quantity discountAllocations { allocatedAmount { amount } } } } } } }`,
+        undefined,
+        { shop, token, apiVersion: '2026-10' },
+      );
+      if (!res.ok) {
+        this.logger.warn(
+          `[SALES POLLER] Backfill descuentos GraphQL HTTP ${res.status} en ventana «${w}»`,
+        );
+        continue;
+      }
+      const data = res.body;
+      if (data.errors) {
+        this.logger.warn(
+          `[SALES POLLER] Backfill descuentos GraphQL errors en «${w}»: ${JSON.stringify(data.errors).slice(0, 200)}`,
+        );
+        continue;
+      }
+
+      const shopifyOrders = data.data?.orders?.nodes || [];
+      if (!shopifyOrders.length) continue;
+
+      const shopifyOrderIds = shopifyOrders.map((o: any) =>
+        String(o.id).replace('gid://shopify/Order/', ''),
+      );
+      const localLines = await this.prisma.orderLine.findMany({
+        where: {
+          allocatedDiscountPen: 0,
+          order: { shopifyOrderId: { in: shopifyOrderIds } },
+        },
+        select: {
+          id: true,
+          allocatedDiscountPen: true,
+          shopifyVariantId: true,
+          quantity: true,
+          order: { select: { shopifyOrderId: true } },
+        },
+      });
+
+      const updates = mapDiscountUpdates(
+        shopifyOrders,
+        localLines.map((line) => ({
+          lineId: line.id,
+          shopifyOrderId: line.order.shopifyOrderId,
+          shopifyVariantId: line.shopifyVariantId,
+          quantity: line.quantity,
+          allocatedDiscountPen: String(line.allocatedDiscountPen),
+        })),
+      );
+
+      for (const update of updates) {
+        await this.prisma.orderLine.update({
+          where: { id: update.lineId },
+          data: { allocatedDiscountPen: update.discountPen },
+        });
+        updated++;
+      }
+      pages++;
+    }
+
+    this.logger.log(
+      `[SALES POLLER] ✓ Backfill descuentos: ${updated} líneas actualizadas de ${pending} sin descuento (${pages} ventanas consultadas).`,
+    );
+  }
+}

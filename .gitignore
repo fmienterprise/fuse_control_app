@@ -1,0 +1,33 @@
+node_modules
+dist
+.next
+out
+.turbo
+*.log
+.env
+.env.local
+.env.production
+.env.prod*
+.env.bak-*
+!.env.example
+coverage
+*.tsbuildinfo
+test-results/
+playwright-report/
+
+# ODD and local agent/tooling artifacts: local only, never shipped
+/odd/
+/.atl/
+/.claude/
+/.codegraph/
+/.worktrees/
+/.herdr-briefs/
+/.herdr-reports/
+/.herdr-signals/
+session-*.md
+
+# OS / Python
+.DS_Store
+Thumbs.db
+__pycache__/
+*.py[cod]

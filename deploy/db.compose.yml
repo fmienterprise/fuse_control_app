@@ -1,0 +1,79 @@
+# ==============================================================================
+# FUSE Control — Base de datos (stack independiente)
+# ==============================================================================
+#
+# Por qué separada de la aplicación:
+#   Esta base será la principal del sistema y absorberá lo que hoy corre en los
+#   otros VPS. Si viviera dentro del compose de la app, un `docker compose down`
+#   de la app se la llevaría. Separada, desplegar o revertir la app nunca toca
+#   un solo dato.
+#
+# Reglas:
+#   - No publica ningún puerto. Solo se llega por la red `fuse-control-db-net`.
+#   - El volumen es con nombre (`fuse-control-pgdata`): sobrevive a `down`, a
+#     recrear el contenedor y a borrar la carpeta del stack. Solo se pierde con
+#     `down -v` o borrando el volumen a mano.
+#   - Las credenciales se leen del `.env` de este mismo directorio (una sola
+#     fuente de verdad para la app y la base).
+#
+# Arranque:  ./db-up.sh
+# Respaldo:  ./backup.sh   (cron diario a las 02:15)
+# ==============================================================================
+
+name: fuse-control-db
+
+services:
+  postgres:
+    image: postgres:17-alpine
+    container_name: fuse-control-db
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:?falta POSTGRES_USER en /opt/fuse-control/.env}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?falta POSTGRES_PASSWORD en /opt/fuse-control/.env}
+      POSTGRES_DB: ${POSTGRES_DB:?falta POSTGRES_DB en /opt/fuse-control/.env}
+      # Subdirectorio propio: evita el problema clásico de un volumen con
+      # lost+found o con residuos de una imagen anterior.
+      PGDATA: /var/lib/postgresql/data/pgdata
+    command:
+      - postgres
+      # Ajustado a un droplet de 4 GB que ya usa ~1.4 GB con otros servicios.
+      - -c
+      - shared_buffers=256MB
+      - -c
+      - effective_cache_size=1GB
+      - -c
+      - maintenance_work_mem=128MB
+      - -c
+      - work_mem=8MB
+      - -c
+      - max_connections=60
+      - -c
+      - log_min_duration_statement=2000
+      - -c
+      - password_encryption=scram-sha-256
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    networks:
+      - db
+    mem_limit: 1024m
+    shm_size: 256m
+    security_opt:
+      - no-new-privileges:true
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U \"$$POSTGRES_USER\" -d \"$$POSTGRES_DB\""]
+      interval: 10s
+      timeout: 5s
+      retries: 6
+      start_period: 20s
+    logging:
+      driver: json-file
+      options: {max-size: "10m", max-file: "3"}
+
+networks:
+  db:
+    name: fuse-control-db-net
+    driver: bridge
+
+volumes:
+  pgdata:
+    name: fuse-control-pgdata
