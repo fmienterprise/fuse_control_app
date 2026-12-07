@@ -137,9 +137,9 @@ const normalizeAgencyText = (value: unknown): string =>
     .trim()
     .toUpperCase();
 
-/** Sucursal "principal" del catálogo (PRO · PRINCIPAL · CENTRAL · MATRIZ · CABECERA). */
+/** Sucursal "principal" del catálogo (PRINCIPAL · CENTRAL · MATRIZ · CABECERA). */
 const isPrincipalBranch = (normalizedName: string): boolean =>
-  /^(PRO|PRINCIPAL|CENTRAL|MATRIZ|CABECERA)$/.test(normalizedName);
+  /^(PRINCIPAL|CENTRAL|MATRIZ|CABECERA)$/.test(normalizedName);
 
 /**
  * Agencia Shalom de DESTINO para un texto de destino real (distrito/ciudad
@@ -217,6 +217,21 @@ export function findNearestShalomAgencyByCoords(
   return best && bestDist <= maxDistanceKm ? best : null;
 }
 
+/**
+ * Cuenta cuántas agencias Shalom activas de destino existen para un distrito
+ * o provincia exactos (normalizados). Sirve para detectar ciudades multi-sede
+ * (ej. Huaraz: 2, Lima: 143) y mostrar una etiqueta honesta sin adivinar sede.
+ */
+export function countShalomDestinationAgencies(locationText?: string | null): number {
+  const query = normalizeAgencyText(locationText);
+  if (!query) return 0;
+  return loadShalomAgencies().filter(
+    (a) =>
+      a.isDestination === true &&
+      (normalizeAgencyText(a.district) === query || normalizeAgencyText(a.province) === query),
+  ).length;
+}
+
 export function assignShalomAgencyId(destinationText?: string | null): number | null {
   const query = normalizeAgencyText(destinationText);
   if (!query) return null;
@@ -276,6 +291,15 @@ export function assignShalomAgencyId(destinationText?: string | null): number | 
     return null;
   }
 
+  // Si la consulta coincide con un distrito único que también es nombre de
+  // provincia con múltiples agencias destino (ej. Huaraz: 125 en HUARAZ y 732
+  // en INDEPENDENCIA), la ciudad es ambigua: no se auto-elige una sede.
+  if (tier === 'district' && matched.length === 1) {
+    const provinceMatches = pool.filter((a) => normalizeAgencyText(a.province) === query);
+    if (provinceMatches.length > 1) return null;
+    return matched[0].id;
+  }
+
   if (matched.length === 1) return matched[0].id;
 
   const homonym = matched.filter((a) => normalizeAgencyText(a.name).includes(query));
@@ -284,12 +308,8 @@ export function assignShalomAgencyId(destinationText?: string | null): number | 
   const principal = matched.filter((a) => isPrincipalBranch(normalizeAgencyText(a.name)));
   if (principal.length === 1) return principal[0].id;
 
-  if (tier === 'district') {
-    // Mismo distrito → misma ciudad: elección determinista, nunca adivinanza.
-    return matched.map((a) => a.id).sort((a, b) => a - b)[0];
-  }
-
-  // Empate a nivel provincia/departamento: sin distrito no se decide.
+  // Múltiples agencias en el mismo distrito/provincia/departamento sin
+  // desambiguador único (homónima ni principal) → null: jamás se adivina.
   return null;
 }
 
@@ -736,16 +756,22 @@ export class ShipmentMapperService {
       // FUSE jamás deriva un número del DNI.
       const phone = String(destinationInfo.phone ?? persistedContact?.phone ?? '').trim();
 
+      const shalomLocationLabel = city || province;
+      const shalomAgencyCount =
+        !isRecojo && carrier === 'shalom'
+          ? countShalomDestinationAgencies(shalomLocationLabel)
+          : 0;
+
       let realAgency: ShalomAgency | null = null;
       if (!isRecojo) {
         const realAgencyId =
+          (shalomAgencyHint ? assignShalomAgencyId(shalomAgencyHint) : null) ??
           (city ? assignShalomAgencyId(city) : null) ??
-          (province ? assignShalomAgencyId(province) : null) ??
-          (shalomAgencyHint ? assignShalomAgencyId(shalomAgencyHint) : null);
+          (province ? assignShalomAgencyId(province) : null);
         realAgency =
           realAgencyId !== null
             ? loadShalomAgencies().find((a) => a.id === realAgencyId) ?? null
-            : hasCustomerCoords
+            : hasCustomerCoords && !(carrier === 'shalom' && shalomAgencyCount > 1)
               ? findNearestShalomAgencyByCoords(
                   destinationInfo.latitude as number,
                   destinationInfo.longitude as number,
@@ -765,7 +791,9 @@ export class ShipmentMapperService {
         ? 'Tienda FUSE · Los Olivos (Oficina 3)'
         : carrier === 'shalom' && realAgency
           ? `${realAgency.name} · ${city || province || realAgency.district} (agencia ${realAgency.id})`
-          : homeDestination || 'Destino: pendiente';
+          : carrier === 'shalom' && shalomAgencyCount > 1
+            ? `Sede por confirmar · ${shalomLocationLabel} (${shalomAgencyCount} sedes Shalom)`
+            : homeDestination || 'Destino: pendiente';
 
       // Estado REAL — solo el flujo real manda:
       //   · sin guía emitida (envío) → PENDIENTE honesto («por emitir»),

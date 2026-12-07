@@ -3,6 +3,7 @@ import {
   SHALOM_ORIGIN_AGENCIES,
   resolveShalomOriginAgencyId,
   assignShalomAgencyId,
+  countShalomDestinationAgencies,
   findNearestShalomAgencyByCoords,
   loadShalomAgencies,
   modalityCarrier,
@@ -83,12 +84,19 @@ describe('assignShalomAgencyId — destino desde el catálogo real (nunca índic
     expect(assignShalomAgencyId('Chiclayo')).not.toBeNull();
   });
 
-  it('prefiere la coincidencia EXACTA de distrito sobre la difusa', () => {
-    // «Los Olivos» es distrito exacto → la sucursal principal del distrito,
-    // no «cualquier agencia de LIMA» que solo contenga el texto.
-    expect(assignShalomAgencyId('Los Olivos')).toBe(175);
+  it('resuelve distrito único sin ambigüedad y devuelve null cuando hay múltiples sedes sin desambiguador', () => {
     // Distrito con una sola agencia destino → directo, sin desempate.
     expect(assignShalomAgencyId('Ayacucho')).toBe(21);
+    // «Los Olivos» tiene múltiples agencias y «PRO» (Urb. Puertas de Pro, #175)
+    // no es sucursal principal → null (nunca auto-elige #175).
+    expect(assignShalomAgencyId('Los Olivos')).toBeNull();
+    // «Lima» jamás debe resolver a PRO (#175).
+    expect(assignShalomAgencyId('Lima')).toBeNull();
+    // «Huaraz» es ambigua entre #125 (AV 27 DE NOVIEMBRE CO, distrito HUARAZ)
+    // y #732 (HUARAZ INDEPENDENCIA, distrito INDEPENDENCIA) → null.
+    expect(assignShalomAgencyId('Huaraz')).toBeNull();
+    expect(countShalomDestinationAgencies('Huaraz')).toBe(2);
+    expect(countShalomDestinationAgencies('Lima')).toBeGreaterThan(1);
   });
 
   it('destino desconocido / ausente → null (nunca adivina)', () => {
@@ -153,7 +161,11 @@ describe('listShipments — destino real (nunca índice de lista) — T23', () =
   it('muestra la agencia + ciudad reales cuando la fuente real las conoce, y «Destino: pendiente» cuando no', async () => {
     const source = {
       getDestinations: jest.fn().mockResolvedValue({
-        '#1731': { city: 'Moquegua', province: 'Moquegua' },
+        '#1731': {
+          city: 'Moquegua',
+          province: 'Moquegua',
+          address: 'Shalom San Antonio Moquegua',
+        },
         // #1729 sin dirección real → pendiente (nunca un destino inventado)
       }),
     };
@@ -179,6 +191,58 @@ describe('listShipments — destino real (nunca índice de lista) — T23', () =
     expect(pending.destination).toBe('Destino: pendiente');
     expect(pending.destinationAgencyId).toBe(0);
     expect(pending.destination).not.toMatch(/Trujillo|Chiclayo|Piura|Arequipa/);
+  });
+
+  it('TK08-1071 prioriza shalomAgencyHint sobre city="Lima" (resuelve a #432 AV. PRINCIPAL Surquillo, nunca #175 PRO)', async () => {
+    const source = {
+      getDestinations: jest.fn().mockResolvedValue({
+        'TK08-1071': {
+          address: 'Adam Smith 118, Surquillo, Lima 15038 Shalom Av. Principal Surquillo',
+          city: 'Lima',
+          province: 'Lima',
+        },
+      }),
+    };
+    const prisma = makePrisma([
+      makeOrder('TK08-1071', { shippingServiceVariantId: 453 }),
+    ]);
+    const service = new ShipmentMapperService(prisma, source as any);
+
+    const { items } = await service.listShipments();
+    const shipment: any = items.find((i: any) => i.orderNumber === 'TK08-1071');
+
+    expect(shipment.carrier).toBe('shalom');
+    expect(shipment.destinationAgencyId).toBe(432);
+    expect(shipment.destination).toContain('AV. PRINCIPAL');
+    expect(shipment.destination).toContain('agencia 432');
+    expect(shipment.destination).not.toContain('PRO');
+    expect(shipment.destination).not.toContain('175');
+  });
+
+  it('TK08-1068 deja Huaraz ambiguo como «Sede por confirmar» con destinationAgencyId=0 (nunca auto-elige #125)', async () => {
+    const source = {
+      getDestinations: jest.fn().mockResolvedValue({
+        'TK08-1068': {
+          address: 'Ancash-Huaraz Shalom Huaraz',
+          city: 'Huaraz',
+          province: 'Áncash',
+        },
+      }),
+    };
+    const prisma = makePrisma([
+      makeOrder('TK08-1068', { shippingServiceVariantId: 454 }),
+    ]);
+    const service = new ShipmentMapperService(prisma, source as any);
+
+    const { items } = await service.listShipments();
+    const shipment: any = items.find((i: any) => i.orderNumber === 'TK08-1068');
+
+    expect(shipment.carrier).toBe('shalom');
+    expect(shipment.destinationAgencyId).toBe(0);
+    expect(shipment.destination).toContain('Sede por confirmar');
+    expect(shipment.destination).toContain('Huaraz');
+    expect(shipment.destination).toContain('2 sedes Shalom');
+    expect(shipment.destination).not.toContain('27 DE NOVIEMBRE');
   });
 });
 

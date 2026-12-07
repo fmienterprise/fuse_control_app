@@ -13,6 +13,8 @@ import { AuditLogWriter } from '../../../shared/infrastructure/audit-log.writer'
 import {
   assignCarrier,
   assignShalomAgencyId,
+  countShalomDestinationAgencies,
+  extractShalomAgencyHint,
   findNearestShalomAgencyByCoords,
   loadShalomAgencies,
   resolveShalomOriginAgencyId,
@@ -269,13 +271,20 @@ export class EmitGuideFlowAction {
     const originAgencyId = override?.originAgencyId || resolveShalomOriginAgencyId();
 
     // Destino: se resuelve con el CATÁLOGO REAL de agencias a partir de la
-    // dirección real de la orden (Shopify: distrito → provincia). NUNCA por
-    // índice de lista (la vieja regla daba «Chiclayo» a un destino Chincha).
-    // Si el destino no está en el catálogo → null y la emisión falla
-    // honestamente con 400: jamás se elige una agencia al azar.
-    const destinationCandidates = [delivery?.city, delivery?.province]
+    // dirección real de la orden (referencia Shalom explícita → distrito →
+    // provincia). NUNCA por índice de lista. Si la ciudad tiene múltiples
+    // sedes Shalom sin confirmación explícita (override ni hint unívoco), no
+    // se cae al fallback por coordenadas y la emisión falla honestamente con 400.
+    const shalomAgencyHint =
+      carrier === 'shalom'
+        ? extractShalomAgencyHint(delivery?.reference, delivery?.street, delivery?.addressCard)
+        : null;
+    const destinationCandidates = [shalomAgencyHint, delivery?.city, delivery?.province]
       .map((value) => String(value ?? '').trim())
       .filter(Boolean);
+    const isAmbiguousShalomCity =
+      carrier === 'shalom' &&
+      countShalomDestinationAgencies(delivery?.city || delivery?.province) > 1;
     const overrideAgencyId =
       typeof override?.destinationAgencyId === 'number' &&
       Number.isInteger(override.destinationAgencyId) &&
@@ -299,7 +308,9 @@ export class EmitGuideFlowAction {
       destinationCandidates
         .map((text) => assignShalomAgencyId(text))
         .find((id) => id !== null) ??
-      (typeof delivery?.latitude === 'number' && typeof delivery?.longitude === 'number'
+      (!isAmbiguousShalomCity &&
+      typeof delivery?.latitude === 'number' &&
+      typeof delivery?.longitude === 'number'
         ? findNearestShalomAgencyByCoords(
             delivery.latitude,
             delivery.longitude,

@@ -1597,8 +1597,10 @@ export default function SalesViewPage() {
     quoteDeliveryAddress,
   ]);
 
-  // Pre-selección automática de la sucursal destino Shalom más cercana apenas carga el envío
-  // (tanto en Fase 1 como en el diálogo de emisión), respetando la elección manual si ya existe.
+  // Pre-selección automática de la sucursal destino Shalom solo cuando existe
+  // un destinationAgencyId confirmado (> 0) o un hint inequívoco que resuelva
+  // a exactamente 1 sede única. Si el destino es ambiguo (ej. varias sedes en la
+  // misma ciudad/provincia), se deja vacío para que el operador elija la sucursal exacta.
   useEffect(() => {
     if (!shipment || shipment.carrier === 'recojo') return;
     if (shalomSelectedAgencyId && flowDialog !== 'emit-guide') return;
@@ -1613,61 +1615,20 @@ export default function SalesViewPage() {
       return;
     }
 
-    // 1b. Coincidencia por hint de agencia / dirección libre (S34-UI, ej. "SHALOM AV.PACHACUTEC ... WANCHAQ")
+    // 1b. Coincidencia por hint de agencia / dirección libre SOLO si resuelve a exactamente 1 sede única.
     const hintText = extractShalomAgencySearchHint(
       order?.customerAddress || shipment.destinationAddress || shipment.destination,
       order?.customerDistrict || shipment.destinationDistrict,
       shipment.shalomAgencyHint,
     );
-    const byHint = hintText ? findMatchingShalomAgencies(SHALOM_DEST_AGENCIES, hintText, 1)[0] : null;
-    if (byHint) {
-      if (!shalomSelectedAgencyId) setShalomSelectedAgencyId(String(byHint.id));
-      setShalomSuggestedAgencyLabel(byHint.label);
+    const hintMatches = hintText
+      ? findMatchingShalomAgencies(SHALOM_DEST_AGENCIES, hintText, 2)
+      : [];
+    if (hintMatches.length === 1) {
+      const uniqueMatch = hintMatches[0];
+      if (!shalomSelectedAgencyId) setShalomSelectedAgencyId(String(uniqueMatch.id));
+      setShalomSuggestedAgencyLabel(uniqueMatch.label);
       return;
-    }
-
-    // 2. Coincidencia por tokens del distrito (ej. cuando el pedido vino como Olva y se cambia a Shalom)
-    const tokens = normSearchText(shipment.destinationDistrict || '')
-      .split(' ')
-      .filter((t) => t.length >= 3);
-    const byTokens =
-      tokens.length > 0
-        ? SHALOM_DEST_AGENCIES.find((a) =>
-            tokens.every((t) => a.searchKey.includes(t)),
-          )
-        : null;
-    if (byTokens) {
-      if (!shalomSelectedAgencyId) setShalomSelectedAgencyId(String(byTokens.id));
-      setShalomSuggestedAgencyLabel(byTokens.label);
-      return;
-    }
-
-    // 3. Más cercana por distancia geográfica real (Haversine) desde destCoords
-    const coords = shipment.destCoords;
-    const hasRealDestCoords =
-      Array.isArray(coords) &&
-      typeof coords[0] === 'number' &&
-      typeof coords[1] === 'number' &&
-      !Number.isNaN(coords[0]) &&
-      !Number.isNaN(coords[1]) &&
-      (coords[0] !== ORIGIN_COORDS[0] || coords[1] !== ORIGIN_COORDS[1]);
-
-    if (hasRealDestCoords) {
-      let best: ShalomDestOption | null = null;
-      let bestDist = Number.POSITIVE_INFINITY;
-      for (const agency of SHALOM_DEST_AGENCIES) {
-        if (agency.lat === null || agency.lng === null) continue;
-        const d = haversineKm(coords[0], coords[1], agency.lat, agency.lng);
-        if (d < bestDist) {
-          bestDist = d;
-          best = agency;
-        }
-      }
-      if (best) {
-        if (!shalomSelectedAgencyId) setShalomSelectedAgencyId(String(best.id));
-        setShalomSuggestedAgencyLabel(`${best.label} (~${bestDist.toFixed(1)} km)`);
-        return;
-      }
     }
 
     setShalomSuggestedAgencyLabel(null);
@@ -4049,6 +4010,17 @@ export default function SalesViewPage() {
                       ? 'Venta en Tienda (entrega directa)'
                       : shipment?.destination || (isRecojo ? 'Tienda FUSE Los Olivos' : displayAddress || '—')}
                   </p>
+                  {!isDirectStore &&
+                  !hasRealGuide &&
+                  (displayCarrier === 'shalom' || shipment?.carrier === 'shalom') &&
+                  !shipment?.destinationAgencyId ? (
+                    <span
+                      className="mt-1 inline-flex items-center gap-1 rounded-md border border-amber-300 bg-amber-50 px-1.5 py-0.5 text-[10px] font-semibold text-amber-800 leading-tight"
+                      data-testid="shalom-agency-unconfirmed-badge"
+                    >
+                      Sede por confirmar · Selecciona la agencia exacta antes de emitir
+                    </span>
+                  ) : null}
                   <p className="text-[11px] text-op-muted mt-0.5">
                     {isDirectStore ? 'Sin flujo de envío' : modalidadLabel(order)}
                   </p>

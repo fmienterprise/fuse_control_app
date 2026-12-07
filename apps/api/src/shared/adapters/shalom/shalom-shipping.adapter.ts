@@ -39,6 +39,29 @@ export function normalizePeruMobilePhone(raw: string | null | undefined): string
 }
 
 /**
+ * Default sworn declaration option accepted by Shalom Pro (`pro.shalom.pe`)
+ * when neither sender nor receiver uses an 11-digit RUC.
+ */
+export const SHALOM_DEFAULT_SWORN_DECLARATION = 'Ropa (Uso personal)';
+
+/**
+ * Resolves `declaracion_jurada` for `/envia_ya/service_order/save`.
+ * Shalom Pro requires a non-empty sworn declaration whenever neither the sender
+ * nor the receiver has an 11-digit RUC; otherwise it expects an empty string.
+ */
+export function resolveShalomSwornDeclaration(
+  senderDocument: string,
+  receiverDocument: string,
+): string {
+  const senderDoc = String(senderDocument ?? '').trim();
+  const receiverDoc = String(receiverDocument ?? '').trim();
+  if (senderDoc.length !== 11 && receiverDoc.length !== 11) {
+    return SHALOM_DEFAULT_SWORN_DECLARATION;
+  }
+  return '';
+}
+
+/**
  * Regla de PIN Shalom (revisión técnica externa): todo PIN/securityCode que
  * GENERA el adaptador debe ser de 4 dígitos, no todos iguales, no consecutivo
  * (asc/desc) y no un año 1900-2100.
@@ -1083,8 +1106,11 @@ export class ShalomShippingAdapter implements IShippingPort {
         aereo: 0,
         servicio_cobranza: false,
         servicio_cobranza_costo: 0,
-        // Empresa (RUC): el portal exige la declaración jurada vacía
-        declaracion_jurada: '',
+        // Required by Shalom Pro when neither sender nor receiver has an 11-digit RUC
+        declaracion_jurada: resolveShalomSwornDeclaration(
+          sender.identity.document,
+          input.receiverDocument,
+        ),
       };
       // Solo presente en pago en destino — fuera del flujo prepagado FUSE
       if (input.paymentType && input.paymentType !== 'REMITENTE') {

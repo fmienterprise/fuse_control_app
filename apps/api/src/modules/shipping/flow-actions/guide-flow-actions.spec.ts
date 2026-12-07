@@ -411,6 +411,51 @@ describe('EmitGuideFlowAction — emisión real de guía por courier', () => {
     expect(shalom.createShipment.mock.calls[0][0].destinationAgencyId).toBe(21);
   });
 
+  it('TK08-1071: prioriza extractShalomAgencyHint sobre city="Lima" y emite a #432 AV. PRINCIPAL Surquillo (nunca #175 PRO)', async () => {
+    detailsProvider.getDetails.mockResolvedValue({
+      ...baseDetails,
+      street: 'Adam Smith 118, Surquillo, Lima 15038 Shalom Av. Principal Surquillo',
+      reference: '',
+      city: 'Lima',
+      province: 'Lima',
+    });
+
+    await action.execute('#1731', { id: 'u1', email: 'a@b.c', fullName: 'X', role: 'ADMIN' } as any, undefined, {
+      shalomClave: '4827',
+    });
+
+    expect(shalom.createShipment).toHaveBeenCalledTimes(1);
+    expect(shalom.createShipment.mock.calls[0][0].destinationAgencyId).toBe(432);
+  });
+
+  it('TK08-1068: Huaraz ambiguo (2 sedes) rechaza con 400 sin caer en coordenadas y acepta override explícito', async () => {
+    detailsProvider.getDetails.mockResolvedValue({
+      ...baseDetails,
+      street: 'Ancash-Huaraz Shalom Huaraz',
+      reference: '',
+      city: 'Huaraz',
+      province: 'Áncash',
+      // Coordenadas reales de Huaraz: jamás deben auto-elegir #125 ni #732
+      latitude: -9.5278,
+      longitude: -77.5278,
+    });
+
+    await expect(
+      action.execute('#1731', { id: 'u1', email: 'a@b.c', fullName: 'X', role: 'ADMIN' } as any, undefined, {
+        shalomClave: '4827',
+      }),
+    ).rejects.toThrow(/No se encontró una agencia Shalom para el destino/);
+    expect(shalom.createShipment).not.toHaveBeenCalled();
+
+    // Con override explícito del operador (#732 HUARAZ INDEPENDENCIA) sí emite
+    await action.execute('#1731', { id: 'u1', email: 'a@b.c', fullName: 'X', role: 'ADMIN' } as any, undefined, {
+      shalomClave: '4827',
+      destinationAgencyId: 732,
+    });
+    expect(shalom.createShipment).toHaveBeenCalledTimes(1);
+    expect(shalom.createShipment.mock.calls[0][0].destinationAgencyId).toBe(732);
+  });
+
   it('un pedido Olva no se bloquea cuando Shalom no conoce el destino (su flujo usa la dirección real)', async () => {
     detailsProvider.getDetails.mockResolvedValue({
       ...baseDetails,

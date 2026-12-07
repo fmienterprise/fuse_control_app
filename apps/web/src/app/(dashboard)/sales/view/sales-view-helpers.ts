@@ -425,46 +425,50 @@ export function composeClientMessage(
   const shalomClave = String(order.shippingShalomClave ?? order.shalomClave ?? '').trim();
 
   if (carrier === 'olva') {
-    if (!guide) {
-      return [
-        `Hola ${customerName}, tu pedido ${orderNumber} será enviado mediante Olva Courier.`,
-        'La guía de seguimiento te la compartiremos al emitirla.',
-        ...(dest ? [`Destino: ${dest}.`] : []),
-        '— FUSE Apparel',
-      ].join('\n');
-    }
-    const trackingUrl = `https://tracking.olvacourier.com/?q=${encodeURIComponent(guide)}`;
+    const trackingValue = guide || '(pendiente de emisión)';
     return [
-      `Hola ${customerName}, tu pedido ${orderNumber} viaja con Olva Courier.`,
-      `Tu guía: ${guide}`,
-      `Seguimiento: ${trackingUrl}`,
+      'Hola, My G 🔥',
+      '',
+      'Te escribimos de parte del área de envíos de FUSE para informarte que tu pedido será enviado mediante OLVA COURIER.',
+      '',
+      `Número de tracking: ${trackingValue}`,
       'Tiempo estimado de entrega: 48 a 72 horas hábiles.',
-      ...(dest ? [`Destino: ${dest}.`] : []),
-      '— FUSE Apparel',
+      '',
+      'Puedes realizar el seguimiento de tu pedido ingresando al siguiente enlace:',
+      '',
+      'https://tracking.olvaexpress.pe/',
+      '',
+      '¡Gracias por confiar en FUSE! 🖤',
     ].join('\n');
   }
 
   if (carrier === 'shalom') {
-    const trackingUrl = 'https://rastrea.shalom.pe/';
     const detailLines: string[] = [];
     if (guide) {
-      detailLines.push(`Tu guía: ${guide}`);
+      detailLines.push(`Número de Orden: ${guide}`);
     }
     if (securityCode) {
       detailLines.push(`Código: ${securityCode}`);
     }
     if (shalomClave) {
-      detailLines.push(`Clave (4 dígitos): ${shalomClave}`);
+      detailLines.push(`Clave: ${shalomClave}`);
     }
     if (detailLines.length === 0) {
-      detailLines.push('La guía de seguimiento, el código y la clave de recojo te los compartiremos al emitirlos.');
+      detailLines.push('Número de Orden: (pendiente de emisión)');
     }
     return [
-      `Hola ${customerName}, tu pedido ${orderNumber} viaja con Shalom Pro.`,
+      'Hola, My G 🔥',
+      '',
+      'Te escribimos de parte del área de envíos de FUSE para informarte que tu pedido fue enviado mediante SHALOM.',
+      '',
+      'Tiempo estimado de entrega: 48 a 72 horas hábiles.',
       ...detailLines,
-      `Seguimiento: ${trackingUrl}`,
-      ...(dest ? [`Destino: ${dest}.`] : []),
-      '— FUSE Apparel',
+      '',
+      'Puedes realizar el seguimiento de tu pedido ingresando al siguiente enlace:',
+      '',
+      'https://rastrea.shalom.pe/',
+      '',
+      '¡Gracias por confiar en FUSE! 🖤',
     ].join('\n');
   }
 

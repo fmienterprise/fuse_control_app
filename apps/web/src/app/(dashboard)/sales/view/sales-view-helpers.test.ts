@@ -49,7 +49,7 @@ test('T17 · isValidShalomSecurityCode validates 4-char alphanumeric portal code
   assert.equal(isValidShalomSecurityCode('PT-7'), false);
 });
 
-test('T15 · Olva WhatsApp message includes customer, orderNumber, guide number and tracking URL without PIN/clave', () => {
+test('T15 · Olva WhatsApp message matches exact FUSE template with formatted tracking number and without PIN/clave', () => {
   const msg = composeClientMessage(
     {
       orderNumber: '#1727',
@@ -63,11 +63,23 @@ test('T15 · Olva WhatsApp message includes customer, orderNumber, guide number 
     'Lima - Miraflores',
   );
 
-  assert.match(msg, /Fabrizio Rodriguez/);
-  assert.match(msg, /#1727/);
-  assert.match(msg, /Olva Courier/);
-  assert.match(msg, /Tu guía: 46003610-26/);
-  assert.match(msg, /https:\/\/tracking\.olvacourier\.com\/\?q=46003610-26/);
+  assert.equal(
+    msg,
+    [
+      'Hola, My G 🔥',
+      '',
+      'Te escribimos de parte del área de envíos de FUSE para informarte que tu pedido será enviado mediante OLVA COURIER.',
+      '',
+      'Número de tracking: 46003610-26',
+      'Tiempo estimado de entrega: 48 a 72 horas hábiles.',
+      '',
+      'Puedes realizar el seguimiento de tu pedido ingresando al siguiente enlace:',
+      '',
+      'https://tracking.olvaexpress.pe/',
+      '',
+      '¡Gracias por confiar en FUSE! 🖤',
+    ].join('\n'),
+  );
   assert.doesNotMatch(msg, /PIN:/);
   assert.doesNotMatch(msg, /Clave:/);
 });
@@ -82,12 +94,26 @@ test('T15 · Olva WhatsApp message without guide states pending honestly', () =>
     'olva',
     'Lima',
   );
-  assert.match(msg, /#1727/);
-  assert.match(msg, /guía de seguimiento te la compartiremos al emitirla/i);
-  assert.doesNotMatch(msg, /https:\/\/tracking\.olvacourier\.com\/\?q=/);
+  assert.equal(
+    msg,
+    [
+      'Hola, My G 🔥',
+      '',
+      'Te escribimos de parte del área de envíos de FUSE para informarte que tu pedido será enviado mediante OLVA COURIER.',
+      '',
+      'Número de tracking: (pendiente de emisión)',
+      'Tiempo estimado de entrega: 48 a 72 horas hábiles.',
+      '',
+      'Puedes realizar el seguimiento de tu pedido ingresando al siguiente enlace:',
+      '',
+      'https://tracking.olvaexpress.pe/',
+      '',
+      '¡Gracias por confiar en FUSE! 🖤',
+    ].join('\n'),
+  );
 });
 
-test('T15/S25 · Shalom WhatsApp message includes order/guide, Código (securityCode), and Clave (shippingShalomClave) separately', () => {
+test('T15/S25 · Shalom WhatsApp message matches exact FUSE template with Número de Orden, Código, and Clave separately', () => {
   const msg = composeClientMessage(
     {
       orderNumber: '#1744',
@@ -101,12 +127,57 @@ test('T15/S25 · Shalom WhatsApp message includes order/guide, Código (security
     'Arequipa',
   );
 
-  assert.match(msg, /Ana Torres/);
-  assert.match(msg, /#1744/);
-  assert.match(msg, /106612405/);
-  assert.match(msg, /Código: PTT7/);
-  assert.match(msg, /Clave \(4 dígitos\): 4827/);
-  assert.match(msg, /https:\/\/rastrea\.shalom\.pe\//);
+  assert.equal(
+    msg,
+    [
+      'Hola, My G 🔥',
+      '',
+      'Te escribimos de parte del área de envíos de FUSE para informarte que tu pedido fue enviado mediante SHALOM.',
+      '',
+      'Tiempo estimado de entrega: 48 a 72 horas hábiles.',
+      'Número de Orden: 106612405',
+      'Código: PTT7',
+      'Clave: 4827',
+      '',
+      'Puedes realizar el seguimiento de tu pedido ingresando al siguiente enlace:',
+      '',
+      'https://rastrea.shalom.pe/',
+      '',
+      '¡Gracias por confiar en FUSE! 🖤',
+    ].join('\n'),
+  );
+});
+
+test('T15/S25 · Shalom message without guide/code/clave states pending honestly', () => {
+  const msg = composeClientMessage(
+    {
+      orderNumber: '#1746',
+      customerName: 'Pedro Salas',
+      shippingGuideNumber: null,
+      shippingSecurityCode: null,
+      shippingShalomClave: null,
+    },
+    'shalom',
+    'Trujillo',
+  );
+
+  assert.equal(
+    msg,
+    [
+      'Hola, My G 🔥',
+      '',
+      'Te escribimos de parte del área de envíos de FUSE para informarte que tu pedido fue enviado mediante SHALOM.',
+      '',
+      'Tiempo estimado de entrega: 48 a 72 horas hábiles.',
+      'Número de Orden: (pendiente de emisión)',
+      '',
+      'Puedes realizar el seguimiento de tu pedido ingresando al siguiente enlace:',
+      '',
+      'https://rastrea.shalom.pe/',
+      '',
+      '¡Gracias por confiar en FUSE! 🖤',
+    ].join('\n'),
+  );
 });
 
 test('T15/S25 · Shalom message NEVER derives Clave from DNI or substitutes securityCode for Clave', () => {
@@ -123,11 +194,12 @@ test('T15/S25 · Shalom message NEVER derives Clave from DNI or substitutes secu
     'Cusco',
   );
 
+  assert.match(msg, /Número de Orden: 106612499/);
   assert.match(msg, /Código: AB12/);
   assert.doesNotMatch(msg, /8944/); // never last 4 digits of DNI
   assert.doesNotMatch(msg, /7218/); // never first 4 digits of DNI
   assert.doesNotMatch(msg, /Clave.*AB12/); // never substitutes securityCode as Clave
-  assert.doesNotMatch(msg, /Clave \(4 dígitos\):/);
+  assert.doesNotMatch(msg, /Clave:/);
 });
 
 test('T15 · Recojo message mentions store pickup without courier guide or PIN', () => {
@@ -267,7 +339,7 @@ test('S29-UI · formatOlvaGuideNumber appends short year suffix when missing and
   assert.equal(formatOlvaGuideNumber(null, ref2026), '');
 });
 
-test('S29-UI · Olva WhatsApp template normalizes un-suffixed guide 3275316 to 3275316-26 in text and URL', () => {
+test('S29-UI · Olva WhatsApp template normalizes un-suffixed guide 3275316 to 3275316-26', () => {
   const ref2026 = new Date('2026-12-05T12:00:00Z');
   const msg = composeClientMessage(
     {
@@ -279,8 +351,8 @@ test('S29-UI · Olva WhatsApp template normalizes un-suffixed guide 3275316 to 3
     'Lima - Surco',
     ref2026,
   );
-  assert.match(msg, /Tu guía: 3275316-26/);
-  assert.match(msg, /https:\/\/tracking\.olvacourier\.com\/\?q=3275316-26/);
+  assert.match(msg, /Número de tracking: 3275316-26/);
+  assert.match(msg, /https:\/\/tracking\.olvaexpress\.pe\//);
 });
 
 test('S30-UI · formatOrderHeaderSummary puts bsaleSerialNumber as primary title and orderNumber as secondary', () => {
