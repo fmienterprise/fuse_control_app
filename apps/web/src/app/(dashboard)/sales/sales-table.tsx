@@ -925,7 +925,7 @@ export function SalesOrdersTableCard({
             const salesChannelDisplay = resolveSalesChannelDisplay(order);
             const networkUserDisplay = resolveNetworkUserDisplay(order);
             const socialKind = resolveSocialChannelKind(order);
-            const dispatchCode = order.shippingDispatchSerial || order.shippingGuideNumber || null;
+            const dispatchCode = order.shippingDispatchSerial?.trim() || null;
             const codeDisplay = resolveOrderCodeDisplay(order);
             return (
               <div key={order.id} className="bg-white rounded-xl border border-neutral-200 p-3.5 shadow-2xs space-y-3">
@@ -1103,7 +1103,7 @@ export function SalesOrdersTableCard({
                 const salesChannelDisplay = resolveSalesChannelDisplay(order);
                 const networkUserDisplay = resolveNetworkUserDisplay(order);
                 const socialKind = resolveSocialChannelKind(order);
-                const dispatchCode = order.shippingDispatchSerial || order.shippingGuideNumber || null;
+                const dispatchCode = order.shippingDispatchSerial?.trim() || null;
                 const codeDisplay = resolveOrderCodeDisplay(order);
                 const dateObj = purchaseDate ? new Date(purchaseDate) : null;
                 return (
