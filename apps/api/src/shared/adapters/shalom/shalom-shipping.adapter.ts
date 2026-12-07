@@ -1117,12 +1117,31 @@ export class ShalomShippingAdapter implements IShippingPort {
         payload.payment_type = input.paymentType;
       }
 
-      const response = await this.httpClient.post<any>('/envia_ya/service_order/save', payload);
+      let response = await this.httpClient.post<any>('/envia_ya/service_order/save', payload);
       this.dbg('envia_ya/service_order/save', {
         success: response?.success,
         message: String(response?.message ?? response?.error ?? ''),
         data: describeShape(response?.data ?? null),
       });
+
+      // Fallback when FUSE_SENDER_DOCUMENT is an 11-digit RUC but the active
+      // pro.shalom.pe session still requires a sworn declaration (e.g. DNI account).
+      if (
+        !response?.success &&
+        !payload.declaracion_jurada &&
+        /declaraci[oó]n\s+jurada/i.test(String(response?.message ?? response?.error ?? ''))
+      ) {
+        payload.declaracion_jurada = SHALOM_DEFAULT_SWORN_DECLARATION;
+        this.logger.warn(
+          `[SHALOM] El portal exigió declaración jurada; reintentando con «${SHALOM_DEFAULT_SWORN_DECLARATION}».`,
+        );
+        response = await this.httpClient.post<any>('/envia_ya/service_order/save', payload);
+        this.dbg('envia_ya/service_order/save (retry sworn declaration)', {
+          success: response?.success,
+          message: String(response?.message ?? response?.error ?? ''),
+          data: describeShape(response?.data ?? null),
+        });
+      }
 
       if (response?.success) {
         // Forma real (T18d): envuelta en una o dos capas {success, data}.

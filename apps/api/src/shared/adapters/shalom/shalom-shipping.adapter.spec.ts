@@ -1347,4 +1347,52 @@ describe('Shalom Pro — declaracion_jurada (sworn declaration rule)', () => {
     );
     expect(saveCall![1].declaracion_jurada).toBe('');
   });
+
+  it('retries once with "Ropa (Uso personal)" if Shalom rejects empty declaracion_jurada even for RUC sender', async () => {
+    process.env.FUSE_SENDER_DOCUMENT = '20123456789';
+    const mockHttpClient = createMockHttpClient();
+    const adapter = new ShalomShippingAdapter(mockHttpClient as any);
+    stubCreateShipmentFlow(mockHttpClient);
+
+    let saveAttempts = 0;
+    const baseImpl = mockHttpClient.post.getMockImplementation()!;
+    mockHttpClient.post.mockImplementation(async (path: string, body?: any) => {
+      if (path === '/envia_ya/service_order/save') {
+        saveAttempts++;
+        if (saveAttempts === 1) {
+          return {
+            success: false,
+            message: 'Debe seleccionar una opción de declaración jurada para continuar',
+          };
+        }
+        return {
+          success: true,
+          data: { guia: 106612499, codigo: 'WXYZ', ose_id: 108614599, precio: 12 },
+        };
+      }
+      return baseImpl(path, body);
+    });
+
+    const result = await adapter.createShipment({
+      senderDocument: '20123456789',
+      senderPhone: '900000001',
+      receiverDocument: '72471355',
+      receiverFullName: 'Cliente Prueba',
+      receiverPhone: '987654321',
+      originAgencyId: 71,
+      destinationAgencyId: 102,
+      contentDescription: 'Prenda FUSE',
+      declaredValuePen: 120,
+      packageCount: 1,
+      pickupCode: '4827',
+    });
+
+    expect(result.success).toBe(true);
+    expect(result.guideNumber).toBe('106612499');
+    expect(saveAttempts).toBe(2);
+    const saveCalls = mockHttpClient.post.mock.calls.filter(
+      (c) => c[0] === '/envia_ya/service_order/save',
+    );
+    expect(saveCalls[1][1].declaracion_jurada).toBe(SHALOM_DEFAULT_SWORN_DECLARATION);
+  });
 });
