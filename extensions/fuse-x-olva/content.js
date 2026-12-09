@@ -67,6 +67,7 @@
       ubigeo: (params.get('fuseUbigeo') || '').trim() || null,
       pkg: (params.get('fusePkg') || '').trim() || null,
       delivery: (params.get('fuseDelivery') || '').trim() || null,
+      whoPays: (params.get('fuseWhoPays') || '').trim().toUpperCase() === 'DESTINATION' ? 'DESTINATION' : 'ONLINE',
       fuseApi: (params.get('fuseApi') || '').trim().replace(/\/+$/, '') || DEFAULT_FUSE_API,
       updatedAt: new Date().toISOString(),
     };
@@ -654,12 +655,14 @@
 
           if (detectCurrentStep() !== 3) {
             setStatus('Preparando carrito en Olva (SEDE LIMA)…', 'neutral');
+            const whoPays = order.whoPays === 'DESTINATION' ? 'DESTINATION' : 'ONLINE';
             const prep = await chrome.runtime.sendMessage({
               type: 'FUSE_PREPARE_OLVA_CART',
               prefill: res.data,
               ubigeoCode: order.ubigeo || '',
               pkg: order.pkg || 'xs',
               deliveryType: order.delivery || 'D',
+              whoPays,
             });
             if (prep && prep.ok && prep.cartId) {
               try {
@@ -670,8 +673,11 @@
                   header: {
                     person: prep.cartData?.person || null,
                     origin: prep.cartData?.origin || null,
-                    whoPay: 'ONLINE',
-                    whoPayDetail: { code: 'ONLINE', title: 'Pago online' },
+                    whoPay: whoPays,
+                    whoPayDetail:
+                      whoPays === 'DESTINATION'
+                        ? { code: 'DESTINATION', title: 'Pago en destino' }
+                        : { code: 'ONLINE', title: 'Pago online' },
                     shipmentModality: 'package',
                   },
                   items: Array.isArray(prep.cartData?.items) ? prep.cartData.items : [],

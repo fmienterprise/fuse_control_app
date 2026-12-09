@@ -1070,7 +1070,7 @@ export class ShalomShippingAdapter implements IShippingPort {
       const payload: Record<string, any> = {
         origen: input.originAgencyId,
         destino: input.destinationAgencyId,
-        tipo_pago: 'REMITENTE',
+        tipo_pago: input.paymentType === 'DESTINO' ? 'DESTINO' : 'REMITENTE',
         tipo_producto: product.id,
         tipo_producto_json: {
           value: price,

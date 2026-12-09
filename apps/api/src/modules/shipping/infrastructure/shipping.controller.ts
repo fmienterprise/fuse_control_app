@@ -20,7 +20,7 @@ import {
   UseGuards,
 } from '@nestjs/common';
 import { Request, Response } from 'express';
-import { IsInt, IsOptional, IsString, Min } from 'class-validator';
+import { IsBoolean, IsInt, IsOptional, IsString, Min } from 'class-validator';
 import { AuthUser, UserRole } from '@fuse/shared-types';
 import { JwtAuthGuard } from '../../auth/infrastructure/guards/jwt-auth.guard';
 import { RolesGuard } from '../../auth/infrastructure/guards/roles.guard';
@@ -215,6 +215,9 @@ class EmitGuideRequestDto extends EmitGuideDto {
   @IsOptional()
   @IsString()
   declare shalomClave?: string;
+  @IsOptional()
+  @IsBoolean()
+  payAtDestination?: boolean;
 }
 
 @Controller('shipping')
@@ -1387,6 +1390,7 @@ export class ShippingController {
       destinationAgencyId: body?.destinationAgencyId,
       destinationAddress: body?.destinationAddress,
       shalomClave: body?.shalomClave,
+      payAtDestination: body?.payAtDestination,
     });
   }
 

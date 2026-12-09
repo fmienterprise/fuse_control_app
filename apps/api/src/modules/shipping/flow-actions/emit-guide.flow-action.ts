@@ -108,6 +108,7 @@ export class EmitGuideFlowAction {
       destinationAgencyId?: number;
       destinationAddress?: string;
       shalomClave?: string;
+      payAtDestination?: boolean;
     },
   ): Promise<EmitGuideResult> {
     const { order } = await findOrderInWindow(this.prisma, orderNumber);
@@ -343,8 +344,8 @@ export class EmitGuideFlowAction {
       declaredValuePen: Number(order.grossTotalPen) || 0,
       packageCount: 1,
       serviceType: 'EXPRESS',
-      // Flete PREPAGADO: lo paga la empresa (nunca contraentrega/destino)
-      paymentType: 'REMITENTE',
+      // Flete: REMITENTE (pagado en web/tienda) o DESTINO (cliente paga al recoger en agencia)
+      paymentType: override?.payAtDestination ? 'DESTINO' : 'REMITENTE',
       insurance: false,
       ...(pickupCode ? { pickupCode } : {}),
       // Caja real de ESTE envío (null cuando no hay tier cotizada)

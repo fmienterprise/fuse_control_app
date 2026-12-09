@@ -1073,6 +1073,9 @@ export default function SalesViewPage() {
   const olvaManualUbigeoRef = useRef(false);
   // Confirmación antifallos de agencia origen y destino Shalom antes de emitir guía
   const [shalomOriginAgencyId, setShalomOriginAgencyId] = useState<string>('532');
+  // Modalidad de pago del flete: PREPAID (cubre FUSE) vs DESTINATION (paga el cliente en agencia)
+  const [shippingPaymentMode, setShippingPaymentMode] = useState<'PREPAID' | 'DESTINATION'>('PREPAID');
+  const shippingPaymentModeManualRef = useRef<string | null>(null);
   const [shalomAgencyQuery, setShalomAgencyQuery] = useState('');
   const [shalomSelectedAgencyId, setShalomSelectedAgencyId] = useState('');
   const [shalomSuggestedAgencyLabel, setShalomSuggestedAgencyLabel] = useState<string | null>(null);
@@ -1479,39 +1482,73 @@ export default function SalesViewPage() {
         : null;
     const activeCarrier = courierChoice ?? persistedCarrier ?? preselectedCarrier(order, shipment);
     if (activeCarrier !== 'olva' && flowDialog !== 'emit-guide') return;
-    // The catalog is reused, but the suggestion is recomputed whenever the
-    // editable address changes (S9). A deliberate manual selection wins.
-    if (olvaUbigeos.length > 0 && olvaUbigeoLoading) return;
+
     let cancelled = false;
-    setOlvaUbigeoLoading(true);
+    const controller = new AbortController();
+    const isInitialLoad = olvaUbigeos.length === 0;
+    if (isInitialLoad) setOlvaUbigeoLoading(true);
     setOlvaUbigeoQuery('');
-    const params = new URLSearchParams();
-    if (quoteDeliveryAddress.trim()) params.set('addressCard', quoteDeliveryAddress.trim());
-    if (shipment.destinationDistrict) params.set('city', shipment.destinationDistrict);
-    if (shipment.destinationProvince) params.set('province', shipment.destinationProvince);
-    fetch(`/api/shipping/couriers/olva-ubigeos?${params.toString()}`, {
-      credentials: 'include',
-    })
-      .then((res) => (res.ok ? res.json() : null))
-      .then((data) => {
-        if (cancelled || !data) return;
-        const items = Array.isArray(data.items) ? data.items : [];
-        setOlvaUbigeos(items);
-        if (!olvaManualUbigeoRef.current) {
-          setOlvaSelectedUbigeoId(String(data.suggestedUbigeoId || ''));
-        }
-        setOlvaSuggestedLabel(data.suggestedLabel ? String(data.suggestedLabel) : null);
+
+    const runFetch = () => {
+      const params = new URLSearchParams();
+      if (quoteDeliveryAddress.trim()) params.set('addressCard', quoteDeliveryAddress.trim());
+      if (shipment.destinationDistrict) params.set('city', shipment.destinationDistrict);
+      if (shipment.destinationProvince) params.set('province', shipment.destinationProvince);
+      fetch(`/api/shipping/couriers/olva-ubigeos?${params.toString()}`, {
+        credentials: 'include',
+        signal: controller.signal,
       })
-      .catch(() => {
-        // Sin catálogo: el backend resuelve automáticamente como respaldo
-      })
-      .finally(() => {
-        if (!cancelled) setOlvaUbigeoLoading(false);
-      });
+        .then((res) => (res.ok ? res.json() : null))
+        .then((data) => {
+          if (cancelled || !data) return;
+          const items = Array.isArray(data.items) ? data.items : [];
+          setOlvaUbigeos(items);
+          if (!olvaManualUbigeoRef.current) {
+            setOlvaSelectedUbigeoId(String(data.suggestedUbigeoId || ''));
+          }
+          setOlvaSuggestedLabel(data.suggestedLabel ? String(data.suggestedLabel) : null);
+        })
+        .catch(() => {
+          // Sin catálogo o abortado: el backend resuelve automáticamente como respaldo
+        })
+        .finally(() => {
+          if (!cancelled) setOlvaUbigeoLoading(false);
+        });
+    };
+
+    const timer = window.setTimeout(runFetch, isInitialLoad ? 0 : 350);
     return () => {
       cancelled = true;
+      window.clearTimeout(timer);
+      controller.abort();
+      if (isInitialLoad) setOlvaUbigeoLoading(false);
     };
   }, [flowDialog, order, shipment, courierChoice, quoteDeliveryAddress]);
+
+  // Auto-selección de modalidad de pago del flete según si el pedido ya incluye pago de envío
+  useEffect(() => {
+    if (!order?.id || isPickupDocumentType(order.documentTypeId)) return;
+    if (shippingPaymentModeManualRef.current === order.id) return;
+    const allLines = order.lines || [];
+    const shipLines = allLines.filter((l) => l.isShippingService);
+    const prodLines = allLines.filter((l) => !l.isShippingService);
+    const lineNet = (l: OrderLineItem) =>
+      Math.max(
+        0,
+        Number(l.unitPricePen ?? l.shopifyUnitPricePen ?? 0) * Number(l.quantity ?? 1) -
+          Number((l as { allocatedDiscountPen?: number | string | null }).allocatedDiscountPen ?? 0),
+      );
+    let paidAmt: number | null = null;
+    if (shipLines.length > 0) {
+      paidAmt = Number(shipLines.reduce((acc, l) => acc + lineNet(l), 0).toFixed(2));
+    } else if (prodLines.length > 0 && Number.isFinite(Number(order.grossTotalPen))) {
+      const prodSum = prodLines.reduce((acc, l) => acc + lineNet(l), 0);
+      paidAmt = Number(Math.max(0, Number(order.grossTotalPen) - prodSum).toFixed(2));
+    }
+    if (paidAmt !== null) {
+      setShippingPaymentMode(paidAmt > 0 ? 'PREPAID' : 'DESTINATION');
+    }
+  }, [order]);
 
   // Cotización en vivo de Olva (POST /api/shipping/quote → olva_calculate_shipping con partner_rate=true)
   useEffect(() => {
@@ -2529,6 +2566,7 @@ export default function SalesViewPage() {
       fuseUbigeo: selectedUbigeoCode,
       fusePkg: olvaPackageId,
       fuseDelivery: olvaDeliveryType,
+      fuseWhoPays: effectiveShippingPaymentMode === 'DESTINATION' ? 'DESTINATION' : 'ONLINE',
       fuseApi: origin,
     });
     return `https://registrodeenvios.olvacourier.com/?${params.toString()}`;
@@ -2878,6 +2916,9 @@ export default function SalesViewPage() {
               ? { destinationAgencyId: Number(shalomSelectedAgencyId) }
               : {}),
             ...(envioCarrier === 'shalom' ? { shalomClave: trimmedShalomClave } : {}),
+            ...(envioCarrier === 'shalom'
+              ? { payAtDestination: effectiveShippingPaymentMode === 'DESTINATION' }
+              : {}),
           }),
         },
       );
@@ -2940,11 +2981,40 @@ export default function SalesViewPage() {
         0,
       )).toFixed(2),
   );
+  const productsNetTotalPen = Number(
+    products
+      .reduce(
+        (acc, l) =>
+          acc +
+          Math.max(
+            0,
+            Number(l.unitPricePen ?? l.shopifyUnitPricePen ?? 0) * Number(l.quantity ?? 1) -
+              Number((l as { allocatedDiscountPen?: number | string | null }).allocatedDiscountPen ?? 0),
+          ),
+        0,
+      )
+      .toFixed(2),
+  );
+  const grossTotalPenNum = Number(order?.grossTotalPen ?? 0);
+  const inferredShippingPaidPen =
+    !isRecojo &&
+    shippingLines.length === 0 &&
+    products.length > 0 &&
+    Number.isFinite(grossTotalPenNum)
+      ? Number(Math.max(0, grossTotalPenNum - productsNetTotalPen).toFixed(2))
+      : null;
+  const effectivePaidShippingAmountPen =
+    shippingLines.length > 0 ? paidShippingLinesAmountPen : (inferredShippingPaidPen ?? 0);
+  const hasShippingPaymentInfo = shippingLines.length > 0 || inferredShippingPaidPen !== null;
+  const isShippingAlreadyPaid = hasShippingPaymentInfo && effectivePaidShippingAmountPen > 0;
+  const effectiveShippingPaymentMode: 'PREPAID' | 'DESTINATION' = isShippingAlreadyPaid
+    ? 'PREPAID'
+    : shippingPaymentMode;
   const shippingPaymentStatus = isRecojo
     ? 'No aplica · recojo en tienda'
-    : shippingLines.length === 0
+    : !hasShippingPaymentInfo
       ? 'Sin información de pago de envío'
-      : paidShippingLinesAmountPen > 0
+      : effectivePaidShippingAmountPen > 0
         ? 'Envío pagado'
         : 'Envío no pagado';
 
@@ -4254,8 +4324,8 @@ export default function SalesViewPage() {
                       </span>
                       <span />
                       <span className="text-right font-mono num-tabular text-op-text">
-                        {shippingLines.length > 0
-                          ? `S/ ${paidShippingLinesAmountPen.toFixed(2)}`
+                        {hasShippingPaymentInfo
+                          ? `S/ ${effectivePaidShippingAmountPen.toFixed(2)}`
                           : 'Pendiente'}
                       </span>
                     </div>
@@ -4516,25 +4586,68 @@ export default function SalesViewPage() {
                 </div>
               </div>
 
-              <div>
-                <label
-                  htmlFor="quote-delivery-address"
-                  className="block text-[10px] font-bold uppercase tracking-wider text-[#00D4AA] mb-1"
-                >
-                  Dirección de entrega
-                </label>
-                <textarea
-                  id="quote-delivery-address"
-                  data-testid="quote-delivery-address"
-                  rows={2}
-                  value={quoteDeliveryAddress}
-                  onChange={(e) => setQuoteDeliveryAddress(e.target.value)}
-                  placeholder="Calle, número, urbanización, distrito y provincia"
-                  className="w-full rounded-md border border-white/20 bg-white px-2.5 py-2 text-[12px] font-semibold text-op-text focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#00D4AA]"
-                />
-                <p className="mt-1 text-[10px] text-white/65">
-                  Se usa para recalcular el distrito Olva y queda guardada para la guía.
-                </p>
+              <div className="grid grid-cols-1 lg:grid-cols-12 gap-3 items-start">
+                <div className="lg:col-span-8">
+                  <label
+                    htmlFor="quote-delivery-address"
+                    className="block text-[10px] font-bold uppercase tracking-wider text-[#00D4AA] mb-1"
+                  >
+                    Dirección de entrega
+                  </label>
+                  <textarea
+                    id="quote-delivery-address"
+                    data-testid="quote-delivery-address"
+                    rows={2}
+                    value={quoteDeliveryAddress}
+                    onChange={(e) => setQuoteDeliveryAddress(e.target.value)}
+                    placeholder="Calle, número, urbanización, distrito y provincia"
+                    className="w-full rounded-md border border-white/20 bg-white px-2.5 py-2 text-[12px] font-semibold text-op-text focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#00D4AA]"
+                  />
+                  <p className="mt-1 text-[10px] text-white/65">
+                    Se usa para recalcular el distrito Olva y queda guardada para la guía.
+                  </p>
+                </div>
+
+                <div className="lg:col-span-4">
+                  <label
+                    htmlFor="shipping-payment-mode"
+                    className="block text-[10px] font-bold uppercase tracking-wider text-[#00D4AA] mb-1"
+                  >
+                    Pago del flete ({envioCarrier === 'shalom' ? 'Shalom' : 'Olva'})
+                  </label>
+                  {isShippingAlreadyPaid ? (
+                    <div
+                      data-testid="shipping-payment-mode"
+                      className="h-9 w-full rounded-md border border-[#00D4AA]/40 bg-emerald-950/60 px-2.5 text-[12px] font-bold text-[#00D4AA] flex items-center justify-between gap-2"
+                    >
+                      <span className="truncate">✓ Flete pagado (cubre FUSE)</span>
+                      <span className="font-mono num-tabular text-white shrink-0">
+                        S/ {effectivePaidShippingAmountPen.toFixed(2)}
+                      </span>
+                    </div>
+                  ) : (
+                    <select
+                      id="shipping-payment-mode"
+                      data-testid="shipping-payment-mode"
+                      value={effectiveShippingPaymentMode}
+                      onChange={(e) => {
+                        shippingPaymentModeManualRef.current = order?.id ?? null;
+                        setShippingPaymentMode(e.target.value as 'PREPAID' | 'DESTINATION');
+                      }}
+                      className="h-9 w-full rounded-md border border-white/20 bg-white px-2.5 text-[12px] font-bold text-op-text focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#00D4AA]"
+                    >
+                      <option value="DESTINATION">Pago en destino (paga el cliente)</option>
+                      <option value="PREPAID">Flete pagado (cubre FUSE)</option>
+                    </select>
+                  )}
+                  <p className="mt-1 text-[10px] text-white/65">
+                    {isShippingAlreadyPaid
+                      ? 'Bloqueado: el cliente ya pagó el envío en esta venta (evita doble cobro).'
+                      : effectiveShippingPaymentMode === 'DESTINATION'
+                        ? 'El cliente paga el flete al recoger en agencia (Shalom / Olva).'
+                        : 'Flete asumido por FUSE (origen / cortesía o envío gratis).'}
+                  </p>
+                </div>
               </div>
 
               <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-12 gap-3 items-start">
@@ -6359,6 +6472,37 @@ export default function SalesViewPage() {
                       </option>
                     ))}
                   </select>
+                </div>
+                <div>
+                  <label
+                    htmlFor="shalom-emit-payment-mode"
+                    className="block text-[10px] uppercase tracking-wider font-bold text-op-muted mb-1"
+                  >
+                    Pago del flete Shalom
+                  </label>
+                  {isShippingAlreadyPaid ? (
+                    <div
+                      data-testid="select-shalom-payment-mode"
+                      className="h-9 w-full rounded-md border border-emerald-200 bg-emerald-50 px-2.5 text-[12px] font-semibold text-emerald-800 flex items-center justify-between"
+                    >
+                      <span>✓ Flete pagado (cubre FUSE · REMITENTE)</span>
+                      <span className="font-mono">S/ {effectivePaidShippingAmountPen.toFixed(2)}</span>
+                    </div>
+                  ) : (
+                    <select
+                      id="shalom-emit-payment-mode"
+                      data-testid="select-shalom-payment-mode"
+                      value={effectiveShippingPaymentMode}
+                      onChange={(e) => {
+                        shippingPaymentModeManualRef.current = order?.id ?? null;
+                        setShippingPaymentMode(e.target.value as 'PREPAID' | 'DESTINATION');
+                      }}
+                      className="h-9 w-full rounded-md border border-op-border bg-white px-2.5 text-[12px] font-semibold text-op-text focus:outline-none focus:ring-2 focus:ring-[#072C2C]"
+                    >
+                      <option value="DESTINATION">Pago en destino (paga el cliente · DESTINO)</option>
+                      <option value="PREPAID">Flete pagado (cubre FUSE · REMITENTE)</option>
+                    </select>
+                  )}
                 </div>
                 <div>
                   <label

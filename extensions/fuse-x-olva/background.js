@@ -292,6 +292,7 @@ async function handlePrepareOlvaCart(msg) {
   const ubigeoCode = String((msg && msg.ubigeoCode) || prefill?.destination?.ubigeoCode || '').trim();
   const pkgKey = String((msg && msg.pkg) || prefill?.package?.bulto || 'xs').toLowerCase();
   const deliveryType = String((msg && msg.deliveryType) || prefill?.destination?.deliveryType || 'D').toUpperCase() === 'O' ? 'O' : 'D';
+  const whoPays = String((msg && msg.whoPays) || 'ONLINE').toUpperCase() === 'DESTINATION' ? 'DESTINATION' : 'ONLINE';
 
   const tkRes = await fetch(`${OLVA_REGISTRY_BASE}/v1/token`, {
     method: 'POST',
@@ -367,9 +368,9 @@ async function handlePrepareOlvaCart(msg) {
     return { ok: false, error: `Olva rechazó origen SEDE LIMA (HTTP ${origRes.status}).` };
   }
 
-  const wpRes = await olvaReq(token, 'PUT', `/v1/cart/${cartId}/who-pays`, { who_pays: 'ONLINE' });
+  const wpRes = await olvaReq(token, 'PUT', `/v1/cart/${cartId}/who-pays`, { who_pays: whoPays });
   if (!wpRes.ok) {
-    return { ok: false, error: `Olva rechazó modalidad ONLINE (HTTP ${wpRes.status}).` };
+    return { ok: false, error: `Olva rechazó modalidad ${whoPays} (HTTP ${wpRes.status}).` };
   }
 
   const receiver = prefill.receiver || {};
