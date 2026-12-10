@@ -663,23 +663,21 @@ export class SalesController {
   }
 
   /**
-   * Resuelve la anulación del comprobante BSale previo antes de un cambio que
-   * exige dejarlo anulado (re-emisión, cambio de modalidad o de documento del
-   * cliente). Dos caminos:
+   * Deja anulado el comprobante BSale previo antes de un cambio que lo exige
+   * (re-emisión, cambio de modalidad o de DNI/RUC). La comprobación es
+   * automática, sin confirmación del operador:
    *
-   * - `voidInBsale: true`: FUSE Control anula por API (devolución por el total
-   *   → nota de crédito, idempotente, devuelve stock).
-   * - `confirmVoidedInBsale: true`: el operador ya lo anuló manualmente en
-   *   BSale; se verifica `state === 1` o una devolución existente antes de
-   *   tocar nada local.
+   * 1. Consulta el estado real del documento en BSale (`state === 1` o una
+   *    devolución existente). Si ya está anulado, no se toca nada más.
+   * 2. Si sigue vigente, FUSE Control crea la devolución por el total
+   *    (`voidDocument`, idempotente, devuelve stock → nota de crédito).
    *
-   * Falla cerrado: si BSale no confirma la anulación, no se modifica la orden.
-   * Bloquea la anulación de comprobantes de pedidos ya despachados o
+   * Falla cerrado: si BSale no confirma el estado o no acepta la anulación, no
+   * se modifica la orden. Bloquea comprobantes de pedidos ya despachados o
    * entregados en tienda.
    */
   private async resolveBsaleVoidForChange(
     order: any,
-    body: { voidInBsale?: boolean; confirmVoidedInBsale?: boolean },
     reason: string,
   ): Promise<{ previousDocId: number | null; info: Record<string, unknown> | null }> {
     const previousDocId = order?.bsaleDocumentId ? Number(order.bsaleDocumentId) : null;
@@ -693,72 +691,77 @@ export class SalesController {
       );
     }
 
-    if (body?.voidInBsale === true) {
-      if (typeof this.bsaleErp.voidDocument !== 'function') {
-        throw new BadRequestException(
-          'BSALE_VOID_FAILED: la anulación automática no está disponible en este entorno.',
-        );
-      }
-      let result;
-      try {
-        result = await this.bsaleErp.voidDocument({ bsaleDocumentId: previousDocId, reason });
-      } catch (err: any) {
-        const message = String(err?.message || err);
-        throw new BadRequestException(
-          message.startsWith('BSALE_VOID_') ? message : `BSALE_VOID_FAILED: ${message}`,
-        );
-      }
+    let existing: { state: number; hasReturn: boolean; creditNoteNumber: number | null };
+    try {
+      existing = await this.readBsaleVoidState(previousDocId);
+    } catch (err: any) {
+      throw new BadRequestException(
+        `BSALE_VOID_VERIFICATION_UNAVAILABLE: no se pudo verificar el documento BSale #${previousDocId} (${String(
+          err?.message || err,
+        )}); no se modificó la venta.`,
+      );
+    }
+
+    if (existing.state === 1 || existing.hasReturn) {
       return {
         previousDocId,
         info: {
-          mode: 'api',
-          returnId: result.returnId,
-          creditNoteDocumentId: result.creditNoteDocumentId,
-          creditNoteNumber: result.creditNoteNumber,
-          alreadyVoided: result.alreadyVoided,
+          mode: 'already-voided',
+          state: existing.state,
+          hasReturn: existing.hasReturn,
+          creditNoteNumber: existing.creditNoteNumber,
         },
       };
     }
 
-    if (body?.confirmVoidedInBsale === true) {
-      let state = 0;
-      let hasReturn = false;
-      let creditNoteNumber: number | null = null;
-      try {
-        if (typeof this.bsaleErp.getDocumentVoidState === 'function') {
-          const read = await this.bsaleErp.getDocumentVoidState(previousDocId);
-          state = read.state;
-          hasReturn = read.hasReturn;
-          creditNoteNumber = read.creditNoteNumber;
-        } else {
-          const read = await this.bsaleErp.readDocumentWithAttributes(previousDocId);
-          const document = read?.document;
-          if (!document || typeof document !== 'object') {
-            throw new Error('BSale no devolvió el documento');
-          }
-          state = Number(document.state ?? document.status ?? 0);
-        }
-      } catch (err: any) {
-        throw new BadRequestException(
-          `BSALE_VOID_VERIFICATION_UNAVAILABLE: no se pudo verificar el documento BSale #${previousDocId} (${String(
-            err?.message || err,
-          )}); no se modificó la venta.`,
-        );
-      }
-      if (state !== 1 && !hasReturn) {
-        throw new BadRequestException(
-          `BSALE_DOCUMENT_NOT_VOIDED: el documento BSale #${previousDocId} no figura anulado ni tiene devolución; no se modificó la venta.`,
-        );
-      }
+    if (typeof this.bsaleErp.voidDocument !== 'function') {
+      throw new BadRequestException(
+        'BSALE_VOID_FAILED: la anulación automática no está disponible en este entorno.',
+      );
+    }
+    let result;
+    try {
+      result = await this.bsaleErp.voidDocument({ bsaleDocumentId: previousDocId, reason });
+    } catch (err: any) {
+      const message = String(err?.message || err);
+      throw new BadRequestException(
+        message.startsWith('BSALE_VOID_') ? message : `BSALE_VOID_FAILED: ${message}`,
+      );
+    }
+    return {
+      previousDocId,
+      info: {
+        mode: 'api',
+        returnId: result.returnId,
+        creditNoteDocumentId: result.creditNoteDocumentId,
+        creditNoteNumber: result.creditNoteNumber,
+        alreadyVoided: result.alreadyVoided,
+      },
+    };
+  }
+
+  /** Lectura del estado de anulación de un documento BSale (falla cerrado). */
+  private async readBsaleVoidState(
+    documentId: number,
+  ): Promise<{ state: number; hasReturn: boolean; creditNoteNumber: number | null }> {
+    if (typeof this.bsaleErp.getDocumentVoidState === 'function') {
+      const read = await this.bsaleErp.getDocumentVoidState(documentId);
       return {
-        previousDocId,
-        info: { mode: 'manual', state, hasReturn, creditNoteNumber },
+        state: Number(read.state ?? 0),
+        hasReturn: read.hasReturn === true,
+        creditNoteNumber: read.creditNoteNumber ?? null,
       };
     }
-
-    throw new BadRequestException(
-      'VOID_CONFIRMATION_REQUIRED: confirma la anulación del comprobante en BSale (anúlalo desde FUSE Control o marca que ya lo anulaste) antes de continuar.',
-    );
+    const read = await this.bsaleErp.readDocumentWithAttributes(documentId);
+    const document = read?.document;
+    if (!document || typeof document !== 'object') {
+      throw new Error('BSale no devolvió el documento');
+    }
+    return {
+      state: Number((document as any).state ?? (document as any).status ?? 0),
+      hasReturn: false,
+      creditNoteNumber: null,
+    };
   }
 
   /** `shipping_flow_state` vive en SQL plano; lectura best-effort para el guard. */
@@ -1164,8 +1167,6 @@ export class SalesController {
     @Param('shopifyOrderId') shopifyOrderId: string,
     @Body()
     body: {
-      confirmVoidedInBsale?: boolean;
-      voidInBsale?: boolean;
       reason?: string;
       replacements?: Array<{ lineId: string; newShopifyVariantId: string }>;
     },
@@ -1192,7 +1193,7 @@ export class SalesController {
       );
     }
 
-    const voidOutcome = await this.resolveBsaleVoidForChange(order, body, trimmedReason);
+    const voidOutcome = await this.resolveBsaleVoidForChange(order, trimmedReason);
     const previousDocId = voidOutcome.previousDocId ?? Number(order.bsaleDocumentId);
 
     const actorName = String(user?.fullName || user?.email || user?.role || 'Sistema');
@@ -1359,8 +1360,6 @@ export class SalesController {
     @Param('shopifyOrderId') shopifyOrderId: string,
     @Body()
     body: {
-      confirmVoidedInBsale?: boolean;
-      voidInBsale?: boolean;
       reason?: string;
       shippingCarrier?: 'olva' | 'shalom';
       shippingAddress?: string;
@@ -1405,7 +1404,7 @@ export class SalesController {
       );
     }
 
-    const voidOutcome = await this.resolveBsaleVoidForChange(order, body, trimmedReason);
+    const voidOutcome = await this.resolveBsaleVoidForChange(order, trimmedReason);
 
     const actorName = String(user?.fullName || user?.email || user?.role || 'Sistema');
     const actorRole = String(user?.role || 'Op');
@@ -1580,8 +1579,6 @@ export class SalesController {
     @Param('shopifyOrderId') shopifyOrderId: string,
     @Body()
     body: {
-      confirmVoidedInBsale?: boolean;
-      voidInBsale?: boolean;
       reason?: string;
     },
     @CurrentUser() user?: AuthUser,
@@ -1613,7 +1610,7 @@ export class SalesController {
       );
     }
 
-    const voidOutcome = await this.resolveBsaleVoidForChange(order, body, trimmedReason);
+    const voidOutcome = await this.resolveBsaleVoidForChange(order, trimmedReason);
 
     const actorName = String(user?.fullName || user?.email || user?.role || 'Sistema');
     const actorRole = String(user?.role || 'Op');
@@ -1897,8 +1894,6 @@ export class SalesController {
       customerDniRuc?: string;
       customerName?: string;
       reason?: string;
-      voidInBsale?: boolean;
-      confirmVoidedInBsale?: boolean;
     },
     @CurrentUser() user?: AuthUser,
     @Req() req?: Request,
@@ -1947,7 +1942,7 @@ export class SalesController {
       );
     }
 
-    const voidOutcome = await this.resolveBsaleVoidForChange(order, body, trimmedReason);
+    const voidOutcome = await this.resolveBsaleVoidForChange(order, trimmedReason);
     const previousDocId = voidOutcome.previousDocId;
     const oldSalesId = order.salesId;
     let nextSalesId = oldSalesId;

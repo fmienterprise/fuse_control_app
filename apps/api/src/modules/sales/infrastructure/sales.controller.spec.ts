@@ -318,7 +318,7 @@ describe('SalesController — cambio de prenda y re-emisión tras anulación en 
     );
   });
 
-  it('reissueAfterVoid exige confirmación de anulación en BSale y motivo obligatorio', async () => {
+  it('reissueAfterVoid exige el motivo (viaja en el comentario de BSale) y no pide confirmación manual de anulación', async () => {
     const order = {
       id: 'ord-1747',
       shopifyOrderId: '19061292925028',
@@ -330,19 +330,7 @@ describe('SalesController — cambio de prenda y re-emisión tras anulación en 
     const { controller } = makeController(order);
 
     await expect(
-      controller.reissueAfterVoid(
-        '19061292925028',
-        { confirmVoidedInBsale: false, reason: 'Pérdida física' },
-        actor,
-      ),
-    ).rejects.toThrow(/VOID_CONFIRMATION_REQUIRED/);
-
-    await expect(
-      controller.reissueAfterVoid(
-        '19061292925028',
-        { confirmVoidedInBsale: true, reason: '   ' },
-        actor,
-      ),
+      controller.reissueAfterVoid('19061292925028', { reason: '   ' }, actor),
     ).rejects.toThrow(/REASON_REQUIRED/);
   });
 
@@ -393,7 +381,6 @@ describe('SalesController — cambio de prenda y re-emisión tras anulación en 
     const res = await controller.reissueAfterVoid(
       '19061292925028',
       {
-        confirmVoidedInBsale: true,
         reason: 'Prenda faltante en almacén; cliente cambió a Angelus M',
         replacements: [{ lineId: 'line-1', newShopifyVariantId: '67917270909028' }],
       },
@@ -470,7 +457,7 @@ describe('SalesController — cambio de prenda y re-emisión tras anulación en 
 
     const res = await controller.reissueAfterVoid(
       '19061292925028',
-      { confirmVoidedInBsale: true, reason: 'Segunda reemisión verificada' },
+      { reason: 'Segunda reemisión verificada' },
       actor,
     );
 
@@ -496,8 +483,6 @@ describe('SalesController — cambio de prenda y re-emisión tras anulación en 
   });
 
   it.each([
-    ['active', { document: { id: 18200, state: 0 }, rawAttributes: [] }, /BSALE_DOCUMENT_NOT_VOIDED/],
-    ['non-void state 2', { document: { id: 18200, state: 2 }, rawAttributes: [] }, /BSALE_DOCUMENT_NOT_VOIDED/],
     ['missing', { document: null, rawAttributes: [] }, /BSALE_VOID_VERIFICATION_UNAVAILABLE/],
     ['unreadable', new Error('BSALE_READ_FAILED: network down'), /BSALE_VOID_VERIFICATION_UNAVAILABLE/],
   ])('reissueAfterVoid rejects an %s BSale document without mutation or replacement emission', async (_case, readResult, expectedError) => {
@@ -519,7 +504,7 @@ describe('SalesController — cambio de prenda y re-emisión tras anulación en 
     await expect(
       controller.reissueAfterVoid(
         '19061292925028',
-        { confirmVoidedInBsale: true, reason: 'Pérdida física' },
+        { reason: 'Pérdida física' },
         actor,
       ),
     ).rejects.toThrow(expectedError);
@@ -532,6 +517,43 @@ describe('SalesController — cambio de prenda y re-emisión tras anulación en 
     expect(prisma.$transaction).not.toHaveBeenCalled();
     expect(emitUseCase.execute).not.toHaveBeenCalled();
     expect(bsaleErp.emitSalesDocument).not.toHaveBeenCalled();
+  });
+
+  it('si BSale reporta el comprobante vigente, FUSE Control lo anula automáticamente antes de tocar la orden', async () => {
+    const order = {
+      id: 'ord-auto-void',
+      shopifyOrderId: '19061292925099',
+      orderNumber: '#1799',
+      salesId: 'SHOPIFY-19061292925099',
+      bsaleDocumentId: 18299,
+      lines: [],
+    };
+    const bsaleErp = {
+      getDocumentVoidState: jest.fn(async () => ({
+        state: 0,
+        hasReturn: false,
+        creditNoteDocumentId: null,
+        creditNoteNumber: null,
+      })),
+      voidDocument: jest.fn().mockResolvedValue({
+        returnId: 812,
+        creditNoteDocumentId: 18299,
+        creditNoteNumber: 66123,
+        alreadyVoided: false,
+      }),
+      emitSalesDocument: jest.fn(),
+    };
+    const { controller, prisma } = makeController(order, [], { bsaleErp });
+
+    await controller.reissueAfterVoid('19061292925099', { reason: 'Pérdida física' }, actor);
+
+    expect(bsaleErp.voidDocument).toHaveBeenCalledWith({
+      bsaleDocumentId: 18299,
+      reason: 'Pérdida física',
+    });
+    expect(bsaleErp.voidDocument.mock.invocationCallOrder[0]).toBeLessThan(
+      prisma.orderJournal.update.mock.invocationCallOrder[0],
+    );
   });
 
   it('getOrders ordena por Pedido Web (#1747 → #1727) descendente en vez del timestamp de ingesta', async () => {
@@ -867,7 +889,7 @@ describe('SalesController.convertToShipping — conversión RT (49) a Envío (50
     return { controller, prisma, bsaleErp: erp };
   }
 
-  it('valida motivo, dirección, tipo de documento 49 y confirmación de anulación cuando ya tiene doc BSale', async () => {
+  it('valida motivo, dirección y tipo de documento 49 cuando ya tiene doc BSale', async () => {
     const emittedRt = {
       id: 'ord-rt-1',
       shopifyOrderId: '9001',
@@ -882,7 +904,7 @@ describe('SalesController.convertToShipping — conversión RT (49) a Envío (50
     await expect(
       controller.convertToShipping(
         '9001',
-        { reason: '  ', shippingAddress: 'Av. Larco 123', confirmVoidedInBsale: true },
+        { reason: '  ', shippingAddress: 'Av. Larco 123' },
         actor,
       ),
     ).rejects.toThrow(/REASON_REQUIRED/);
@@ -890,25 +912,17 @@ describe('SalesController.convertToShipping — conversión RT (49) a Envío (50
     await expect(
       controller.convertToShipping(
         '9001',
-        { reason: 'Cliente pidió envío', shippingAddress: '  ', confirmVoidedInBsale: true },
+        { reason: 'Cliente pidió envío', shippingAddress: '  ' },
         actor,
       ),
     ).rejects.toThrow(/SHIPPING_ADDRESS_REQUIRED/);
-
-    await expect(
-      controller.convertToShipping(
-        '9001',
-        { reason: 'Cliente pidió envío', shippingAddress: 'Av. Larco 123', confirmVoidedInBsale: false },
-        actor,
-      ),
-    ).rejects.toThrow(/VOID_CONFIRMATION_REQUIRED/);
 
     const alreadyShipping = { ...emittedRt, documentTypeId: 50 };
     const { controller: shipCtrl } = makeController(alreadyShipping);
     await expect(
       shipCtrl.convertToShipping(
         '9001',
-        { reason: 'Cambio', shippingAddress: 'Av. Larco 123', confirmVoidedInBsale: true },
+        { reason: 'Cambio', shippingAddress: 'Av. Larco 123' },
         actor,
       ),
     ).rejects.toThrow(/ALREADY_SHIPPING/);
@@ -930,7 +944,6 @@ describe('SalesController.convertToShipping — conversión RT (49) a Envío (50
     await controller.convertToShipping(
       '9002',
       {
-        confirmVoidedInBsale: true,
         reason: 'Cliente no puede recoger en tienda',
         shippingCarrier: 'olva',
         shippingAddress: 'Av. Benavides 456',
@@ -1060,7 +1073,7 @@ describe('SalesController.convertToShipping — conversión RT (49) a Envío (50
     expect(updateCall.data.shippingServiceVariantId).toBeUndefined();
   });
 
-  it('convertToPickup exige motivo, solo acepta envíos (doc 50) y exige confirmación de anulación si ya fue emitido en BSale', async () => {
+  it('convertToPickup exige motivo y solo acepta envíos (doc 50)', async () => {
     const emittedEnvio = {
       id: 'ord-env-1',
       shopifyOrderId: '9101',
@@ -1077,12 +1090,8 @@ describe('SalesController.convertToShipping — conversión RT (49) a Envío (50
     const { controller } = makeController(emittedEnvio);
 
     await expect(
-      controller.convertToPickup('9101', { reason: '  ', confirmVoidedInBsale: true }, actor),
+      controller.convertToPickup('9101', { reason: '  ' }, actor),
     ).rejects.toThrow(/REASON_REQUIRED/);
-
-    await expect(
-      controller.convertToPickup('9101', { reason: 'Cliente pasa a recoger', confirmVoidedInBsale: false }, actor),
-    ).rejects.toThrow(/VOID_CONFIRMATION_REQUIRED/);
   });
 
   it('convertToPickup cambia doc 50 → 49, elimina línea de envío, descuenta flete de grossTotalPen y genera -R1', async () => {
@@ -1104,7 +1113,7 @@ describe('SalesController.convertToShipping — conversión RT (49) a Envío (50
 
     await controller.convertToPickup(
       '9102',
-      { confirmVoidedInBsale: true, reason: 'Cliente prefiere recoger en Los Olivos' },
+      { reason: 'Cliente prefiere recoger en Los Olivos' },
       actor,
     );
 
@@ -1130,7 +1139,7 @@ describe('SalesController.convertToShipping — conversión RT (49) a Envío (50
     });
   });
 
-  it('anula desde FUSE Control (voidInBsale) sin exigir confirmación manual y persiste la devolución en reviewContext', async () => {
+  it('anula desde FUSE Control sin intervención manual y persiste la devolución en reviewContext', async () => {
     const emittedRt = {
       id: 'ord-rt-fuse',
       shopifyOrderId: '9009',
@@ -1142,6 +1151,12 @@ describe('SalesController.convertToShipping — conversión RT (49) a Envío (50
       lines: [{ id: 'l-1', isShippingService: false }],
     };
     const bsaleErp = {
+      getDocumentVoidState: jest.fn(async () => ({
+        state: 0,
+        hasReturn: false,
+        creditNoteDocumentId: null,
+        creditNoteNumber: null,
+      })),
       voidDocument: jest.fn().mockResolvedValue({
         returnId: 777,
         creditNoteDocumentId: 66010,
@@ -1154,7 +1169,6 @@ describe('SalesController.convertToShipping — conversión RT (49) a Envío (50
     await controller.convertToShipping(
       '9009',
       {
-        voidInBsale: true,
         reason: 'Cliente pidió envío',
         shippingAddress: 'Av. Larco 123',
       },
@@ -1195,7 +1209,7 @@ describe('SalesController.convertToShipping — conversión RT (49) a Envío (50
     await expect(
       controller.convertToShipping(
         '9010',
-        { voidInBsale: true, reason: 'Cambio', shippingAddress: 'Av. Larco 123' },
+        { reason: 'Cambio', shippingAddress: 'Av. Larco 123' },
         actor,
       ),
     ).rejects.toThrow(/ORDER_ALREADY_DISPATCHED/);
@@ -1231,7 +1245,7 @@ describe('SalesController.changeCustomerDocument (S4 — cambio de DNI/RUC con a
     };
     const bsaleErp = deps.bsaleErp ?? {
       getDocumentVoidState: jest.fn(async () => ({
-        state: 1,
+        state: 0,
         hasReturn: false,
         creditNoteDocumentId: null,
         creditNoteNumber: null,
@@ -1302,7 +1316,6 @@ describe('SalesController.changeCustomerDocument (S4 — cambio de DNI/RUC con a
         customerDniRuc: '71234567',
         customerName: 'Ana Lucía Torres',
         reason: 'DNI mal registrado en el pedido',
-        voidInBsale: true,
       },
       actor,
     );
@@ -1375,7 +1388,7 @@ describe('SalesController.changeCustomerDocument (S4 — cambio de DNI/RUC con a
     );
   });
 
-  it('exige anulación cuando hay comprobante y no se indica ningún modo (VOID_CONFIRMATION_REQUIRED)', async () => {
+  it('no crea una segunda devolución si BSale ya reporta el comprobante anulado', async () => {
     const order = {
       id: 'ord-cd-4',
       shopifyOrderId: '7004',
@@ -1386,16 +1399,30 @@ describe('SalesController.changeCustomerDocument (S4 — cambio de DNI/RUC con a
       bsaleDocumentId: 18337,
       lines: [],
     };
-    const { controller, prisma } = makeController(order);
+    const bsaleErp = {
+      getDocumentVoidState: jest.fn(async () => ({
+        state: 1,
+        hasReturn: false,
+        creditNoteDocumentId: null,
+        creditNoteNumber: null,
+      })),
+      voidDocument: jest.fn(),
+    };
+    const { controller, prisma } = makeController(order, { bsaleErp });
 
-    await expect(
-      controller.changeCustomerDocument(
-        '7004',
-        { customerDniRuc: '71234567', reason: 'Cambio' },
-        actor,
-      ),
-    ).rejects.toThrow(/VOID_CONFIRMATION_REQUIRED/);
-    expect(prisma.orderJournal.update).not.toHaveBeenCalled();
+    await controller.changeCustomerDocument(
+      '7004',
+      { customerDniRuc: '71234567', reason: 'Cambio' },
+      actor,
+    );
+
+    expect(bsaleErp.voidDocument).not.toHaveBeenCalled();
+    const updateCall = prisma.orderJournal.update.mock.calls[0][0];
+    expect(updateCall.data.reviewContext).toEqual(
+      expect.objectContaining({
+        bsaleVoid: expect.objectContaining({ mode: 'already-voided', state: 1 }),
+      }),
+    );
   });
 });
 

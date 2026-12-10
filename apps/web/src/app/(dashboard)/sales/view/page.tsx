@@ -906,66 +906,6 @@ function bsaleDocRef(order: Pick<OrderRecord, 'bsaleSerialNumber' | 'bsaleDocume
   return order.bsaleDocumentId ? `#${order.bsaleDocumentId}` : 'el comprobante';
 }
 
-/**
- * How an already-issued BSale document will be voided before re-emitting:
- * `fuse` → FUSE Control generates the credit note / return ticket itself;
- * `manual` → the operator already voided it in BSale by hand.
- */
-type BsaleVoidMode = 'fuse' | 'manual';
-
-function BsaleVoidModeChoice({
-  docRef,
-  mode,
-  onChange,
-  testIdPrefix,
-}: {
-  docRef: string;
-  mode: BsaleVoidMode;
-  onChange: (mode: BsaleVoidMode) => void;
-  testIdPrefix: string;
-}) {
-  return (
-    <fieldset className="space-y-2 rounded-lg border border-amber-200 bg-amber-50 p-3">
-      <legend className="px-1 text-[11px] font-bold text-amber-950">
-        Anulación del comprobante emitido en BSale
-      </legend>
-      <label className="flex items-start gap-2 cursor-pointer">
-        <input
-          type="radio"
-          name={testIdPrefix}
-          value="fuse"
-          data-testid={`${testIdPrefix}-void-mode-fuse`}
-          checked={mode === 'fuse'}
-          onChange={() => onChange('fuse')}
-          className="mt-0.5"
-        />
-        <span className="text-[11px] font-medium text-amber-950">
-          <span className="font-bold">
-            Anular el comprobante {docRef} en BSale desde FUSE Control
-          </span>
-          <span className="mt-0.5 block text-[10px] font-normal text-amber-900/80">
-            Genera la nota de crédito / ticket de devolución por el total y devuelve el stock.
-          </span>
-        </span>
-      </label>
-      <label className="flex items-start gap-2 cursor-pointer">
-        <input
-          type="radio"
-          name={testIdPrefix}
-          value="manual"
-          data-testid={`${testIdPrefix}-void-mode-manual`}
-          checked={mode === 'manual'}
-          onChange={() => onChange('manual')}
-          className="mt-0.5"
-        />
-        <span className="text-[11px] font-medium text-amber-950">
-          Ya lo anulé manualmente en BSale
-        </span>
-      </label>
-    </fieldset>
-  );
-}
-
 function carrierLabel(carrier?: string): string {
   if (carrier === 'olva') return 'Olva Courier';
   if (carrier === 'recojo') return 'Recojo en Tienda FUSE';
@@ -1141,7 +1081,6 @@ export default function SalesViewPage() {
   const [shalomSuggestedAgencyLabel, setShalomSuggestedAgencyLabel] = useState<string | null>(null);
   // Conversión RT (Recojo en Tienda, doc 49) → Envío (doc 50)
   const [convertRtModalOpen, setConvertRtModalOpen] = useState(false);
-  const [convertRtVoidMode, setConvertRtVoidMode] = useState<BsaleVoidMode>('fuse');
   const [convertRtCarrier, setConvertRtCarrier] = useState<CarrierChoice>('olva');
   const [convertRtZona, setConvertRtZona] = useState<ZonaId>('lima');
   const [convertRtAddress, setConvertRtAddress] = useState('');
@@ -1153,7 +1092,6 @@ export default function SalesViewPage() {
   const [convertRtNotice, setConvertRtNotice] = useState<string | null>(null);
   // Cambio inverso: Envío (doc 50) → Recojo en Tienda (doc 49), descontando flete si fue pagado
   const [convertPickupModalOpen, setConvertPickupModalOpen] = useState(false);
-  const [convertPickupVoidMode, setConvertPickupVoidMode] = useState<BsaleVoidMode>('fuse');
   const [convertPickupReason, setConvertPickupReason] = useState('');
   const [convertPickupBusy, setConvertPickupBusy] = useState(false);
   const [convertPickupError, setConvertPickupError] = useState<string | null>(null);
@@ -1219,7 +1157,6 @@ export default function SalesViewPage() {
   const [confirmSwapRemoveLine, setConfirmSwapRemoveLine] = useState<OrderLineItem | null>(null);
   const [swapActiveLineId, setSwapActiveLineId] = useState<string | null>(null);
   const [swapReason, setSwapReason] = useState('');
-  const [swapVoidMode, setSwapVoidMode] = useState<BsaleVoidMode>('fuse');
   const [swapBusy, setSwapBusy] = useState(false);
   const [swapError, setSwapError] = useState<string | null>(null);
   const [swapNotice, setSwapNotice] = useState<string | null>(null);
@@ -1249,9 +1186,8 @@ export default function SalesViewPage() {
   const [editError, setEditError] = useState<string | null>(null);
   const [editSuccess, setEditSuccess] = useState<string | null>(null);
   const [editConfirmOpen, setEditConfirmOpen] = useState(false);
-  // S3 — DNI/RUC change on an order with an issued BSale document: FUSE must
-  // void the document and re-emit it, so the operator confirms + gives a reason.
-  const [changeDocFuseConfirmed, setChangeDocFuseConfirmed] = useState(false);
+  // S3 — DNI/RUC change on an order with an issued BSale document: FUSE
+  // verifies/voids the document automatically, so only the reason is required.
   const [changeDocReason, setChangeDocReason] = useState('');
   // Seguimiento REAL de la courier (solo despachos con guía emitida):
   // null = sin datos reales → la tarjeta NO se pinta (nunca placeholder).
@@ -1957,7 +1893,6 @@ export default function SalesViewPage() {
     const firstProductLine = (order?.lines || []).find((l) => !l.isShippingService && l.id);
     setSwapActiveLineId(firstProductLine?.id || null);
     setSwapReason('');
-    setSwapVoidMode('fuse');
     setSwapModalOpen(true);
     if (swapCatalog.length === 0) {
       try {
@@ -2086,9 +2021,6 @@ export default function SalesViewPage() {
             headers: { 'Content-Type': 'application/json' },
             credentials: 'include',
             body: JSON.stringify({
-              ...(swapVoidMode === 'fuse'
-                ? { voidInBsale: true }
-                : { confirmVoidedInBsale: true }),
               reason: swapReason.trim(),
               replacements,
             }),
@@ -2430,8 +2362,7 @@ export default function SalesViewPage() {
     order.shippingFlowState === 'DISPATCHED' || order.shippingFlowState === 'DELIVERED_STORE';
   const editDocRequiresVoid = editDniChanged && Boolean(order.bsaleDocumentId);
   const editConfirmDisabled =
-    editDocRequiresVoid &&
-    (editDocFlowBlocked || !changeDocFuseConfirmed || !changeDocReason.trim());
+    editDocRequiresVoid && (editDocFlowBlocked || !changeDocReason.trim());
 
   const isRecojo = isPickupDocumentType(order.documentTypeId);
   const products = (order.lines || []).filter((l) => !l.isShippingService);
@@ -3033,7 +2964,6 @@ export default function SalesViewPage() {
 
   const openConvertRtModal = () => {
     setConvertRtError(null);
-    setConvertRtVoidMode('fuse');
     setConvertRtCarrier('olva');
     setConvertRtZona('lima');
     const prefillAddr = String(shipment?.destinationAddress || '').trim();
@@ -3097,7 +3027,6 @@ export default function SalesViewPage() {
 
   const openConvertPickupModal = () => {
     setConvertPickupError(null);
-    setConvertPickupVoidMode('fuse');
     setConvertPickupReason('');
     setConvertPickupModalOpen(true);
   };
@@ -3120,11 +3049,6 @@ export default function SalesViewPage() {
           credentials: 'include',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
-            ...(order.bsaleDocumentId
-              ? convertPickupVoidMode === 'fuse'
-                ? { voidInBsale: true }
-                : { confirmVoidedInBsale: true }
-              : {}),
             reason: cleanReason,
           }),
         },
@@ -3189,11 +3113,6 @@ export default function SalesViewPage() {
           credentials: 'include',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
-            ...(order.bsaleDocumentId
-              ? convertRtVoidMode === 'fuse'
-                ? { voidInBsale: true }
-                : { confirmVoidedInBsale: true }
-              : {}),
             shippingCarrier: convertRtCarrier,
             zone: convertRtZona,
             shippingAddress: cleanAddress,
@@ -3770,7 +3689,6 @@ export default function SalesViewPage() {
                       }
                       setEditFieldErrors({});
                       setEditError(null);
-                      setChangeDocFuseConfirmed(false);
                       setChangeDocReason('');
                       setEditConfirmOpen(true);
                     }}
@@ -4221,7 +4139,7 @@ export default function SalesViewPage() {
               // S3 — changing the DNI/RUC of an order that already has a BSale
               // document requires voiding it and re-emitting with the new data.
               if (dniChanged && order.bsaleDocumentId) {
-                if (editDocFlowBlocked || !changeDocFuseConfirmed || !changeDocReason.trim()) {
+                if (editDocFlowBlocked || !changeDocReason.trim()) {
                   // The confirm button is disabled in this state; guard anyway.
                   setEditBusy(false);
                   return;
@@ -4237,7 +4155,6 @@ export default function SalesViewPage() {
                         customerDniRuc: check.normalized.customerDniRuc,
                         customerName: check.normalized.customerName,
                         reason: changeDocReason.trim(),
-                        voidInBsale: true,
                       }),
                     },
                   );
@@ -4396,19 +4313,11 @@ export default function SalesViewPage() {
                   </p>
                 ) : (
                   <>
-                    <label className="flex items-start gap-2 cursor-pointer">
-                      <input
-                        type="checkbox"
-                        data-testid="change-document-confirm-fuse"
-                        checked={changeDocFuseConfirmed}
-                        onChange={(e) => setChangeDocFuseConfirmed(e.target.checked)}
-                        className="mt-0.5"
-                      />
-                      <span className="font-medium">
-                        Anular el comprobante <strong>{bsaleDocRef(order)}</strong> en BSale desde
-                        FUSE Control y re-emitirlo con el nuevo DNI/RUC
-                      </span>
-                    </label>
+                    <p className="font-medium">
+                      FUSE Control verificará el comprobante <strong>{bsaleDocRef(order)}</strong> en
+                      BSale: si ya está anulado continúa sin tocar nada; si sigue vigente lo anula
+                      (nota de crédito por el total) y lo re-emite con el nuevo DNI/RUC.
+                    </p>
                     <div>
                       <label htmlFor="change-document-reason" className="mb-1 block font-bold">
                         Motivo del cambio (obligatorio)
@@ -7380,15 +7289,6 @@ export default function SalesViewPage() {
                 />
               </div>
 
-              {order.bsaleDocumentId ? (
-                <BsaleVoidModeChoice
-                  docRef={bsaleDocRef(order)}
-                  mode={swapVoidMode}
-                  onChange={setSwapVoidMode}
-                  testIdPrefix="swap"
-                />
-              ) : null}
-
               {swapError ? (
                 <p role="alert" className="text-[11px] font-semibold text-[#DC2626]">
                   {swapError}
@@ -7473,15 +7373,6 @@ export default function SalesViewPage() {
             }
           >
             <div className="space-y-3.5 text-xs">
-              {order.bsaleDocumentId ? (
-                <BsaleVoidModeChoice
-                  docRef={bsaleDocRef(order)}
-                  mode={convertRtVoidMode}
-                  onChange={setConvertRtVoidMode}
-                  testIdPrefix="convert-rt"
-                />
-              ) : null}
-
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 <div>
                   <label
@@ -7658,15 +7549,6 @@ export default function SalesViewPage() {
                 ' Este pedido no tiene flete pagado que descontar.'
               )}
             </p>
-
-            {order.bsaleDocumentId ? (
-              <BsaleVoidModeChoice
-                docRef={bsaleDocRef(order)}
-                mode={convertPickupVoidMode}
-                onChange={setConvertPickupVoidMode}
-                testIdPrefix="convert-pickup"
-              />
-            ) : null}
 
             <div>
               <label
