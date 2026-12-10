@@ -776,18 +776,15 @@ function historyActor(who: string): string {
 
 function modalidadLabel(order: OrderRecord): string {
   if (isPickupDocumentType(order.documentTypeId)) return 'Recojo en Tienda (S/ 0)';
-  if (order.shippingCarrier) {
-    // Existing logic for orders with a defined shipping carrier
-    if (order.shippingServiceVariantId === 454) return 'Envío a Provincia';
-    return 'Envío a Lima';
-  }
-  // Sin carrier (p. ej. ventas BSale) → misma etiqueta que en Shopify:
-  // fuera de Lima/Callao es "Envío a Provincia" (variante 454), no "a Lima".
+  // Misma etiqueta que en Shopify: fuera de Lima/Callao es "Envío a Provincia"
+  // (variante 454 o provincia del cliente), no "a Lima". El carrier NO manda:
+  // se persiste ('shalom'/'olva') al emitir la guía, así que una venta BSale
+  // a provincia con guía salía "Envío a Lima" si el carrier decidía.
   const province = order.customerProvince?.trim() ?? '';
-  if (province && province.toLowerCase() !== 'lima' && province.toLowerCase() !== 'callao') {
-    return 'Envío a Provincia';
-  }
-  return 'Envío a Lima';
+  const isProvincia =
+    order.shippingServiceVariantId === 454 ||
+    (province !== '' && province.toLowerCase() !== 'lima' && province.toLowerCase() !== 'callao');
+  return isProvincia ? 'Envío a Provincia' : 'Envío a Lima';
 }
 
 function stateLabel(state: string, errorCode?: string | null): string {
@@ -3609,22 +3606,6 @@ export default function SalesViewPage() {
                   <span>{bsaleRedesDisplay.channelLabel}</span>
                 </span>
               ) : null}
-              <span
-                data-testid="order-payment-status"
-                className={`inline-flex items-center gap-1.5 rounded-full px-2.5 py-0.5 text-[11px] font-semibold border whitespace-nowrap ${
-                  paymentStatus.isPaid
-                    ? 'bg-emerald-50 text-emerald-800 border-emerald-200'
-                    : 'bg-amber-50 text-amber-800 border-amber-200'
-                }`}
-              >
-                <span
-                  aria-hidden="true"
-                  className={`h-1.5 w-1.5 rounded-full ${
-                    paymentStatus.isPaid ? 'bg-emerald-500' : 'bg-amber-500'
-                  }`}
-                />
-                {paymentStatus.label}
-              </span>
               {editMode ? (
                 <span className="inline-flex items-center rounded-full bg-amber-50 border border-amber-200 px-2.5 py-0.5 text-[11px] font-semibold text-amber-800 whitespace-nowrap">
                   Modo edición

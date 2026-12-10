@@ -27,12 +27,15 @@ test('S5/S6: paid shipping status and explicit payment line use real order lines
   assert.match(source, /setShippingPaymentMode\('DESTINATION'\);[\s\S]*?grossTotal - productos/);
 });
 
-test('modalidad sin carrier y fuera de Lima sale Envío a Provincia como en Shopify, no Lima', () => {
-  assert.match(source, /if \(order\.shippingCarrier\) \{/);
-  assert.match(source, /order\.customerProvince\?\.trim\(\)/);
-  assert.match(source, /province\.toLowerCase\(\) !== 'lima'/);
-  assert.match(source, /return 'Envío a Provincia';/);
-  assert.doesNotMatch(source, /ENVÍO \$\{province\.toUpperCase\(\)\}/);
+test('modalidad fuera de Lima sale Envío a Provincia como en Shopify, aunque la guía haya persistido el carrier', () => {
+  const fn = source.match(/function modalidadLabel[\s\S]*?\n\}/)?.[0] ?? '';
+  assert.match(fn, /order\.customerProvince\?\.trim\(\)/);
+  assert.match(fn, /order\.shippingServiceVariantId === 454 \|\|/);
+  assert.match(fn, /province\.toLowerCase\(\) !== 'lima'/);
+  assert.match(fn, /isProvincia \? 'Envío a Provincia' : 'Envío a Lima'/);
+  // El carrier se persiste al emitir la guía ('shalom'/'olva'): jamás debe
+  // volver "Lima" una venta a provincia (bug TK05 con guía Shalom).
+  assert.doesNotMatch(fn, /shippingCarrier/);
 });
 
 test('S9: address participates in destination suggestion and live quote', () => {

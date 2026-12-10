@@ -866,15 +866,15 @@ function renderModalityBadge(order: OrderRecord, compact = false) {
       </span>
     );
   }
-  // Sin carrier definido (p. ej. ventas BSale TK05) se usa la misma etiqueta
-  // que en Shopify: fuera de Lima/Callao es "Envío a Provincia" (variante
-  // 454), nunca asumir Lima por ausencia de variante.
+  // Misma etiqueta que en Shopify: fuera de Lima/Callao es "Envío a Provincia"
+  // (variante 454 o provincia del cliente), nunca asumir Lima por ausencia de
+  // variante. El carrier NO manda: se persiste ('shalom'/'olva') al emitir la
+  // guía, así que una venta BSale a provincia con guía salía "Envío a Lima".
   // Misma regla que modalidadLabel en el detalle (/sales/view).
   const province = order.customerProvince?.trim() ?? '';
   const isProvincia =
     order.shippingServiceVariantId === 454 ||
-    (!order.shippingCarrier &&
-      province !== '' &&
+    (province !== '' &&
       province.toLowerCase() !== 'lima' &&
       province.toLowerCase() !== 'callao');
   const label = compact

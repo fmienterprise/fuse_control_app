@@ -1247,7 +1247,7 @@ test('Operational status badge displays visible phase numbering (e.g. 1/4, 4/4, 
   assert.doesNotMatch(noFlowBlock[0], /0\/0/);
 });
 
-test('modality badge: sin carrier y fuera de Lima sale Envío a Provincia como en Shopify, no Envío a Lima', () => {
+test('modality badge: fuera de Lima sale Envío a Provincia como en Shopify, aun con carrier persistido por la guía', () => {
   const mod = loadSalesPageModule();
   const baseBsale = {
     shopifyOrderId: null,
@@ -1260,6 +1260,15 @@ test('modality badge: sin carrier y fuera de Lima sale Envío a Provincia como e
   };
   const orders = [
     makeOrder({ ...baseBsale, id: 'tk-1981', orderNumber: 'TK05-1981', customerProvince: 'Junin' }),
+    // TK05-1982 real: con la guía emitida el carrier queda persistido ('shalom');
+    // el carrier no debe volver Lima una venta cuya provincia es Junín.
+    makeOrder({
+      ...baseBsale,
+      id: 'tk-1982',
+      orderNumber: 'TK05-1982',
+      customerProvince: 'Junin',
+      shippingCarrier: 'shalom',
+    }),
     makeOrder({ ...baseBsale, id: 'tk-1983', orderNumber: 'TK05-1983', customerProvince: 'Lambayeque' }),
     makeOrder({ ...baseBsale, id: 'lima-1', orderNumber: 'B001-3001', customerProvince: 'Lima' }),
   ];
@@ -1279,8 +1288,8 @@ test('modality badge: sin carrier y fuera de Lima sale Envío a Provincia como e
     }),
   );
 
-  // Junín y Lambayeque salen como en Shopify: "Envío a Provincia".
-  assert.equal((html.match(/Envío a Provincia/g) ?? []).length, 2);
+  // Junín (con y sin carrier de guía) y Lambayeque salen como en Shopify.
+  assert.equal((html.match(/Envío a Provincia/g) ?? []).length, 3);
   // La única ocurrencia de "Envío a Lima" es la orden con provincia Lima.
   assert.equal((html.match(/Envío a Lima/g) ?? []).length, 1);
 });
