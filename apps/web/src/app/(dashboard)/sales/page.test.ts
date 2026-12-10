@@ -1246,3 +1246,41 @@ test('Operational status badge displays visible phase numbering (e.g. 1/4, 4/4, 
   assert.ok(noFlowBlock, 'Expected operational cell for B001-2103');
   assert.doesNotMatch(noFlowBlock[0], /0\/0/);
 });
+
+test('modality badge: sin carrier usa la provincia del cliente, no Envío a Lima por defecto', () => {
+  const mod = loadSalesPageModule();
+  const baseBsale = {
+    shopifyOrderId: null,
+    salesId: 'BSALE-1981',
+    source: 'BSALE',
+    channel: 'REDES',
+    documentTypeId: 45,
+    shippingServiceVariantId: null,
+    shippingCarrier: null,
+  };
+  const orders = [
+    makeOrder({ ...baseBsale, id: 'tk-1981', orderNumber: 'TK05-1981', customerProvince: 'Junin' }),
+    makeOrder({ ...baseBsale, id: 'tk-1983', orderNumber: 'TK05-1983', customerProvince: 'Lambayeque' }),
+    makeOrder({ ...baseBsale, id: 'lima-1', orderNumber: 'B001-3001', customerProvince: 'Lima' }),
+  ];
+
+  const html = renderToStaticMarkup(
+    React.createElement(mod.SalesOrdersTableCard, {
+      items: orders,
+      paginatedOrders: orders,
+      isLoading: false,
+      reconcilingId: null,
+      currentPage: 1,
+      pageSize: 10,
+      onPageChange: () => {},
+      onPageSizeChange: () => {},
+      onViewOrder: () => {},
+      onReconcile: () => {},
+    }),
+  );
+
+  assert.match(html, /ENVÍO JUNIN/);
+  assert.match(html, /ENVÍO LAMBAYEQUE/);
+  // La única ocurrencia de "Envío a Lima" es la orden con provincia Lima.
+  assert.equal((html.match(/Envío a Lima/g) ?? []).length, 1);
+});

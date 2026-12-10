@@ -58,6 +58,8 @@ export interface OrderRecord extends Omit<SalesOrderStatusInput, 'shopifyOrderId
   shippingGuideNumber?: string | null;
   shippingDispatchSerial?: string | null;
   customerCarrierHint?: string | null;
+  /** Provincia del cliente devuelta por GET /api/sales/orders. */
+  customerProvince?: string | null;
   sellerId?: number | null;
   /** T16 — canal de venta (WEB/REDES/TIENDA). */
   salesChannel?: string | null;
@@ -864,13 +866,26 @@ function renderModalityBadge(order: OrderRecord, compact = false) {
       </span>
     );
   }
-  const label = compact
-    ? order.shippingServiceVariantId === 454
-      ? 'Envío Provincia'
-      : 'Envío Lima'
-    : order.shippingServiceVariantId === 454
-      ? 'Envío a Provincia'
-      : 'Envío a Lima';
+  // Sin carrier definido (p. ej. ventas BSale TK05) la modalidad real es la
+  // provincia del cliente; nunca asumir Lima por ausencia de variante 454.
+  // Misma regla que modalidadLabel en el detalle (/sales/view).
+  const province = order.customerProvince?.trim() ?? '';
+  const useProvinceLabel =
+    !order.shippingCarrier &&
+    province !== '' &&
+    province.toLowerCase() !== 'lima' &&
+    province.toLowerCase() !== 'callao';
+  const label = useProvinceLabel
+    ? compact
+      ? `Envío ${province}`
+      : `ENVÍO ${province.toUpperCase()}`
+    : compact
+      ? order.shippingServiceVariantId === 454
+        ? 'Envío Provincia'
+        : 'Envío Lima'
+      : order.shippingServiceVariantId === 454
+        ? 'Envío a Provincia'
+        : 'Envío a Lima';
   return (
     <span
       className={`${sizeClass} bg-neutral-900 text-white rounded font-bold`}
