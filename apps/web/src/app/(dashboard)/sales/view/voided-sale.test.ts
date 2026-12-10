@@ -272,7 +272,9 @@ test('behavior: detail void branch wins over done and disables normal actions wh
   const directBsale = h.renderDetail({
     order: makeOrder({ shopifyOrderId: null, source: 'BSALE', salesId: 'BSALE-18076' }),
   });
-  assert.doesNotMatch(directBsale, /data-testid="btn-swap-or-reissue"/);
+  // Las ventas nacidas en BSale también pueden reemitirse (S1).
+  assert.match(directBsale, /data-testid="btn-swap-or-reissue"/);
+  assert.match(directBsale, /Modificar pedido y emitir nuevo comprobante/);
 });
 
 test('behavior: active emitted and pre-emission detail controls preserve their distinct behavior', () => {
@@ -285,7 +287,7 @@ test('behavior: active emitted and pre-emission detail controls preserve their d
     order: makeOrder({ state: 'VALIDATED', errorCode: null, bsaleDocumentId: null, bsaleSerialNumber: null }),
   });
   assert.match(preEmission, /data-testid="btn-swap-or-reissue"/);
-  assert.match(preEmission, /Cambiar talla \/ prenda antes de emitir/);
+  assert.match(preEmission, /Modificar productos del pedido/);
   const activeShipping = h.renderDetail({
     order: makeOrder({
       state: 'VALIDATED', errorCode: null, bsaleDocumentId: null, documentTypeId: 50,
@@ -295,6 +297,16 @@ test('behavior: active emitted and pre-emission detail controls preserve their d
   assert.match(activeShipping, /data-testid="envio-quote-controls"/);
   assert.match(activeShipping, /data-testid="quote-delivery-address"/);
   assert.match(activeShipping, /data-testid="shipping-payment-status"/);
+});
+
+test('behavior: a linked DC01 exposes its real BSale dispatch document button', () => {
+  const h = loadHarness();
+  const html = h.renderDetail({
+    order: makeOrder({ shippingDispatchSerial: 'DC01-5157' }),
+  });
+  assert.match(html, /data-testid="btn-dispatch-document"/);
+  assert.match(html, /Ver despacho BSale/);
+  assert.match(html, /DC01-5157/);
 });
 
 test('behavior: voided shipping detail disables quote and guide controls', () => {

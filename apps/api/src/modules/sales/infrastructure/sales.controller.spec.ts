@@ -232,6 +232,7 @@ describe('SalesController — cambio de prenda y re-emisión tras anulación en 
     const prisma: any = {
       orderJournal: {
         findUnique: jest.fn().mockResolvedValue(order),
+        findFirst: jest.fn().mockResolvedValue(order),
         update: jest.fn((args) => ({ __op: 'journal_update', ...args })),
       },
       variantMapping: {
@@ -480,6 +481,48 @@ describe('SalesController — cambio de prenda y re-emisión tras anulación en 
       }),
     });
     expect(res.salesId).toBe('SHOPIFY-19061292925028-R10');
+  });
+
+  it('reissueAfterVoid permite una venta nacida en BSale usando su salesId y conserva el prefijo BSALE', async () => {
+    const order = {
+      id: '7b43553b-7b41-4977-aadf-870a4c079061',
+      shopifyOrderId: null,
+      orderNumber: 'TK08-1063',
+      salesId: 'BSALE-18197',
+      bsaleDocumentId: 18197,
+      state: 'FAILED',
+      errorCode: 'BSALE_VOIDED',
+      lines: [{ id: 'line-bsale', shopifyVariantId: '', bsaleVariantId: 1555 }],
+    };
+    const { controller, prisma } = makeController(order);
+
+    const res = await controller.reissueAfterVoid(
+      'BSALE-18197',
+      { reason: 'Anulación registrada; se emite el reemplazo' },
+      actor,
+    );
+
+    expect(prisma.orderJournal.findFirst).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: expect.objectContaining({
+          OR: expect.arrayContaining([
+            { shopifyOrderId: 'BSALE-18197' },
+            { salesId: 'BSALE-18197' },
+            { orderNumber: 'BSALE-18197' },
+          ]),
+        }),
+      }),
+    );
+    expect(prisma.orderJournal.update).toHaveBeenCalledWith(
+      expect.objectContaining({
+        data: expect.objectContaining({
+          salesId: 'BSALE-18197-R1',
+          bsaleDocumentId: null,
+          state: 'VALIDATED',
+        }),
+      }),
+    );
+    expect(res.salesId).toBe('BSALE-18197-R1');
   });
 
   it.each([

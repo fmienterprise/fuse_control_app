@@ -511,6 +511,28 @@ export class SalesController {
     }
   }
 
+  /** PDF/enlace real del despacho BSale (DC01) relacionado con el pedido. */
+  @Get('orders/:orderId/dispatch-document')
+  async getDispatchDocument(@Param('orderId') orderId: string) {
+    const rows: any[] = await this.prisma.$queryRaw`
+      SELECT shipping_dispatch_serial
+        FROM orders_journal
+       WHERE id = ${orderId}::uuid
+       LIMIT 1
+    `;
+    const serial = String(rows?.[0]?.shipping_dispatch_serial ?? '').trim();
+    if (!serial) {
+      throw new NotFoundException('DISPATCH_NOT_FOUND: el pedido no tiene un despacho BSale relacionado.');
+    }
+    const document = await this.bsaleErp.readDispatchDocumentBySerial(serial);
+    if (!document) {
+      throw new NotFoundException(
+        `DISPATCH_DOCUMENT_UNAVAILABLE: BSale no devolvió un documento único para ${serial}.`,
+      );
+    }
+    return document;
+  }
+
   /**
    * T24 — LECTURA del cliente BSale (superficie de verificación del espejo
    * post-emisión): el `note` del cliente es donde queda la traza de una
@@ -1199,8 +1221,20 @@ export class SalesController {
       );
     }
 
-    const order = await this.prisma.orderJournal.findUnique({
-      where: { shopifyOrderId },
+    // El parámetro conserva la ruta histórica, pero acepta Shopify Order ID,
+    // salesId, número de pedido o UUID: la reemisión aplica igual a ventas
+    // originadas en Shopify y a documentos que nacieron directamente en BSale.
+    const order = await this.prisma.orderJournal.findFirst({
+      where: {
+        OR: [
+          { shopifyOrderId },
+          { salesId: shopifyOrderId },
+          { orderNumber: shopifyOrderId },
+          ...(/^[0-9a-f]{8}-[0-9a-f-]{27}$/i.test(shopifyOrderId)
+            ? [{ id: shopifyOrderId }]
+            : []),
+        ],
+      },
       include: { lines: true },
     });
     if (!order) {
@@ -1218,7 +1252,7 @@ export class SalesController {
     const actorName = String(user?.fullName || user?.email || user?.role || 'Sistema');
     const actorRole = String(user?.role || 'Op');
     const resolvedAt = new Date().toISOString();
-    const oldSalesId = order.salesId;
+    const oldSalesId = String(order.salesId || `BSALE-${previousDocId}`);
     const rMatch = oldSalesId.match(/^(.*)-R(\d+)$/);
     const nextSalesId = rMatch
       ? `${rMatch[1]}-R${Number(rMatch[2]) + 1}`

@@ -142,7 +142,13 @@ describe('BsaleErpAdapter (TDD Suite — Paginación limit=50 & Oficina 3)', () 
       expect(mockHttpClient.post.mock.calls[0][1].sellerId).toBeUndefined();
     });
 
-    it.each(['SHOPIFY-6190482190-R1', 'SHOPIFY-6190482190-R2', 'SHOPIFY-6190482190-R10'])(
+    it.each([
+      'SHOPIFY-6190482190-R1',
+      'SHOPIFY-6190482190-R2',
+      'SHOPIFY-6190482190-R10',
+      'BSALE-18076-R1',
+      'BSALE-18197-R10',
+    ])(
       'S10: acepta el salesId de reemisión %s sin cambiar el resto del payload',
       async (salesId) => {
         mockHttpClient.post.mockResolvedValueOnce({ id: 89413, salesId });
@@ -166,7 +172,8 @@ describe('BsaleErpAdapter (TDD Suite — Paginación limit=50 & Oficina 3)', () 
       'SHOPIFY-6190482190-r1',
       'SHOPIFY-6190482190-R',
       'SHOPIFY-0-R1',
-      'BSALE-18076-R1',
+      'BSALE-0-R1',
+      'BSALE-18076-R01',
     ])('S10: rechaza el salesId malformado %s sin hacer POST', async (salesId) => {
       await expect(
         adapter.emitSalesDocument({ ...validPayload, salesId } as any),
@@ -1782,6 +1789,33 @@ describe('BsaleErpAdapter — anulación de documento (devolución / nota de cr�
 
     expect(state.hasReturn).toBe(false);
     expect(state.state).toBe(0);
+  });
+
+  it('readDispatchDocumentBySerial devuelve el PDF solo del correlativo exacto', async () => {
+    mockHttpClient.get.mockResolvedValueOnce({
+      items: [
+        { id: 18206, serialNumber: 'DC01-5157', urlPdf: 'https://bsale.test/DC01-5157.pdf' },
+        { id: 99999, serialNumber: 'OTRO-5157', urlPdf: 'https://bsale.test/otro.pdf' },
+      ],
+    });
+
+    const result = await adapter.readDispatchDocumentBySerial('DC01-5157');
+
+    expect(mockHttpClient.get).toHaveBeenCalledWith(
+      '/documents.json?documenttypeid=47&number=5157&limit=10&offset=0',
+    );
+    expect(result).toEqual({
+      id: 18206,
+      serialNumber: 'DC01-5157',
+      urlPdf: 'https://bsale.test/DC01-5157.pdf',
+      urlPublicView: null,
+    });
+  });
+
+  it('readDispatchDocumentBySerial no adivina cuando el correlativo no coincide', async () => {
+    mockHttpClient.get.mockResolvedValueOnce({ items: [{ id: 99999, serialNumber: 'OTRO-5157' }] });
+
+    await expect(adapter.readDispatchDocumentBySerial('DC01-5157')).resolves.toBeNull();
   });
 
   it('createDocumentShipping relee el DC01 cuando el POST no devuelve la guía expandida', async () => {

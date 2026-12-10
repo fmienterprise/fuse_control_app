@@ -1013,6 +1013,9 @@ export default function SalesViewPage() {
   const [msgCopied, setMsgCopied] = useState(false);
   const [bsaleLoading, setBsaleLoading] = useState(false);
   const [bsaleError, setBsaleError] = useState<string | null>(null);
+  const [dispatchDocumentLoading, setDispatchDocumentLoading] = useState(false);
+  const [dispatchDocumentError, setDispatchDocumentError] = useState<string | null>(null);
+  const [dispatchDocumentUrl, setDispatchDocumentUrl] = useState<string | null>(null);
   const [bsaleCorrelative, setBsaleCorrelative] = useState<string | null>(null);
   const [bsalePdfUrl, setBsalePdfUrl] = useState<string | null>(null);
   const [courierDocError, setCourierDocError] = useState<string | null>(null);
@@ -1884,6 +1887,36 @@ export default function SalesViewPage() {
     }
   };
 
+  // Abre el documento real del despacho BSale (DC01), no la guía del courier.
+  const openDispatchDocument = async () => {
+    if (!order?.id || !order.shippingDispatchSerial || dispatchDocumentLoading) return;
+    setDispatchDocumentError(null);
+    setDispatchDocumentUrl(null);
+    setDispatchDocumentLoading(true);
+    const popup = window.open('about:blank', '_blank');
+    try {
+      const res = await fetch(`/api/sales/orders/${encodeURIComponent(order.id)}/dispatch-document`, {
+        credentials: 'include',
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data?.message || `HTTP ${res.status}`);
+      const url = data?.urlPdf || data?.urlPublicView || null;
+      if (!url) throw new Error('BSale no devolvió un enlace para este despacho.');
+      setDispatchDocumentUrl(url);
+      if (popup && !popup.closed) {
+        popup.opener = null;
+        popup.location.replace(url);
+      } else {
+        setDispatchDocumentError('Tu navegador bloqueó la apertura. Usa el enlace directo abajo.');
+      }
+    } catch (err: any) {
+      if (popup && !popup.closed) popup.close();
+      setDispatchDocumentError(String(err?.message || 'No se pudo abrir el despacho.'));
+    } finally {
+      setDispatchDocumentLoading(false);
+    }
+  };
+
   const openSwapModal = async () => {
     setSwapError(null);
     setSwapNotice(null);
@@ -1947,8 +1980,12 @@ export default function SalesViewPage() {
     let reissueNotice: string | null = null;
     let reissueFailure: string | null = null;
     try {
-      if (!order.shopifyOrderId) {
+      if (!isReissue && !order.shopifyOrderId) {
         throw new Error('Esta venta proviene directamente de BSale y no tiene orden en Shopify.');
+      }
+      const orderIdentifier = order.shopifyOrderId || order.salesId || order.orderNumber;
+      if (!orderIdentifier) {
+        throw new Error('El pedido no tiene un identificador usable para esta operación.');
       }
 
       if (!isReissue && replacements.length > 0) {
@@ -2015,7 +2052,7 @@ export default function SalesViewPage() {
         }
       } else if (isReissue) {
         const res = await fetch(
-          `/api/sales/orders/${encodeURIComponent(order.shopifyOrderId)}/reissue-after-void`,
+          `/api/sales/orders/${encodeURIComponent(orderIdentifier)}/reissue-after-void`,
           {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
@@ -2480,7 +2517,8 @@ export default function SalesViewPage() {
   // Cambio de prenda / re-emisión tras anulación en BSale: SOLO en fase inicial
   // (antes de alistar, cotizar/confirmar courier o generar guía).
   const canSwapOrReissue =
-    Boolean(order.shopifyOrderId) &&
+    // Todo pedido anulado puede reemitirse, haya nacido en Shopify o en BSale.
+    (Boolean(order.shopifyOrderId) || isBsaleVoided) &&
     (order.bsaleDocumentId
       ? isBsaleVoided
       : !phase.done &&
@@ -2598,7 +2636,7 @@ export default function SalesViewPage() {
   if (isBsaleVoided) {
     ctaLabel = 'Anulada · sin acciones operativas';
     ctaEnabled = false;
-    ctaReason = 'El comprobante BSale está anulado. Solo puedes cambiar la prenda y re-emitir desde esta vista.';
+    ctaReason = 'El comprobante está anulado. Puedes modificar el pedido y emitir un comprobante nuevo desde esta vista.';
     flowAction = null;
     heroTitle = 'Venta anulada en BSale';
     heroDesc = 'El documento fiscal está anulado: el pedido no debe alistarse, cotizarse, emitir guía ni despacharse.';
@@ -5651,6 +5689,23 @@ export default function SalesViewPage() {
                   </button>
                 )}
 
+                {order.shippingDispatchSerial ? (
+                  <button
+                    type="button"
+                    data-testid="btn-dispatch-document"
+                    onClick={() => void openDispatchDocument()}
+                    disabled={dispatchDocumentLoading}
+                    title={`Abrir despacho BSale ${order.shippingDispatchSerial}`}
+                    className={`h-9 px-3 rounded-lg border border-emerald-300 bg-emerald-50 hover:bg-emerald-100 text-[12px] font-semibold text-emerald-900 inline-flex items-center justify-center gap-1.5 disabled:opacity-60 cursor-pointer ${focusCls}`}
+                  >
+                    <FileText size={14} aria-hidden="true" className="shrink-0" />
+                    <span className="truncate">
+                      {dispatchDocumentLoading ? 'Abriendo…' : 'Ver despacho BSale'}
+                    </span>
+                    <span className="font-mono font-bold shrink-0">· {order.shippingDispatchSerial}</span>
+                  </button>
+                ) : null}
+
                 {/* F2 — Rótulo FUSE 4×6 y F4 — Documento real de la courier: SOLO para envíos por courier */}
                 {!isRecojo ? (
                   <>
@@ -5728,8 +5783,8 @@ export default function SalesViewPage() {
                   >
                     <RefreshCw size={14} aria-hidden="true" />
                     {order.bsaleDocumentId
-                      ? 'Anulada en BSale · Cambiar prenda y re-emitir'
-                      : 'Cambiar talla / prenda antes de emitir'}
+                      ? 'Modificar pedido y emitir nuevo comprobante'
+                      : 'Modificar productos del pedido'}
                   </button>
                 ) : null}
 
@@ -5775,6 +5830,24 @@ export default function SalesViewPage() {
                       className="inline-flex items-center gap-1 text-[11px] font-bold text-[#072C2C] underline"
                     >
                       Abrir comprobante PDF en pestaña nueva ↗
+                    </a>
+                  ) : null}
+                </div>
+              ) : null}
+
+              {dispatchDocumentError ? (
+                <div className="space-y-1">
+                  <p role="alert" data-testid="dispatch-document-error" className="text-[11px] font-semibold text-[#DC2626]">
+                    {dispatchDocumentError}
+                  </p>
+                  {dispatchDocumentUrl ? (
+                    <a
+                      href={dispatchDocumentUrl}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="inline-flex items-center gap-1 text-[11px] font-bold text-[#072C2C] underline"
+                    >
+                      Abrir despacho PDF en pestaña nueva ↗
                     </a>
                   ) : null}
                 </div>
@@ -7052,8 +7125,8 @@ export default function SalesViewPage() {
           <Modal
             title={
               order.bsaleDocumentId
-                ? `Re-emitir ${order.orderNumber} tras anulación en BSale`
-                : `Cambiar talla / prenda en ${order.orderNumber}`
+                ? `Modificar ${order.orderNumber} y emitir un comprobante nuevo`
+                : `Modificar productos de ${order.orderNumber}`
             }
             subtitle={
               order.bsaleDocumentId
@@ -7075,7 +7148,7 @@ export default function SalesViewPage() {
                   {swapBusy
                     ? 'Guardando…'
                     : order.bsaleDocumentId
-                      ? 'Confirmar y dejar lista para re-emitir'
+                      ? 'Guardar cambios y emitir nuevo comprobante'
                       : 'Guardar cambios'}
                 </button>
                 <button

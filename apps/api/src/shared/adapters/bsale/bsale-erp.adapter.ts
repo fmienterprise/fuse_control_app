@@ -249,7 +249,9 @@ export function buildBsaleReadFailedMessage(path: string, err: any): string {
   return parts.join(' | ');
 }
 const EXCLUDED_VARIANT_IDS = new Set([453, 454]);
-const VALID_SALES_ID_REGEX = /^SHOPIFY-[1-9]\d{0,19}(?:-R[1-9]\d*)?$/;
+// Reemisión: el sufijo -R<n> puede pertenecer tanto a una orden Shopify como
+// a una venta que nació en BSale. El prefijo conserva el origen real.
+const VALID_SALES_ID_REGEX = /^(?:SHOPIFY-[1-9]\d{0,19}|BSALE-[1-9]\d{0,19})(?:-R[1-9]\d*)?$/;
 /** Nombre del atributo dinámico usado por el espejo (respaldo del PUT). */
 export const MIRROR_ATTRIBUTE_NAME = 'OBSERVACION_FUSE';
 /** Límite del `comment` emitido en la línea del documento (campo String). */
@@ -1467,6 +1469,38 @@ export class BsaleErpAdapter implements IErpPort {
     };
 
     return { document, rawAttributes };
+  }
+
+  /**
+   * Documento de DESPACHO por su correlativo (`DC01-5157`). BSale permite
+   * filtrar por tipo + número; se exige además igualdad exacta del serial para
+   * no abrir el documento de otro correlativo. Solo lectura.
+   */
+  async readDispatchDocumentBySerial(serial: string): Promise<{
+    id: number;
+    serialNumber: string;
+    urlPdf: string | null;
+    urlPublicView: string | null;
+  } | null> {
+    const normalized = String(serial ?? '').trim();
+    const match = normalized.match(/^.+-(\d+)$/);
+    if (!match) return null;
+    const documentTypeId = Number(process.env.BSALE_DISPATCH_DOCUMENT_TYPE_ID) || 47;
+    const raw = await this.rateLimitedGet(
+      `/documents.json?documenttypeid=${documentTypeId}&number=${Number(match[1])}&limit=10&offset=0`,
+    );
+    const items = unwrapExpandedArray(raw?.items ?? raw);
+    const exact = items.filter(
+      (item: any) => String(item?.serialNumber ?? '').trim() === normalized,
+    );
+    if (exact.length !== 1) return null;
+    const document = exact[0];
+    return {
+      id: Number(document.id),
+      serialNumber: normalized,
+      urlPdf: document.urlPdf || document.urlPdfOriginal || null,
+      urlPublicView: document.urlPublicView || document.urlPublicViewOriginal || null,
+    };
   }
 
   /**
