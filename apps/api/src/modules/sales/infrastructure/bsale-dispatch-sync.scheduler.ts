@@ -6,8 +6,8 @@ import {
 } from '../application/use-cases/sync-bsale-dispatches.use-case';
 
 function cronExpression(): string {
-  const minutes = Number.parseInt(process.env.BSALE_DISPATCH_SYNC_INTERVAL_MINUTES ?? '10', 10);
-  if (!Number.isFinite(minutes) || minutes <= 0) return '*/10 * * * *';
+  const minutes = Number.parseInt(process.env.BSALE_DISPATCH_SYNC_INTERVAL_MINUTES ?? '5', 10);
+  if (!Number.isFinite(minutes) || minutes <= 0) return '*/5 * * * *';
   if (minutes >= 60) return '0 * * * *';
   return `*/${minutes} * * * *`;
 }

@@ -760,13 +760,15 @@ export class SyncBsaleDispatchesUseCase {
 
   /**
    * Relaciona el despacho BSale (DC01) que YA existe con pedidos que quedaron
-   * DISPATCHED sin `shipping_dispatch_serial` (y sin reintento pendiente).
+   * en flujo final (`DISPATCHED` con courier o `DELIVERED_STORE` en recojo)
+   * sin `shipping_dispatch_serial` y sin reintento pendiente.
    *
-   * Usa la relación exacta auditada (`BSALE_SHIPPING_CREATED`:
-   * bsaleDocumentId → shippingId) del despacho que FUSE mismo creó, verifica
-   * que el despacho siga vigente y que sus detalles coincidan exactamente con
-   * las líneas físicas del pedido, y solo persiste el correlativo que falta.
-   * No crea despachos ni cambia el flujo.
+   * Dos vías, ambas fail-closed y sin crear despachos ni cambiar el flujo:
+   *  1. Relación exacta auditada (`BSALE_SHIPPING_CREATED`: documento →
+   *     shippingId) del despacho que FUSE creó.
+   *  2. Sin auditoría (el alta falló en FUSE y el personal despachó a mano en
+   *     BSale): candidato ÚNICO cuyos ítems y total coinciden con el documento
+   *     BSale; si hay varios, solo se desempata por el nombre del destinatario.
    */
   private async recoverDispatchSerialsFromAudit(
     result: SyncBsaleDispatchesResult,
@@ -774,13 +776,13 @@ export class SyncBsaleDispatchesUseCase {
     let rows: any[] = [];
     try {
       rows = await this.prisma.$queryRaw`
-        SELECT id, "orderNumber", "documentTypeId", "bsaleDocumentId"
+        SELECT id, "orderNumber", "documentTypeId", "bsaleDocumentId", "customerName"
           FROM orders_journal
-         WHERE shipping_flow_state = 'DISPATCHED'
+         WHERE shipping_flow_state IN ('DISPATCHED', 'DELIVERED_STORE')
            AND shipping_dispatch_retry = FALSE
            AND (shipping_dispatch_serial IS NULL OR shipping_dispatch_serial = '')
            AND "bsaleDocumentId" IS NOT NULL
-           AND "documentTypeId" IN (45, 50)
+           AND "documentTypeId" IN (45, 49, 50, 51)
            AND COALESCE("errorCode", '') <> 'BSALE_VOIDED'
            AND state::text NOT IN ('FAILED', 'ANULADO', 'CANCELED', 'CANCELLED', 'CANCELLED_NO_STOCK')
       `;
@@ -789,12 +791,21 @@ export class SyncBsaleDispatchesUseCase {
       return;
     }
 
+    let recentShippings: BsaleShippingRecord[] | null = null;
+
     for (const order of rows) {
       if (String((order as any).shipping_dispatch_serial ?? '').trim()) continue;
       const bsaleDocumentId = positiveId(order.bsaleDocumentId);
       if (!bsaleDocumentId) continue;
 
       try {
+        // Se compara contra el DOCUMENTO BSale (fuente de verdad), no contra
+        // las líneas locales: los pedidos originados en Shopify pueden no
+        // tener persistido el id de variante BSale.
+        const facts = await this.reader.readDocumentDispatchFacts(bsaleDocumentId);
+        const documented = physicalMultiset(facts?.details ?? []);
+        if (!documented) continue;
+
         const createdAudits = await this.prisma.auditLog.findMany({
           where: { actionCode: CREATED_ACTION, targetRef: order.id },
           orderBy: { createdAt: 'desc' },
@@ -806,40 +817,95 @@ export class SyncBsaleDispatchesUseCase {
             !payload?.bsaleDocumentId || Number(payload.bsaleDocumentId) === bsaleDocumentId;
           return docMatch && (positiveId(payload?.shippingId) || positiveId(payload?.guideId));
         });
-        if (!matchedAudit) continue;
 
-        const payload = matchedAudit.payloadDiff as any;
-        const shipping = await this.reader.readByRelation({
-          shippingId: positiveId(payload?.shippingId),
-          guideId: positiveId(payload?.guideId),
-        });
+        let shipping: BsaleShippingRecord | null = null;
+        let via = 'AUDIT';
+        if (matchedAudit) {
+          const payload = matchedAudit.payloadDiff as any;
+          shipping = await this.reader.readByRelation({
+            shippingId: positiveId(payload?.shippingId),
+            guideId: positiveId(payload?.guideId),
+          });
+        } else {
+          via = 'DOCUMENT_MATCH';
+          recentShippings ??= await this.reader.listRecentActive({
+            officeId: OFFICE_ID,
+            limit: 50,
+            maxPages: 6,
+          });
+          shipping = await this.matchDispatchByDocument(
+            order,
+            documented,
+            facts?.totalAmount ?? null,
+            recentShippings,
+          );
+        }
+
         if (!shipping || shipping.state !== 0) continue;
         if (shipping.officeId !== null && shipping.officeId !== OFFICE_ID) continue;
+        if (!sameMultiset(physicalMultiset(shipping.details), documented)) continue;
 
         const serial = String(shipping.guideSerial ?? shipping.guideNumber ?? '').trim() || null;
-        if (!serial) continue;
-
-        // Se compara contra las líneas del DOCUMENTO BSale (fuente de verdad),
-        // no contra las líneas locales: los pedidos originados en Shopify
-        // pueden no tener persistido el id de variante BSale.
-        const dispatched = physicalMultiset(shipping.details);
-        const documented = physicalMultiset(
-          await this.reader.readDocumentPhysicalItems(bsaleDocumentId),
-        );
-        // Fail-closed: sin ambos conjuntos no se puede probar que el despacho
-        // corresponda a este documento, así que no se relaciona nada.
-        if (!dispatched || !documented || !sameMultiset(dispatched, documented)) continue;
+        if (!serial || (await this.serialBelongsToAnotherOrder(order.id, serial))) continue;
 
         await this.persistRetriedDispatchSerial(
           order.id,
           serial,
-          `Despacho BSale ${serial} relacionado con el pedido: el despacho ya existía en BSale y el correlativo faltaba en FUSE Control.`,
+          `Despacho BSale ${serial} relacionado con el pedido (${via}): el despacho ya existía en BSale y el correlativo faltaba en FUSE Control.`,
         );
         result.recovered += 1;
       } catch {
         result.errors += 1;
       }
     }
+  }
+
+  /** Un solo despacho con los mismos ítems y total del documento; si hay
+   * varios, solo el nombre del destinatario puede desempatar. */
+  private matchDispatchByDocument(
+    order: any,
+    documented: Map<number, number>,
+    documentTotal: number | null,
+    shippings: BsaleShippingRecord[],
+  ): BsaleShippingRecord | null {
+    if (documentTotal === null) return null;
+    const customerTokens = new Set(nameKey(order.customerName).split(' ').filter(Boolean));
+    // Un despacho con el nombre de OTRA persona nunca se vincula aunque los
+    // ítems y el total coincidan: así se evita repetir el caso del DC01 de un
+    // tercero asignado al pedido equivocado.
+    const recipientMatches = (shipping: BsaleShippingRecord): boolean => {
+      const recipientKey = nameKey(shipping.recipient);
+      if (!recipientKey) return false;
+      if (recipientKey === 'cliente fuse') return true;
+      if (customerTokens.size === 0) return false;
+      const recipientTokens = new Set(recipientKey.split(' '));
+      for (const token of customerTokens) {
+        if (!recipientTokens.has(token)) return false;
+      }
+      return true;
+    };
+    const sameDocument = shippings.filter(
+      (shipping) =>
+        shipping.state === 0 &&
+        shipping.guideSerial &&
+        shipping.guideTotalAmount !== null &&
+        Math.abs(shipping.guideTotalAmount - documentTotal) < 0.01 &&
+        sameMultiset(physicalMultiset(shipping.details), documented) &&
+        recipientMatches(shipping),
+    );
+    // Más de un despacho compatible con el mismo cliente sigue siendo
+    // ambiguo: no se adivina cuál corresponde.
+    return sameDocument.length === 1 ? sameDocument[0] : null;
+  }
+
+  private async serialBelongsToAnotherOrder(orderId: string, serial: string): Promise<boolean> {
+    const rows = await this.prisma.$queryRaw`
+      SELECT id FROM orders_journal
+       WHERE shipping_dispatch_serial = ${serial}
+         AND id <> ${orderId}::uuid
+       LIMIT 1
+    `;
+    return Array.isArray(rows) && rows.length > 0;
   }
 
   /**
@@ -982,7 +1048,7 @@ export class SyncBsaleDispatchesUseCase {
            SET shipping_dispatch_serial = COALESCE(NULLIF(shipping_dispatch_serial, ''), ${dispatchSerial}),
                shipping_dispatch_retry = FALSE
          WHERE id = ${orderId}::uuid
-           AND shipping_flow_state = 'DISPATCHED'
+           AND shipping_flow_state IN ('DISPATCHED', 'DELIVERED_STORE')
       `;
       await this.ensureObservation(tx, orderId, observation);
     });

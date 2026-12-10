@@ -170,16 +170,25 @@ export class BsaleShippingReader {
   }
 
   /**
-   * Líneas físicas del documento BSale (`GET /documents/{id}/details.json`).
-   * Es la fuente de verdad para comprobar que un despacho corresponde al
-   * documento: las líneas locales pueden no tener el id de variante BSale
-   * (pedidos originados en Shopify). Solo lectura.
+   * Líneas físicas y total del documento BSale (`GET /documents/{id}.json` y
+   * `/details.json`). Es la fuente de verdad para comprobar que un despacho
+   * corresponde al documento: las líneas locales pueden no tener el id de
+   * variante BSale (pedidos originados en Shopify). Solo lectura.
    */
-  async readDocumentPhysicalItems(documentId: number): Promise<BsaleShippingDetail[]> {
+  async readDocumentDispatchFacts(
+    documentId: number,
+  ): Promise<{ details: BsaleShippingDetail[]; totalAmount: number | null } | null> {
     const id = Number(documentId);
-    if (!Number.isInteger(id) || id <= 0) return [];
-    const raw = await this.http.get(`/documents/${id}/details.json?limit=50&offset=0`);
-    return itemsOf(raw).map(normalizeDetail);
+    if (!Number.isInteger(id) || id <= 0) return null;
+    const [document, detailsRaw] = await Promise.all([
+      this.http.get<any>(`/documents/${id}.json`),
+      this.http.get<any>(`/documents/${id}/details.json?limit=50&offset=0`),
+    ]);
+    const total = Number(document?.totalAmount);
+    return {
+      details: itemsOf(detailsRaw).map(normalizeDetail),
+      totalAmount: Number.isFinite(total) ? total : null,
+    };
   }
 
   async listRecentActive(query: BsaleRecentShippingQuery = {}): Promise<BsaleShippingRecord[]> {

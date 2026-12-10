@@ -135,6 +135,20 @@ function makeHarness({
         const currentFlow = flows.get(order.id) ?? null;
         const currentRetry = retryFlags.get(order.id) === true;
 
+        // Guard: el serial no puede pertenecer a otro pedido.
+        if (sql.includes('shipping_dispatch_serial =') && sql.includes('id <>')) return false;
+
+        // Recovery de seriales (T23/T24): flujo final, sin serial, sin reintento.
+        if (sql.includes("shipping_flow_state IN ('DISPATCHED', 'DELIVERED_STORE')")) {
+          return (
+            ['DISPATCHED', 'DELIVERED_STORE'].includes(String(currentFlow)) &&
+            !currentRetry &&
+            !currentSerial &&
+            [45, 49, 50, 51].includes(Number(order.documentTypeId)) &&
+            isEligibleOrder(order)
+          );
+        }
+
         // Pending BSale dispatch retry query (T22)
         if (sql.includes('shipping_dispatch_retry = TRUE')) {
           return (
@@ -241,7 +255,7 @@ function makeHarness({
     if (!order) return 0;
 
     if (!isClose) {
-      if (currentFlow !== 'DISPATCHED') return 0;
+      if (!['DISPATCHED', 'DELIVERED_STORE'].includes(String(currentFlow))) return 0;
       const setsGuideNumber = sql.includes('shipping_guide_number =');
       const existingGuide = guideNumbers.get(orderId) ?? order.shipping_guide_number ?? '';
       const existingSerial = guides.get(orderId) ?? order.shipping_dispatch_serial ?? '';
@@ -278,7 +292,10 @@ function makeHarness({
 
   const reader = {
     readByRelation: jest.fn(),
-    readDocumentPhysicalItems: jest.fn().mockResolvedValue([{ variantId: 101, quantity: 2 }]),
+    readDocumentDispatchFacts: jest.fn().mockResolvedValue({
+      details: [{ variantId: 101, quantity: 2 }],
+      totalAmount: 116,
+    }),
     listRecentActive: jest.fn().mockResolvedValue([]),
   };
 
@@ -613,11 +630,9 @@ describe('SyncBsaleDispatchesUseCase (S11)', () => {
 
     expect(harness.flows.get('order-1')).toBe('DISPATCHED');
     expect(harness.guides.get('order-1')).toBe('DC01-5125');
-    expect(harness.audits.some((row) =>
-      row.actionCode === BSALE_DISPATCH_SYNC_COMPLETED &&
-      row.payloadDiff?.matchedBy === 'RECIPIENT_AND_AMOUNT' &&
-      row.payloadDiff?.flowUnchanged === true,
-    )).toBe(true);
+    // La recuperación por documento (T23/T24) vincula el serial sin tocar el
+    // flujo y deja observación de trazabilidad en el pedido.
+    expect(harness.observations.some((obs) => String(obs.text).includes('DC01-5125'))).toBe(true);
   });
 
   it('persists DC01 on fallback closure without duplicate audits on rerun', async () => {
@@ -635,14 +650,15 @@ describe('SyncBsaleDispatchesUseCase (S11)', () => {
     )).toHaveLength(1);
   });
 
-  it('rejects invalid clientCode during final-order backfill', async () => {
+  it('rechaza vincular un despacho a nombre de otra persona aunque ítems y total coincidan', async () => {
     const harness = makeHarness({ finalFlows: { 'order-1': 'DISPATCHED' } });
     harness.reader.listRecentActive.mockResolvedValue([
-      makeShipping({ clientCode: '00000000' }),
+      makeShipping({ clientId: null, clientCode: '00000000', recipient: 'EDSON ARTURO BAZO ESTEBAN' }),
     ]);
 
-    await harness.useCase.execute();
+    const result = await harness.useCase.execute();
 
+    expect(result.recovered).toBe(0);
     expect(harness.guides.get('order-1')).toBeUndefined();
     expect(harness.audits.filter(
       (row) => row.actionCode === BSALE_DISPATCH_SYNC_COMPLETED,
@@ -938,6 +954,94 @@ describe('SyncBsaleDispatchesUseCase (S11)', () => {
 
     expect(result.recovered).toBe(0);
     expect(harness.reader.readByRelation).not.toHaveBeenCalled();
+    expect(harness.guides.get('order-1')).toBeUndefined();
+  });
+
+  it('T24: vincula el DC01 de un pedido entregado en tienda sin auditoría cuando ítems y total coinciden con un solo despacho', async () => {
+    const harness = makeHarness({
+      finalFlows: { 'order-1': 'DELIVERED_STORE' },
+      orders: [
+        makeOrder({
+          documentTypeId: 49,
+          bsaleDocumentId: 18310,
+          customerName: 'GEORGE ALBERT CCAPA CHAMBI',
+          shipping_dispatch_serial: null,
+        }),
+      ],
+    });
+    harness.reader.readDocumentDispatchFacts.mockResolvedValue({
+      details: [{ variantId: 1341, quantity: 1 }],
+      totalAmount: 45,
+    });
+    harness.reader.listRecentActive.mockResolvedValue([
+      makeShipping({
+        id: 11826,
+        guideSerial: 'DC01-5166',
+        guideTotalAmount: 45,
+        recipient: 'GEORGE ALBERT CCAPA CHAMBI',
+        details: [{ variantId: 1341, quantity: 1 }],
+      }),
+    ]);
+
+    const result = await harness.useCase.execute();
+
+    expect(result.recovered).toBe(1);
+    expect(harness.guides.get('order-1')).toBe('DC01-5166');
+    expect(harness.flows.get('order-1')).toBe('DELIVERED_STORE');
+  });
+
+  it('T24: desempata varios despachos con los mismos ítems y total solo por el destinatario', async () => {
+    const harness = makeHarness({
+      finalFlows: { 'order-1': 'DELIVERED_STORE' },
+      orders: [
+        makeOrder({
+          documentTypeId: 49,
+          bsaleDocumentId: 18148,
+          customerName: 'Felipe Guerra Egoavil',
+          shipping_dispatch_serial: null,
+        }),
+      ],
+    });
+    harness.reader.readDocumentDispatchFacts.mockResolvedValue({
+      details: [{ variantId: 1554, quantity: 1 }],
+      totalAmount: 89.1,
+    });
+    harness.reader.listRecentActive.mockResolvedValue([
+      makeShipping({ id: 11572, guideSerial: 'DC01-5043', guideTotalAmount: 89.1, recipient: 'JUAN RODRIGO CHUCHON LUERA', details: [{ variantId: 1554, quantity: 1 }] }),
+      makeShipping({ id: 11583, guideSerial: 'DC01-5054', guideTotalAmount: 89.1, recipient: 'YEISON RAFAEL MANDUJANO HUAYTA', details: [{ variantId: 1554, quantity: 1 }] }),
+      makeShipping({ id: 11705, guideSerial: 'DC01-5138', guideTotalAmount: 89.1, recipient: 'FELIPE LUCIANO GUERRA EGOAVIL', details: [{ variantId: 1554, quantity: 1 }] }),
+    ]);
+
+    const result = await harness.useCase.execute();
+
+    expect(result.recovered).toBe(1);
+    expect(harness.guides.get('order-1')).toBe('DC01-5138');
+  });
+
+  it('T24: no vincula nada cuando ningún despacho coincide con el total del documento', async () => {
+    const harness = makeHarness({
+      finalFlows: { 'order-1': 'DELIVERED_STORE' },
+      orders: [
+        makeOrder({
+          documentTypeId: 51,
+          bsaleDocumentId: 18210,
+          customerName: 'JESUS DANIEL CAYANI CONTRERAS',
+          shipping_dispatch_serial: null,
+        }),
+      ],
+    });
+    harness.reader.readDocumentDispatchFacts.mockResolvedValue({
+      details: [{ variantId: 1498, quantity: 1 }],
+      totalAmount: 0,
+    });
+    harness.reader.listRecentActive.mockResolvedValue([
+      makeShipping({ id: 11431, guideSerial: 'DC01-4971', guideTotalAmount: 125, recipient: 'FERNANDO GABRIEL BEGAZO HUARAYA', details: [{ variantId: 1498, quantity: 1 }] }),
+      makeShipping({ id: 11643, guideSerial: 'DC01-5100', guideTotalAmount: 126.65, recipient: 'José David', details: [{ variantId: 1498, quantity: 1 }] }),
+    ]);
+
+    const result = await harness.useCase.execute();
+
+    expect(result.recovered).toBe(0);
     expect(harness.guides.get('order-1')).toBeUndefined();
   });
 });
