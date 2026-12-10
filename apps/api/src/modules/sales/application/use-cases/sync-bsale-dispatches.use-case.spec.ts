@@ -1044,4 +1044,42 @@ describe('SyncBsaleDispatchesUseCase (S11)', () => {
     expect(result.recovered).toBe(0);
     expect(harness.guides.get('order-1')).toBeUndefined();
   });
+
+  it('T25: acepta el destinatario con una letra de diferencia en el apellido (#1742)', async () => {
+    const harness = makeHarness({
+      finalFlows: { 'order-1': 'DELIVERED_STORE' },
+      orders: [
+        makeOrder({
+          documentTypeId: 49,
+          bsaleDocumentId: 18196,
+          customerName: 'Leonardo Pinilllos',
+          shipping_dispatch_serial: null,
+        }),
+      ],
+    });
+    harness.reader.readDocumentDispatchFacts.mockResolvedValue({
+      details: [
+        { variantId: 1136, quantity: 1 },
+        { variantId: 1342, quantity: 1 },
+      ],
+      totalAmount: 99.36,
+    });
+    harness.reader.listRecentActive.mockResolvedValue([
+      makeShipping({
+        id: 11732,
+        guideSerial: 'DC01-5157',
+        guideTotalAmount: 99.36,
+        recipient: 'LEONARDO ALFREDO PINILLOS HUAMAN',
+        details: [
+          { variantId: 1136, quantity: 1 },
+          { variantId: 1342, quantity: 1 },
+        ],
+      }),
+    ]);
+
+    const result = await harness.useCase.execute();
+
+    expect(result.recovered).toBe(1);
+    expect(harness.guides.get('order-1')).toBe('DC01-5157');
+  });
 });

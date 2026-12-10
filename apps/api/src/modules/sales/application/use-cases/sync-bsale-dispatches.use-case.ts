@@ -112,6 +112,43 @@ function identityOf(raw: any): string | null {
   return identity;
 }
 
+/** Distancia de edición acotada: nombres con una letra de más o de menos. */
+function withinOneEdit(token: string, candidate: string): boolean {
+  if (Math.abs(token.length - candidate.length) > 1) return false;
+  let i = 0;
+  let j = 0;
+  let edits = 0;
+  while (i < token.length && j < candidate.length) {
+    if (token[i] === candidate[j]) {
+      i += 1;
+      j += 1;
+      continue;
+    }
+    edits += 1;
+    if (edits > 1) return false;
+    if (token.length > candidate.length) i += 1;
+    else if (candidate.length > token.length) j += 1;
+    else {
+      i += 1;
+      j += 1;
+    }
+  }
+  return edits + (token.length - i) + (candidate.length - j) <= 1;
+}
+
+function recipientTokenMatches(token: string, recipientTokens: Set<string>): boolean {
+  if (recipientTokens.has(token)) return true;
+  // Solo tokens largos: una letra de diferencia en apellidos escritos a mano
+  // ("Pinilllos" vs "Pinillos"), nunca en nombres cortos.
+  if (token.length < 6) return false;
+  for (const candidate of recipientTokens) {
+    if (Math.abs(candidate.length - token.length) <= 1 && withinOneEdit(token, candidate)) {
+      return true;
+    }
+  }
+  return false;
+}
+
 function isVoidedOrCancelled(order: any): boolean {
   const state = String(order?.state ?? '').toUpperCase();
   return (
@@ -880,7 +917,7 @@ export class SyncBsaleDispatchesUseCase {
       if (customerTokens.size === 0) return false;
       const recipientTokens = new Set(recipientKey.split(' '));
       for (const token of customerTokens) {
-        if (!recipientTokens.has(token)) return false;
+        if (!recipientTokenMatches(token, recipientTokens)) return false;
       }
       return true;
     };
