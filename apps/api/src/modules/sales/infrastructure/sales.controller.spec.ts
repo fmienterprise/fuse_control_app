@@ -549,6 +549,7 @@ describe('SalesController — cambio de prenda y re-emisión tras anulación en 
 
     expect(bsaleErp.voidDocument).toHaveBeenCalledWith({
       bsaleDocumentId: 18299,
+      bsaleDocumentNumber: null,
       reason: 'Pérdida física',
     });
     expect(bsaleErp.voidDocument.mock.invocationCallOrder[0]).toBeLessThan(
@@ -969,7 +970,7 @@ describe('SalesController.convertToShipping — conversión RT (49) a Envío (50
     expect(prisma.orderObservation.create).toHaveBeenCalledWith({
       data: expect.objectContaining({
         orderId: 'ord-rt-2',
-        text: 'Cambio de RT a Envío (olva) — reemplaza doc BSale #66002 anulado · Dirección: Av. Benavides 456 · Motivo: Cliente no puede recoger en tienda · Flete agregado: S/ 15.00',
+        text: 'Cambio de RT a Envío (olva) — reemplaza doc BSale TK08-200 anulado · Dirección: Av. Benavides 456 · Motivo: Cliente no puede recoger en tienda · Flete agregado: S/ 15.00',
       }),
     });
 
@@ -1177,6 +1178,7 @@ describe('SalesController.convertToShipping — conversión RT (49) a Envío (50
 
     expect(bsaleErp.voidDocument).toHaveBeenCalledWith({
       bsaleDocumentId: 66009,
+      bsaleDocumentNumber: null,
       reason: 'Cliente pidió envío',
     });
     const updateCall = prisma.orderJournal.update.mock.calls[0][0];
@@ -1322,6 +1324,7 @@ describe('SalesController.changeCustomerDocument (S4 — cambio de DNI/RUC con a
 
     expect(bsaleErp.voidDocument).toHaveBeenCalledWith({
       bsaleDocumentId: 18336,
+      bsaleDocumentNumber: 'TK08-1080',
       reason: 'DNI mal registrado en el pedido',
     });
     const updateCall = prisma.orderJournal.update.mock.calls[0][0];

@@ -1875,10 +1875,13 @@ export class BsaleErpAdapter implements IErpPort {
     if (!Number.isFinite(documentId) || documentId <= 0) {
       throw new Error(
         `BSALE_VOID_INVALID_DOCUMENT: el documento BSale «${String(
-          input?.bsaleDocumentId ?? '',
+          input?.bsaleDocumentNumber ?? input?.bsaleDocumentId ?? '',
         )}» no es válido.`,
       );
     }
+    // El operador reconoce el comprobante por su código (TK08-1077), nunca por
+    // el id interno de BSale: los mensajes usan el código cuando se conoce.
+    const docRef = String(input?.bsaleDocumentNumber ?? '').trim() || `#${documentId}`;
     const reason = String(input?.reason ?? '').trim();
     if (!reason) {
       throw new Error('BSALE_VOID_REASON_REQUIRED: indica el motivo de la anulación.');
@@ -1893,7 +1896,7 @@ export class BsaleErpAdapter implements IErpPort {
       existingReturns = Array.isArray(res?.items) ? res.items : [];
     } catch (err: any) {
       throw new Error(
-        `BSALE_VOID_LOOKUP_FAILED: no se pudo verificar si el documento #${documentId} ya fue anulado (${sanitizeBsaleErrorDetail(
+        `BSALE_VOID_LOOKUP_FAILED: no se pudo verificar si el documento ${docRef} ya fue anulado (${sanitizeBsaleErrorDetail(
           err?.message || err,
         )}). No se modificó nada.`,
       );
@@ -1919,13 +1922,13 @@ export class BsaleErpAdapter implements IErpPort {
       ]);
     } catch (err: any) {
       throw new Error(
-        `BSALE_VOID_READ_FAILED: no se pudo leer el documento #${documentId} (${sanitizeBsaleErrorDetail(
+        `BSALE_VOID_READ_FAILED: no se pudo leer el documento ${docRef} (${sanitizeBsaleErrorDetail(
           err?.message || err,
         )}). No se modificó nada.`,
       );
     }
     if (!doc || typeof doc !== 'object') {
-      throw new Error(`BSALE_VOID_READ_FAILED: BSale no devolvió el documento #${documentId}.`);
+      throw new Error(`BSALE_VOID_READ_FAILED: BSale no devolvió el documento ${docRef}.`);
     }
     const rawDetails = Array.isArray(detailsRes?.items)
       ? detailsRes.items
@@ -1941,7 +1944,7 @@ export class BsaleErpAdapter implements IErpPort {
       }));
     if (details.length === 0) {
       throw new Error(
-        `BSALE_VOID_NO_DETAILS: el documento BSale #${documentId} no tiene líneas para devolver.`,
+        `BSALE_VOID_NO_DETAILS: el documento BSale ${docRef} no tiene líneas para devolver.`,
       );
     }
 
@@ -1967,7 +1970,7 @@ export class BsaleErpAdapter implements IErpPort {
       });
     } catch (err: any) {
       throw new Error(
-        `BSALE_VOID_FAILED: BSale rechazó la anulación del documento #${documentId} (${sanitizeBsaleErrorDetail(
+        `BSALE_VOID_FAILED: BSale rechazó la anulación del documento ${docRef} (${sanitizeBsaleErrorDetail(
           err?.message || err,
         )}). No se modificó nada.`,
       );
@@ -1975,7 +1978,7 @@ export class BsaleErpAdapter implements IErpPort {
     const returnId = idOf(created?.id);
     if (returnId === undefined) {
       throw new Error(
-        `BSALE_VOID_FAILED: BSale no devolvió el identificador de la devolución del documento #${documentId}.`,
+        `BSALE_VOID_FAILED: BSale no devolvió el identificador de la devolución del documento ${docRef}.`,
       );
     }
     const creditNoteDocumentId = idOf(created?.credit_note) ?? null;
@@ -1991,27 +1994,31 @@ export class BsaleErpAdapter implements IErpPort {
    * Estado de anulación de un documento: anulado (`state === 1`) o con
    * devolución asociada. Solo lectura; falla cerrado si BSale no responde.
    */
-  async getDocumentVoidState(bsaleDocumentId: number): Promise<BsaleDocumentVoidState> {
+  async getDocumentVoidState(
+    bsaleDocumentId: number,
+    bsaleDocumentNumber?: string | null,
+  ): Promise<BsaleDocumentVoidState> {
     const documentId = Number(bsaleDocumentId);
     if (!Number.isFinite(documentId) || documentId <= 0) {
       throw new Error(
         `BSALE_VOID_INVALID_DOCUMENT: el documento BSale «${String(
-          bsaleDocumentId ?? '',
+          bsaleDocumentNumber ?? bsaleDocumentId ?? '',
         )}» no es válido.`,
       );
     }
+    const docRef = String(bsaleDocumentNumber ?? '').trim() || `#${documentId}`;
     let doc: any;
     try {
       doc = await this.http.get<any>(`/documents/${documentId}.json`);
     } catch (err: any) {
       throw new Error(
-        `BSALE_VOID_READ_FAILED: no se pudo leer el documento #${documentId} (${sanitizeBsaleErrorDetail(
+        `BSALE_VOID_READ_FAILED: no se pudo leer el documento ${docRef} (${sanitizeBsaleErrorDetail(
           err?.message || err,
         )}).`,
       );
     }
     if (!doc || typeof doc !== 'object') {
-      throw new Error(`BSALE_VOID_READ_FAILED: BSale no devolvió el documento #${documentId}.`);
+      throw new Error(`BSALE_VOID_READ_FAILED: BSale no devolvió el documento ${docRef}.`);
     }
     const state = Number(doc.state ?? doc.status ?? 0);
     if (state === 1) {
@@ -2025,7 +2032,7 @@ export class BsaleErpAdapter implements IErpPort {
       existingReturns = Array.isArray(res?.items) ? res.items : [];
     } catch (err: any) {
       throw new Error(
-        `BSALE_VOID_LOOKUP_FAILED: no se pudo verificar si el documento #${documentId} tiene devolución (${sanitizeBsaleErrorDetail(
+        `BSALE_VOID_LOOKUP_FAILED: no se pudo verificar si el documento ${docRef} tiene devolución (${sanitizeBsaleErrorDetail(
           err?.message || err,
         )}).`,
       );

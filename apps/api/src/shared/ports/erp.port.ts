@@ -146,6 +146,11 @@ export interface BsaleDocumentShippingResult {
 export interface BsaleDocumentVoidInput {
   /** Documento BSale emitido que se anula (venta 49/50/51…). */
   bsaleDocumentId: number;
+  /**
+   * Código que el operador reconoce del comprobante (`TK08-1077`). Solo para
+   * los mensajes: BSale identifica el documento por su id interno.
+   */
+  bsaleDocumentNumber?: string | null;
   /** Motivo que viaja en la devolución / nota de crédito. */
   reason: string;
 }
@@ -246,10 +251,13 @@ export interface IErpPort {
   /**
    * Estado de anulación de un documento BSale: `state === 1` cuando el
    * documento fue anulado, o `hasReturn === true` cuando existe una devolución
-   * (nota de crédito) asociada. Solo lectura; lo usa el camino de anulación
-   * manual confirmada por el operador.
+   * (nota de crédito) asociada. Solo lectura; la consulta es automática antes de
+   * tocar la orden.
    */
-  getDocumentVoidState?(bsaleDocumentId: number): Promise<BsaleDocumentVoidState>;
+  getDocumentVoidState?(
+    bsaleDocumentId: number,
+    bsaleDocumentNumber?: string | null,
+  ): Promise<BsaleDocumentVoidState>;
 }
 
 export const ERP_PORT = Symbol('IErpPort');

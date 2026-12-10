@@ -692,11 +692,12 @@ export class SalesController {
     }
 
     let existing: { state: number; hasReturn: boolean; creditNoteNumber: number | null };
+    const docRef = this.bsaleDocRef(order, previousDocId);
     try {
-      existing = await this.readBsaleVoidState(previousDocId);
+      existing = await this.readBsaleVoidState(previousDocId, order?.bsaleSerialNumber ?? null);
     } catch (err: any) {
       throw new BadRequestException(
-        `BSALE_VOID_VERIFICATION_UNAVAILABLE: no se pudo verificar el documento BSale #${previousDocId} (${String(
+        `BSALE_VOID_VERIFICATION_UNAVAILABLE: no se pudo verificar el comprobante ${docRef} en BSale (${String(
           err?.message || err,
         )}); no se modificó la venta.`,
       );
@@ -721,7 +722,11 @@ export class SalesController {
     }
     let result;
     try {
-      result = await this.bsaleErp.voidDocument({ bsaleDocumentId: previousDocId, reason });
+      result = await this.bsaleErp.voidDocument({
+        bsaleDocumentId: previousDocId,
+        bsaleDocumentNumber: order?.bsaleSerialNumber ?? null,
+        reason,
+      });
     } catch (err: any) {
       const message = String(err?.message || err);
       throw new BadRequestException(
@@ -740,12 +745,26 @@ export class SalesController {
     };
   }
 
+  /**
+   * Código del comprobante que el operador reconoce (`TK08-1077`). El id
+   * interno de BSale solo se usa como respaldo cuando todavía no hay código.
+   */
+  private bsaleDocRef(
+    order: { bsaleSerialNumber?: string | null } | null | undefined,
+    documentId: number | null,
+  ): string {
+    const serial = String(order?.bsaleSerialNumber ?? '').trim();
+    if (serial) return serial;
+    return documentId ? `#${documentId}` : 'el comprobante';
+  }
+
   /** Lectura del estado de anulación de un documento BSale (falla cerrado). */
   private async readBsaleVoidState(
     documentId: number,
+    documentNumber?: string | null,
   ): Promise<{ state: number; hasReturn: boolean; creditNoteNumber: number | null }> {
     if (typeof this.bsaleErp.getDocumentVoidState === 'function') {
-      const read = await this.bsaleErp.getDocumentVoidState(documentId);
+      const read = await this.bsaleErp.getDocumentVoidState(documentId, documentNumber);
       return {
         state: Number(read.state ?? 0),
         hasReturn: read.hasReturn === true,
@@ -1258,7 +1277,7 @@ export class SalesController {
       diff.length > 0
         ? ` · nuevo producto: ${diff.map((d) => `${d.toProductName} (${d.toSize})`).join(', ')}`
         : '';
-    const obsText = `Viene de Shopify ${order.orderNumber} — reemplaza doc BSale #${previousDocId} anulado${changeSummary}: ${trimmedReason}`;
+    const obsText = `Viene de Shopify ${order.orderNumber} — reemplaza doc BSale ${this.bsaleDocRef(order, previousDocId)} anulado${changeSummary}: ${trimmedReason}`;
 
     ops.push(
       this.prisma.orderObservation.create({
@@ -1476,7 +1495,7 @@ export class SalesController {
         : '';
 
     const obsText = `Cambio de RT a Envío (${shippingCarrier || 'courier'}) — ${
-      previousDocId ? `reemplaza doc BSale #${previousDocId} anulado · ` : ''
+      previousDocId ? `reemplaza doc BSale ${this.bsaleDocRef(order, previousDocId)} anulado · ` : ''
     }Dirección: ${trimmedAddress} · Motivo: ${trimmedReason}${shippingNote}`;
 
     ops.push(
@@ -1654,7 +1673,7 @@ export class SalesController {
         ? ` · Flete descontado: S/ ${removedShippingAmountPen.toFixed(2)}`
         : '';
     const obsText = `Cambio de Envío a RT (Recojo en Tienda) — ${
-      previousDocId ? `reemplaza doc BSale #${previousDocId} anulado` : 'sin comprobante previo'
+      previousDocId ? `reemplaza doc BSale ${this.bsaleDocRef(order, previousDocId)} anulado` : 'sin comprobante previo'
     }${shippingNote} · Motivo: ${trimmedReason}`;
 
     ops.push(
@@ -1960,7 +1979,7 @@ export class SalesController {
         ? ` · nombre: ${String(order.customerName ?? '').trim() || 'vacío'} → ${customerName}`
         : '';
     const obsText = `Cambio de DNI/RUC del cliente — ${
-      previousDocId ? `reemplaza doc BSale #${previousDocId} anulado · ` : ''
+      previousDocId ? `reemplaza doc BSale ${this.bsaleDocRef(order, previousDocId)} anulado · ` : ''
     }${previousCustomerDniRuc ?? 'sin DNI/RUC'} → ${customerDniRuc}${nameChange} · Motivo: ${trimmedReason}`;
 
     const prevReviewContext =
@@ -2167,7 +2186,7 @@ export class SalesController {
       normalizedDoc !== String(order.customerDniRuc ?? '').trim()
     ) {
       throw new ConflictException(
-        `CUSTOMER_DOCUMENT_LOCKED_BY_BSALE_DOCUMENT: la orden ${order.orderNumber} ya tiene comprobante BSale #${order.bsaleDocumentId}; cambia el DNI/RUC con anulación y re-emisión.`,
+        `CUSTOMER_DOCUMENT_LOCKED_BY_BSALE_DOCUMENT: la orden ${order.orderNumber} ya tiene comprobante BSale ${this.bsaleDocRef(order, Number(order.bsaleDocumentId))}; cambia el DNI/RUC con anulación y re-emisión.`,
       );
     }
 
