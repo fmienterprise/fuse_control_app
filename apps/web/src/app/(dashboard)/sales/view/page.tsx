@@ -781,10 +781,11 @@ function modalidadLabel(order: OrderRecord): string {
     if (order.shippingServiceVariantId === 454) return 'Envío a Provincia';
     return 'Envío a Lima';
   }
-  // No shipping carrier defined → use the customer's province
+  // Sin carrier (p. ej. ventas BSale) → misma etiqueta que en Shopify:
+  // fuera de Lima/Callao es "Envío a Provincia" (variante 454), no "a Lima".
   const province = order.customerProvince?.trim() ?? '';
   if (province && province.toLowerCase() !== 'lima' && province.toLowerCase() !== 'callao') {
-    return `ENVÍO ${province.toUpperCase()}`;
+    return 'Envío a Provincia';
   }
   return 'Envío a Lima';
 }

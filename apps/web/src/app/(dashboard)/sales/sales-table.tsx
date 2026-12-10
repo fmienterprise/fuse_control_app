@@ -866,26 +866,24 @@ function renderModalityBadge(order: OrderRecord, compact = false) {
       </span>
     );
   }
-  // Sin carrier definido (p. ej. ventas BSale TK05) la modalidad real es la
-  // provincia del cliente; nunca asumir Lima por ausencia de variante 454.
+  // Sin carrier definido (p. ej. ventas BSale TK05) se usa la misma etiqueta
+  // que en Shopify: fuera de Lima/Callao es "Envío a Provincia" (variante
+  // 454), nunca asumir Lima por ausencia de variante.
   // Misma regla que modalidadLabel en el detalle (/sales/view).
   const province = order.customerProvince?.trim() ?? '';
-  const useProvinceLabel =
-    !order.shippingCarrier &&
-    province !== '' &&
-    province.toLowerCase() !== 'lima' &&
-    province.toLowerCase() !== 'callao';
-  const label = useProvinceLabel
-    ? compact
-      ? `Envío ${province}`
-      : `ENVÍO ${province.toUpperCase()}`
-    : compact
-      ? order.shippingServiceVariantId === 454
-        ? 'Envío Provincia'
-        : 'Envío Lima'
-      : order.shippingServiceVariantId === 454
-        ? 'Envío a Provincia'
-        : 'Envío a Lima';
+  const isProvincia =
+    order.shippingServiceVariantId === 454 ||
+    (!order.shippingCarrier &&
+      province !== '' &&
+      province.toLowerCase() !== 'lima' &&
+      province.toLowerCase() !== 'callao');
+  const label = compact
+    ? isProvincia
+      ? 'Envío Provincia'
+      : 'Envío Lima'
+    : isProvincia
+      ? 'Envío a Provincia'
+      : 'Envío a Lima';
   return (
     <span
       className={`${sizeClass} bg-neutral-900 text-white rounded font-bold`}

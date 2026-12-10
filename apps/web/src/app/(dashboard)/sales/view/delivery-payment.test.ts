@@ -27,10 +27,12 @@ test('S5/S6: paid shipping status and explicit payment line use real order lines
   assert.match(source, /setShippingPaymentMode\('DESTINATION'\);[\s\S]*?grossTotal - productos/);
 });
 
-test('modalidad sin carrier usa la provincia del cliente, no Lima por defecto', () => {
+test('modalidad sin carrier y fuera de Lima sale Envío a Provincia como en Shopify, no Lima', () => {
   assert.match(source, /if \(order\.shippingCarrier\) \{/);
   assert.match(source, /order\.customerProvince\?\.trim\(\)/);
-  assert.match(source, /return `ENVÍO \$\{province\.toUpperCase\(\)\}`;/);
+  assert.match(source, /province\.toLowerCase\(\) !== 'lima'/);
+  assert.match(source, /return 'Envío a Provincia';/);
+  assert.doesNotMatch(source, /ENVÍO \$\{province\.toUpperCase\(\)\}/);
 });
 
 test('S9: address participates in destination suggestion and live quote', () => {

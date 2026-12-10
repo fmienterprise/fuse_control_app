@@ -1247,7 +1247,7 @@ test('Operational status badge displays visible phase numbering (e.g. 1/4, 4/4, 
   assert.doesNotMatch(noFlowBlock[0], /0\/0/);
 });
 
-test('modality badge: sin carrier usa la provincia del cliente, no Envío a Lima por defecto', () => {
+test('modality badge: sin carrier y fuera de Lima sale Envío a Provincia como en Shopify, no Envío a Lima', () => {
   const mod = loadSalesPageModule();
   const baseBsale = {
     shopifyOrderId: null,
@@ -1279,8 +1279,8 @@ test('modality badge: sin carrier usa la provincia del cliente, no Envío a Lima
     }),
   );
 
-  assert.match(html, /ENVÍO JUNIN/);
-  assert.match(html, /ENVÍO LAMBAYEQUE/);
+  // Junín y Lambayeque salen como en Shopify: "Envío a Provincia".
+  assert.equal((html.match(/Envío a Provincia/g) ?? []).length, 2);
   // La única ocurrencia de "Envío a Lima" es la orden con provincia Lima.
   assert.equal((html.match(/Envío a Lima/g) ?? []).length, 1);
 });
