@@ -1327,7 +1327,11 @@ export class SalesController {
 
     ops.push(
       this.prisma.orderJournal.update({
-        where: { shopifyOrderId },
+        // La ruta acepta salesId/UUID/orderNumber además del Shopify ID: el
+        // update va por el id de la orden ya resuelta, no por el parámetro
+        // (con ventas BSale el parámetro nunca coincide con shopifyOrderId
+        // y el update revienta P2025 después de anular en BSale).
+        where: { id: order.id },
         data: {
           salesId: nextSalesId,
           bsaleDocumentId: null,
@@ -2032,7 +2036,11 @@ export class SalesController {
         },
       }),
       this.prisma.orderJournal.update({
-        where: { shopifyOrderId },
+        // El front manda el UUID interno (order.id): actualizar por la orden
+        // ya resuelta, no por el parámetro. Con shopifyOrderId el update no
+        // encontraba la fila (P2025 → 500) DESPUÉS de anular en BSale,
+        // dejando el comprobante anulado y la orden sin actualizar (TK08-1078).
+        where: { id: order.id },
         data: {
           customerDniRuc,
           ...(customerName !== undefined ? { customerName } : {}),

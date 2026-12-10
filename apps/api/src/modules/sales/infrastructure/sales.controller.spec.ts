@@ -515,6 +515,9 @@ describe('SalesController — cambio de prenda y re-emisión tras anulación en 
     );
     expect(prisma.orderJournal.update).toHaveBeenCalledWith(
       expect.objectContaining({
+        // La ruta acepta el salesId BSALE: el update va por el id resuelto,
+        // no por shopifyOrderId (null en ventas BSale → P2025 tras anular).
+        where: { id: '7b43553b-7b41-4977-aadf-870a4c079061' },
         data: expect.objectContaining({
           salesId: 'BSALE-18197-R1',
           bsaleDocumentId: null,
@@ -1371,6 +1374,7 @@ describe('SalesController.changeCustomerDocument (S4 — cambio de DNI/RUC con a
       reason: 'DNI mal registrado en el pedido',
     });
     const updateCall = prisma.orderJournal.update.mock.calls[0][0];
+    expect(updateCall.where).toEqual({ id: 'ord-cd-2' });
     expect(updateCall.data).toEqual(
       expect.objectContaining({
         customerDniRuc: '71234567',
@@ -1404,6 +1408,40 @@ describe('SalesController.changeCustomerDocument (S4 — cambio de DNI/RUC con a
     expect(res.orderOutcome).toEqual(
       expect.objectContaining({ orderId: 'ord-cd-2', outcome: 'EMITTED' }),
     );
+  });
+
+  it('acepta el UUID interno que manda el front (order.id) y actualiza por id, no por shopifyOrderId', async () => {
+    // Regresión TK08-1078: el front envía order.id (UUID); el update por
+    // shopifyOrderId=UUID no encontraba la fila → P2025 → 500 después de
+    // anular en BSale, dejando el comprobante anulado y la orden intacta.
+    const order = {
+      id: 'ae3cf109-bc35-4774-8400-33947003a769',
+      shopifyOrderId: '19094015737956',
+      orderNumber: '#1762',
+      salesId: 'SHOPIFY-19094015737956',
+      customerDniRuc: '73843821',
+      customerName: 'RUBEN ERNESTO CAMPOS NUÑEZ',
+      bsaleDocumentId: 18364,
+      bsaleSerialNumber: 'TK08-1078',
+      lines: [],
+    };
+    const { controller, prisma, bsaleErp } = makeController(order);
+
+    await controller.changeCustomerDocument(
+      'ae3cf109-bc35-4774-8400-33947003a769',
+      {
+        customerDniRuc: '28124510',
+        reason: 'Cliente menor de edad, se realiza el cambio de DNI - Naysha',
+      },
+      actor,
+    );
+
+    expect(bsaleErp.voidDocument).toHaveBeenCalledWith(
+      expect.objectContaining({ bsaleDocumentId: 18364, bsaleDocumentNumber: 'TK08-1078' }),
+    );
+    const updateCall = prisma.orderJournal.update.mock.calls[0][0];
+    expect(updateCall.where).toEqual({ id: 'ae3cf109-bc35-4774-8400-33947003a769' });
+    expect(updateCall.data.customerDniRuc).toBe('28124510');
   });
 
   it('cambia el documento sin comprobante emitido sin pedir anulación', async () => {
