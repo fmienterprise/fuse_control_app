@@ -12,6 +12,7 @@ import {
   HttpStatus,
   Inject,
   NotFoundException,
+  ConflictException,
   Optional,
 } from '@nestjs/common';
 import { Request } from 'express';
@@ -661,6 +662,124 @@ export class SalesController {
     };
   }
 
+  /**
+   * Resuelve la anulación del comprobante BSale previo antes de un cambio que
+   * exige dejarlo anulado (re-emisión, cambio de modalidad o de documento del
+   * cliente). Dos caminos:
+   *
+   * - `voidInBsale: true`: FUSE Control anula por API (devolución por el total
+   *   → nota de crédito, idempotente, devuelve stock).
+   * - `confirmVoidedInBsale: true`: el operador ya lo anuló manualmente en
+   *   BSale; se verifica `state === 1` o una devolución existente antes de
+   *   tocar nada local.
+   *
+   * Falla cerrado: si BSale no confirma la anulación, no se modifica la orden.
+   * Bloquea la anulación de comprobantes de pedidos ya despachados o
+   * entregados en tienda.
+   */
+  private async resolveBsaleVoidForChange(
+    order: any,
+    body: { voidInBsale?: boolean; confirmVoidedInBsale?: boolean },
+    reason: string,
+  ): Promise<{ previousDocId: number | null; info: Record<string, unknown> | null }> {
+    const previousDocId = order?.bsaleDocumentId ? Number(order.bsaleDocumentId) : null;
+    if (!previousDocId) return { previousDocId: null, info: null };
+
+    const flowState = await this.readShippingFlowState(order.id);
+    if (flowState === 'DISPATCHED' || flowState === 'DELIVERED_STORE') {
+      throw new BadRequestException(
+        `ORDER_ALREADY_DISPATCHED: la orden ${order.orderNumber} ya fue despachada (${flowState}); ` +
+          'anula el comprobante directamente en BSale y gestiona la devolución con el courier.',
+      );
+    }
+
+    if (body?.voidInBsale === true) {
+      if (typeof this.bsaleErp.voidDocument !== 'function') {
+        throw new BadRequestException(
+          'BSALE_VOID_FAILED: la anulación automática no está disponible en este entorno.',
+        );
+      }
+      let result;
+      try {
+        result = await this.bsaleErp.voidDocument({ bsaleDocumentId: previousDocId, reason });
+      } catch (err: any) {
+        const message = String(err?.message || err);
+        throw new BadRequestException(
+          message.startsWith('BSALE_VOID_') ? message : `BSALE_VOID_FAILED: ${message}`,
+        );
+      }
+      return {
+        previousDocId,
+        info: {
+          mode: 'api',
+          returnId: result.returnId,
+          creditNoteDocumentId: result.creditNoteDocumentId,
+          creditNoteNumber: result.creditNoteNumber,
+          alreadyVoided: result.alreadyVoided,
+        },
+      };
+    }
+
+    if (body?.confirmVoidedInBsale === true) {
+      let state = 0;
+      let hasReturn = false;
+      let creditNoteNumber: number | null = null;
+      try {
+        if (typeof this.bsaleErp.getDocumentVoidState === 'function') {
+          const read = await this.bsaleErp.getDocumentVoidState(previousDocId);
+          state = read.state;
+          hasReturn = read.hasReturn;
+          creditNoteNumber = read.creditNoteNumber;
+        } else {
+          const read = await this.bsaleErp.readDocumentWithAttributes(previousDocId);
+          const document = read?.document;
+          if (!document || typeof document !== 'object') {
+            throw new Error('BSale no devolvió el documento');
+          }
+          state = Number(document.state ?? document.status ?? 0);
+        }
+      } catch (err: any) {
+        throw new BadRequestException(
+          `BSALE_VOID_VERIFICATION_UNAVAILABLE: no se pudo verificar el documento BSale #${previousDocId} (${String(
+            err?.message || err,
+          )}); no se modificó la venta.`,
+        );
+      }
+      if (state !== 1 && !hasReturn) {
+        throw new BadRequestException(
+          `BSALE_DOCUMENT_NOT_VOIDED: el documento BSale #${previousDocId} no figura anulado ni tiene devolución; no se modificó la venta.`,
+        );
+      }
+      return {
+        previousDocId,
+        info: { mode: 'manual', state, hasReturn, creditNoteNumber },
+      };
+    }
+
+    throw new BadRequestException(
+      'VOID_CONFIRMATION_REQUIRED: confirma la anulación del comprobante en BSale (anúlalo desde FUSE Control o marca que ya lo anulaste) antes de continuar.',
+    );
+  }
+
+  /** `shipping_flow_state` vive en SQL plano; lectura best-effort para el guard. */
+  private async readShippingFlowState(orderId: string): Promise<string | null> {
+    try {
+      if (typeof (this.prisma as any).$queryRaw === 'function') {
+        const rows = await (this.prisma as any).$queryRaw`
+          SELECT shipping_flow_state
+            FROM orders_journal
+           WHERE id = ${orderId}::uuid
+           LIMIT 1
+        `;
+        const value = Array.isArray(rows) ? rows[0]?.shipping_flow_state : null;
+        return value ? String(value) : null;
+      }
+    } catch {
+      // Guard best-effort: si no se puede leer el flujo, la anulación sigue su curso.
+    }
+    return null;
+  }
+
   private async findOrderByIdOrShopifyId(rawId: string, includeLines = false): Promise<any | null> {
     const trimmedId = String(rawId ?? '').trim();
     if (!trimmedId) return null;
@@ -1046,17 +1165,13 @@ export class SalesController {
     @Body()
     body: {
       confirmVoidedInBsale?: boolean;
+      voidInBsale?: boolean;
       reason?: string;
       replacements?: Array<{ lineId: string; newShopifyVariantId: string }>;
     },
     @CurrentUser() user?: AuthUser,
     @Req() req?: Request,
   ) {
-    if (body?.confirmVoidedInBsale !== true) {
-      throw new BadRequestException(
-        'VOID_CONFIRMATION_REQUIRED: debes confirmar que el comprobante anterior ya fue anulado en BSale antes de re-emitir.',
-      );
-    }
     const trimmedReason = String(body?.reason ?? '').trim();
     if (!trimmedReason) {
       throw new BadRequestException(
@@ -1077,29 +1192,8 @@ export class SalesController {
       );
     }
 
-    const previousDocId = order.bsaleDocumentId;
-    let previousDocument: any = null;
-    try {
-      const read = await this.bsaleErp.readDocumentWithAttributes(previousDocId);
-      previousDocument = read?.document ?? null;
-    } catch {
-      throw new BadRequestException(
-        `BSALE_VOID_VERIFICATION_UNAVAILABLE: no se pudo verificar el documento BSale #${previousDocId}; no se modificó la venta ni se emitió un reemplazo.`,
-      );
-    }
-    if (!previousDocument || typeof previousDocument !== 'object') {
-      throw new BadRequestException(
-        `BSALE_VOID_VERIFICATION_UNAVAILABLE: BSale no devolvió el documento #${previousDocId}; no se modificó la venta ni se emitió un reemplazo.`,
-      );
-    }
-    const previousDocumentState = Number(
-      previousDocument.state ?? previousDocument.status ?? 0,
-    );
-    if (previousDocumentState !== 1) {
-      throw new BadRequestException(
-        `BSALE_DOCUMENT_NOT_VOIDED: el documento BSale #${previousDocId} no figura anulado; no se modificó la venta ni se emitió un reemplazo.`,
-      );
-    }
+    const voidOutcome = await this.resolveBsaleVoidForChange(order, body, trimmedReason);
+    const previousDocId = voidOutcome.previousDocId ?? Number(order.bsaleDocumentId);
 
     const actorName = String(user?.fullName || user?.email || user?.role || 'Sistema');
     const actorRole = String(user?.role || 'Op');
@@ -1189,6 +1283,7 @@ export class SalesController {
           reviewContext: {
             resolution: 'reissue_after_void',
             voidedBsaleDocumentId: previousDocId,
+            bsaleVoid: voidOutcome.info,
             oldSalesId,
             nextSalesId,
             replacements: diff,
@@ -1213,6 +1308,7 @@ export class SalesController {
           payloadDiff: {
             orderNumber: order.orderNumber,
             voidedBsaleDocumentId: previousDocId,
+            bsaleVoid: voidOutcome.info,
             oldSalesId,
             nextSalesId,
             replacements: diff,
@@ -1264,6 +1360,7 @@ export class SalesController {
     @Body()
     body: {
       confirmVoidedInBsale?: boolean;
+      voidInBsale?: boolean;
       reason?: string;
       shippingCarrier?: 'olva' | 'shalom';
       shippingAddress?: string;
@@ -1308,11 +1405,7 @@ export class SalesController {
       );
     }
 
-    if (order.bsaleDocumentId && body?.confirmVoidedInBsale !== true) {
-      throw new BadRequestException(
-        'VOID_CONFIRMATION_REQUIRED: debes confirmar que el comprobante anterior ya fue anulado en BSale antes de convertir a envío.',
-      );
-    }
+    const voidOutcome = await this.resolveBsaleVoidForChange(order, body, trimmedReason);
 
     const actorName = String(user?.fullName || user?.email || user?.role || 'Sistema');
     const actorRole = String(user?.role || 'Op');
@@ -1335,7 +1428,7 @@ export class SalesController {
         ? Number(process.env.BSALE_SHIPPING_VARIANT_PROV || 454)
         : Number(process.env.BSALE_SHIPPING_VARIANT_LIMA || 453);
 
-    const previousDocId = order.bsaleDocumentId ?? null;
+    const previousDocId = voidOutcome.previousDocId;
     const oldSalesId = order.salesId;
     let nextSalesId = oldSalesId;
     if (previousDocId) {
@@ -1415,6 +1508,7 @@ export class SalesController {
       reviewContext: {
         resolution: 'convert_rt_to_shipping',
         voidedBsaleDocumentId: previousDocId,
+        bsaleVoid: voidOutcome.info,
         shippingCarrier,
         shippingAddress: trimmedAddress,
         shippingDistrict: trimmedDistrict,
@@ -1449,6 +1543,7 @@ export class SalesController {
             previousDocumentTypeId: 49,
             nextDocumentTypeId: 50,
             voidedBsaleDocumentId: previousDocId,
+            bsaleVoid: voidOutcome.info,
             oldSalesId,
             nextSalesId,
             shippingCarrier,
@@ -1486,6 +1581,7 @@ export class SalesController {
     @Body()
     body: {
       confirmVoidedInBsale?: boolean;
+      voidInBsale?: boolean;
       reason?: string;
     },
     @CurrentUser() user?: AuthUser,
@@ -1517,11 +1613,7 @@ export class SalesController {
       );
     }
 
-    if (order.bsaleDocumentId && body?.confirmVoidedInBsale !== true) {
-      throw new BadRequestException(
-        'VOID_CONFIRMATION_REQUIRED: debes confirmar que el comprobante de envío ya fue anulado en BSale antes de cambiar a recojo en tienda.',
-      );
-    }
+    const voidOutcome = await this.resolveBsaleVoidForChange(order, body, trimmedReason);
 
     const actorName = String(user?.fullName || user?.email || user?.role || 'Sistema');
     const actorRole = String(user?.role || 'Op');
@@ -1543,7 +1635,7 @@ export class SalesController {
         ? Number(Math.max(0, currentGross - removedShippingAmountPen).toFixed(2))
         : undefined;
 
-    const previousDocId = order.bsaleDocumentId ?? null;
+    const previousDocId = voidOutcome.previousDocId;
     const oldSalesId = order.salesId;
     let nextSalesId = oldSalesId;
     if (previousDocId) {
@@ -1596,6 +1688,7 @@ export class SalesController {
       reviewContext: {
         resolution: 'convert_shipping_to_rt',
         voidedBsaleDocumentId: previousDocId,
+        bsaleVoid: voidOutcome.info,
         removedShippingAmountPen,
         reason: trimmedReason,
         resolvedBy: actorName,
@@ -1637,6 +1730,7 @@ export class SalesController {
             previousDocumentTypeId: 50,
             nextDocumentTypeId: 49,
             voidedBsaleDocumentId: previousDocId,
+            bsaleVoid: voidOutcome.info,
             oldSalesId,
             nextSalesId,
             removedShippingAmountPen,
@@ -1788,6 +1882,188 @@ export class SalesController {
   }
 
   /**
+   * S4 — Cambia el DNI/RUC (y opcionalmente el nombre) de un pedido. Si ya hay
+   * comprobante BSale emitido, exige anularlo (por API o confirmación manual),
+   * rota el salesId (-R1…) y deja la orden lista en VALIDATED con el cliente
+   * verificado para re-emitir con el nuevo documento. BSale NUNCA actualiza el
+   * DNI/RUC de un comprobante ya emitido: la única vía es anular y re-emitir.
+   */
+  @Post('orders/:shopifyOrderId/change-customer-document')
+  @HttpCode(HttpStatus.OK)
+  async changeCustomerDocument(
+    @Param('shopifyOrderId') shopifyOrderId: string,
+    @Body()
+    body: {
+      customerDniRuc?: string;
+      customerName?: string;
+      reason?: string;
+      voidInBsale?: boolean;
+      confirmVoidedInBsale?: boolean;
+    },
+    @CurrentUser() user?: AuthUser,
+    @Req() req?: Request,
+  ) {
+    const customerDniRuc = String(body?.customerDniRuc ?? '').trim();
+    if (!/^\d{8}$|^\d{11}$/.test(customerDniRuc) || /^0+$/.test(customerDniRuc)) {
+      throw new BadRequestException(
+        'CLIENT_DNI_INVALID: Ingresa un DNI de 8 dígitos o RUC de 11 dígitos válido.',
+      );
+    }
+
+    let customerName: string | undefined;
+    if (body?.customerName !== undefined) {
+      customerName = String(body?.customerName ?? '')
+        .trim()
+        .replace(/\s+/g, ' ');
+      const nameWords = customerName.split(' ').filter(Boolean);
+      if (
+        !customerName ||
+        /^\d+$/.test(customerName) ||
+        !/[a-zA-ZÀ-ÿ]/.test(customerName) ||
+        (nameWords.length < 2 && customerName.length < 3)
+      ) {
+        throw new BadRequestException(
+          'CLIENT_NAME_MISSING: Ingresa los nombres y apellidos del cliente (mínimo 3 caracteres).',
+        );
+      }
+    }
+
+    const trimmedReason = String(body?.reason ?? '').trim();
+    if (!trimmedReason) {
+      throw new BadRequestException(
+        'REASON_REQUIRED: explica el motivo del cambio de DNI/RUC (viaja en el comentario de BSale).',
+      );
+    }
+
+    const order = await this.findOrderByIdOrShopifyId(shopifyOrderId, true);
+    if (!order) {
+      throw new NotFoundException(`ORDER_NOT_FOUND: no existe la orden ${shopifyOrderId}`);
+    }
+
+    const previousCustomerDniRuc = String(order.customerDniRuc ?? '').trim() || null;
+    if (previousCustomerDniRuc && previousCustomerDniRuc === customerDniRuc) {
+      throw new BadRequestException(
+        `SAME_CUSTOMER_DOCUMENT: la orden ${order.orderNumber} ya tiene el DNI/RUC «${customerDniRuc}».`,
+      );
+    }
+
+    const voidOutcome = await this.resolveBsaleVoidForChange(order, body, trimmedReason);
+    const previousDocId = voidOutcome.previousDocId;
+    const oldSalesId = order.salesId;
+    let nextSalesId = oldSalesId;
+    if (previousDocId) {
+      const rMatch = oldSalesId.match(/^(.*)-R(\d+)$/);
+      nextSalesId = rMatch ? `${rMatch[1]}-R${Number(rMatch[2]) + 1}` : `${oldSalesId}-R1`;
+    }
+
+    const actorName = String(user?.fullName || user?.email || user?.role || 'Sistema');
+    const actorRole = String(user?.role || 'Op');
+    const updatedAt = new Date().toISOString();
+    const nameChange =
+      customerName !== undefined &&
+      customerName !== String(order.customerName ?? '').trim()
+        ? ` · nombre: ${String(order.customerName ?? '').trim() || 'vacío'} → ${customerName}`
+        : '';
+    const obsText = `Cambio de DNI/RUC del cliente — ${
+      previousDocId ? `reemplaza doc BSale #${previousDocId} anulado · ` : ''
+    }${previousCustomerDniRuc ?? 'sin DNI/RUC'} → ${customerDniRuc}${nameChange} · Motivo: ${trimmedReason}`;
+
+    const prevReviewContext =
+      order.reviewContext && typeof order.reviewContext === 'object'
+        ? (order.reviewContext as Record<string, unknown>)
+        : {};
+
+    const updated = await this.prisma.$transaction([
+      this.prisma.orderObservation.create({
+        data: {
+          orderId: order.id,
+          authorName: actorName,
+          authorRole: actorRole,
+          kind: 'OTRO',
+          text: obsText,
+        },
+      }),
+      this.prisma.orderJournal.update({
+        where: { shopifyOrderId },
+        data: {
+          customerDniRuc,
+          ...(customerName !== undefined ? { customerName } : {}),
+          state: OrderState.VALIDATED,
+          errorCode: null,
+          ...(previousDocId
+            ? {
+                salesId: nextSalesId,
+                bsaleDocumentId: null,
+                bsaleSerialNumber: null,
+              }
+            : {}),
+          reviewContext: {
+            ...(prevReviewContext.stockOverrideApproved ? { stockOverrideApproved: true } : {}),
+            resolution: 'change_customer_document',
+            manualCustomerVerified: true,
+            previousCustomerDniRuc,
+            customerDniRuc,
+            voidedBsaleDocumentId: previousDocId,
+            bsaleVoid: voidOutcome.info,
+            reason: trimmedReason,
+            updatedBy: actorName,
+            updatedAt,
+          } as any,
+        },
+      }),
+    ]);
+    const updatedOrder = updated[updated.length - 1];
+
+    try {
+      await this.prisma.auditLog.create({
+        data: {
+          userId: user?.id ?? null,
+          actorRole,
+          actionCode: 'CUSTOMER_DOCUMENT_CHANGED',
+          targetRef: order.id,
+          payloadDiff: {
+            orderNumber: order.orderNumber,
+            previousDniRuc: previousCustomerDniRuc,
+            customerDniRuc,
+            previousName: order.customerName,
+            customerName: customerName ?? order.customerName,
+            voidedBsaleDocumentId: previousDocId,
+            bsaleVoid: voidOutcome.info,
+            oldSalesId,
+            nextSalesId,
+            observationText: obsText,
+            reason: trimmedReason,
+            updatedBy: actorName,
+            updatedAt,
+          } as any,
+          ipAddress: req?.ip || '127.0.0.1',
+        },
+      });
+    } catch {
+      // Auditoría best-effort
+    }
+
+    let emission: any = null;
+    if (typeof this.emitUseCase?.execute === 'function') {
+      emission = await this.emitUseCase.execute({
+        userId: user?.id,
+        actorRole,
+        ipAddress: req?.ip,
+        manual: true,
+      });
+    }
+
+    const orderOutcome =
+      emission?.results?.find((r: any) => r.orderId === order.id) ?? null;
+
+    return {
+      order: updatedOrder,
+      emission,
+      orderOutcome,
+    };
+  }
+
+  /**
    * T18 (S18) — Actualiza los datos editables del cliente/pedido en
    * `orders_journal` (nombre, DNI/RUC y contacto/dirección en columnas SQL
    * existentes), registra auditoría y devuelve los campos actualizados.
@@ -1888,6 +2164,16 @@ export class SalesController {
     const order = await this.findOrderByIdOrShopifyId(id, false);
     if (!order) {
       throw new NotFoundException(`ORDER_NOT_FOUND: no existe la orden ${String(id ?? '').trim()}`);
+    }
+
+    if (
+      normalizedDoc !== undefined &&
+      order.bsaleDocumentId &&
+      normalizedDoc !== String(order.customerDniRuc ?? '').trim()
+    ) {
+      throw new ConflictException(
+        `CUSTOMER_DOCUMENT_LOCKED_BY_BSALE_DOCUMENT: la orden ${order.orderNumber} ya tiene comprobante BSale #${order.bsaleDocumentId}; cambia el DNI/RUC con anulación y re-emisión.`,
+      );
     }
 
     let prevContact: Record<string, any> = {};

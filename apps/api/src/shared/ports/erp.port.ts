@@ -143,6 +143,31 @@ export interface BsaleDocumentShippingResult {
   guideSerial?: string | null;
 }
 
+export interface BsaleDocumentVoidInput {
+  /** Documento BSale emitido que se anula (venta 49/50/51…). */
+  bsaleDocumentId: number;
+  /** Motivo que viaja en la devolución / nota de crédito. */
+  reason: string;
+}
+
+export interface BsaleDocumentVoidResult {
+  /** Devolución creada (o reutilizada) en BSale. */
+  returnId: number;
+  creditNoteDocumentId: number | null;
+  creditNoteNumber: number | null;
+  /** `true` cuando ya existía una devolución para el documento (no se creó otra). */
+  alreadyVoided: boolean;
+}
+
+export interface BsaleDocumentVoidState {
+  /** `state` del documento en BSale (1 = anulado). */
+  state: number;
+  /** `true` cuando existe una devolución (nota de crédito) para el documento. */
+  hasReturn: boolean;
+  creditNoteDocumentId: number | null;
+  creditNoteNumber: number | null;
+}
+
 export interface IErpPort {
   fetchOfficeStocks(officeId: number): Promise<ErpStockItem[]>;
   /**
@@ -210,6 +235,21 @@ export interface IErpPort {
   createDocumentShipping?(
     input: BsaleDocumentShippingInput,
   ): Promise<BsaleDocumentShippingResult>;
+  /**
+   * Anula un documento BSale ya emitido. La API v1 no permite `DELETE`, así que
+   * se emite una devolución por el total (`POST /v1/returns.json`) que genera la
+   * nota de crédito y devuelve el stock. Idempotente: si el documento ya tiene
+   * una devolución devuelve la existente (`alreadyVoided: true`) sin crear otra
+   * (una segunda nota de crédito devolvería el stock dos veces).
+   */
+  voidDocument?(input: BsaleDocumentVoidInput): Promise<BsaleDocumentVoidResult>;
+  /**
+   * Estado de anulación de un documento BSale: `state === 1` cuando el
+   * documento fue anulado, o `hasReturn === true` cuando existe una devolución
+   * (nota de crédito) asociada. Solo lectura; lo usa el camino de anulación
+   * manual confirmada por el operador.
+   */
+  getDocumentVoidState?(bsaleDocumentId: number): Promise<BsaleDocumentVoidState>;
 }
 
 export const ERP_PORT = Symbol('IErpPort');

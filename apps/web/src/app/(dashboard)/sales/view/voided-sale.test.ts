@@ -311,7 +311,7 @@ test('behavior: voided shipping detail disables quote and guide controls', () =>
   assert.doesNotMatch(html, /data-testid="btn-convert-shipping-to-rt"/);
 });
 
-async function submitReissue(response: any) {
+async function submitReissue(response: any, voidMode: 'fuse' | 'manual' = 'fuse') {
   const h = loadHarness();
   const originalFetch = globalThis.fetch;
   const calls: Array<{ url: string; options: any }> = [];
@@ -331,7 +331,7 @@ async function submitReissue(response: any) {
   };
   try {
     h.renderDetail({
-      order: makeOrder(), swapModalOpen: true, swapConfirmVoid: true, swapReason: 'Replacement reason',
+      order: makeOrder(), swapModalOpen: true, swapVoidMode: voidMode, swapReason: 'Replacement reason',
     });
     const footer = h.modalFooter() as React.ReactElement<any> | null;
     assert.ok(footer, 'modal footer was not rendered');
@@ -355,13 +355,29 @@ test('behavior: reissue success notice uses the actual orderOutcome document', a
   const request = calls.find((call) => call.url.includes('/reissue-after-void'));
   assert.ok(request);
   assert.deepEqual(JSON.parse(request.options.body), {
-    confirmVoidedInBsale: true, reason: 'Replacement reason', replacements: [],
+    voidInBsale: true, reason: 'Replacement reason', replacements: [],
   });
   const notice = h.lastUpdate('swapNotice');
   assert.match(notice, /#18077/);
   assert.match(notice, /TK07-1026/);
   assert.doesNotMatch(notice, /lista para re-emitir/);
   assert.equal(h.lastUpdate('swapModalOpen'), false);
+});
+
+test('behavior: manual void mode sends confirmVoidedInBsale instead of voidInBsale', async () => {
+  const { calls } = await submitReissue(
+    {
+      orderOutcome: {
+        orderId: 'journal-1730', outcome: 'EMITTED', bsaleDocumentId: 18077, bsaleSerialNumber: 'TK07-1026',
+      },
+    },
+    'manual',
+  );
+  const request = calls.find((call) => call.url.includes('/reissue-after-void'));
+  assert.ok(request);
+  assert.deepEqual(JSON.parse(request.options.body), {
+    confirmVoidedInBsale: true, reason: 'Replacement reason', replacements: [],
+  });
 });
 
 test('behavior: missing orderOutcome cannot produce a false ready-to-reissue success', async () => {

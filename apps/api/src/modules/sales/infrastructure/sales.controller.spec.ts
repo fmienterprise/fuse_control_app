@@ -838,7 +838,7 @@ describe('SalesController.updateCustomerAndEmit (S5 — completar cliente y auto
 describe('SalesController.convertToShipping — conversión RT (49) a Envío (50)', () => {
   const actor = { id: 'u-1', email: 'farid@fmienterprise.com', fullName: 'Farid', role: 'Sa' } as any;
 
-  function makeController(order: any) {
+  function makeController(order: any, bsaleErp?: any) {
     const prisma: any = {
       orderJournal: {
         findUnique: jest.fn().mockResolvedValue(order),
@@ -855,8 +855,16 @@ describe('SalesController.convertToShipping — conversión RT (49) a Envío (50
       },
       $transaction: jest.fn(async (ops: any[]) => ops),
     };
-    const controller = new SalesController(prisma, {} as any, {} as any, {} as any);
-    return { controller, prisma };
+    const erp = bsaleErp ?? {
+      getDocumentVoidState: jest.fn(async () => ({
+        state: 1,
+        hasReturn: false,
+        creditNoteDocumentId: null,
+        creditNoteNumber: null,
+      })),
+    };
+    const controller = new SalesController(prisma, {} as any, {} as any, {} as any, erp);
+    return { controller, prisma, bsaleErp: erp };
   }
 
   it('valida motivo, dirección, tipo de documento 49 y confirmación de anulación cuando ya tiene doc BSale', async () => {
@@ -1120,6 +1128,274 @@ describe('SalesController.convertToShipping — conversión RT (49) a Envío (50
         text: expect.stringMatching(/Cambio de Envío a RT.*#21002.*Flete descontado: S\/ 12\.00/),
       }),
     });
+  });
+
+  it('anula desde FUSE Control (voidInBsale) sin exigir confirmación manual y persiste la devolución en reviewContext', async () => {
+    const emittedRt = {
+      id: 'ord-rt-fuse',
+      shopifyOrderId: '9009',
+      orderNumber: '#1809',
+      salesId: 'SHOPIFY-9009',
+      documentTypeId: 49,
+      bsaleDocumentId: 66009,
+      grossTotalPen: 100,
+      lines: [{ id: 'l-1', isShippingService: false }],
+    };
+    const bsaleErp = {
+      voidDocument: jest.fn().mockResolvedValue({
+        returnId: 777,
+        creditNoteDocumentId: 66010,
+        creditNoteNumber: 900,
+        alreadyVoided: false,
+      }),
+    };
+    const { controller, prisma } = makeController(emittedRt, bsaleErp);
+
+    await controller.convertToShipping(
+      '9009',
+      {
+        voidInBsale: true,
+        reason: 'Cliente pidió envío',
+        shippingAddress: 'Av. Larco 123',
+      },
+      actor,
+    );
+
+    expect(bsaleErp.voidDocument).toHaveBeenCalledWith({
+      bsaleDocumentId: 66009,
+      reason: 'Cliente pidió envío',
+    });
+    const updateCall = prisma.orderJournal.update.mock.calls[0][0];
+    expect(updateCall.data.reviewContext).toEqual(
+      expect.objectContaining({
+        voidedBsaleDocumentId: 66009,
+        bsaleVoid: expect.objectContaining({
+          mode: 'api',
+          returnId: 777,
+          creditNoteDocumentId: 66010,
+          creditNoteNumber: 900,
+        }),
+      }),
+    );
+  });
+
+  it('bloquea la anulación con ORDER_ALREADY_DISPATCHED si el pedido ya fue despachado o entregado en tienda', async () => {
+    const emittedRt = {
+      id: 'ord-rt-disp',
+      shopifyOrderId: '9010',
+      orderNumber: '#1810',
+      salesId: 'SHOPIFY-9010',
+      documentTypeId: 49,
+      bsaleDocumentId: 66010,
+      lines: [],
+    };
+    const { controller, prisma } = makeController(emittedRt);
+    prisma.$queryRaw = jest.fn().mockResolvedValue([{ shipping_flow_state: 'DISPATCHED' }]);
+
+    await expect(
+      controller.convertToShipping(
+        '9010',
+        { voidInBsale: true, reason: 'Cambio', shippingAddress: 'Av. Larco 123' },
+        actor,
+      ),
+    ).rejects.toThrow(/ORDER_ALREADY_DISPATCHED/);
+    expect(prisma.orderJournal.update).not.toHaveBeenCalled();
+  });
+});
+
+/**
+ * S4 — Cambio de DNI/RUC con comprobante emitido: exige anular el comprobante
+ * (por API o confirmación manual), rota el salesId y deja la orden lista para
+ * re-emitir con el nuevo documento. BSale nunca edita el DNI/RUC de un
+ * comprobante ya emitido.
+ */
+describe('SalesController.changeCustomerDocument (S4 — cambio de DNI/RUC con anulación)', () => {
+  const actor = { id: 'u-1', email: 'farid@fmienterprise.com', fullName: 'Farid', role: 'Sa' } as any;
+
+  function makeController(order: any, deps: { bsaleErp?: any; emitUseCase?: any } = {}) {
+    const prisma: any = {
+      orderJournal: {
+        findUnique: jest.fn().mockResolvedValue(order),
+        update: jest.fn((args) => ({ __op: 'journal_update', ...args })),
+      },
+      orderObservation: {
+        create: jest.fn((args) => ({ __op: 'obs_create', ...args })),
+      },
+      auditLog: { create: jest.fn().mockResolvedValue({ id: 'audit-cd-1' }) },
+      $transaction: jest.fn(async (ops: any[]) =>
+        ops.map((op) => (op?.__op === 'journal_update' ? { ...order, ...op.data } : op)),
+      ),
+    };
+    const emitUseCase = deps.emitUseCase ?? {
+      execute: jest.fn().mockResolvedValue({ processed: 0, results: [] }),
+    };
+    const bsaleErp = deps.bsaleErp ?? {
+      getDocumentVoidState: jest.fn(async () => ({
+        state: 1,
+        hasReturn: false,
+        creditNoteDocumentId: null,
+        creditNoteNumber: null,
+      })),
+      voidDocument: jest.fn().mockResolvedValue({
+        returnId: 901,
+        creditNoteDocumentId: 66200,
+        creditNoteNumber: 950,
+        alreadyVoided: false,
+      }),
+    };
+    const controller = new SalesController(prisma, {} as any, {} as any, emitUseCase, bsaleErp);
+    return { controller, prisma, emitUseCase, bsaleErp };
+  }
+
+  it('exige DNI/RUC válido, motivo y que el documento realmente cambie', async () => {
+    const order = {
+      id: 'ord-cd-1',
+      shopifyOrderId: '7001',
+      orderNumber: '#1901',
+      salesId: 'SHOPIFY-7001',
+      customerDniRuc: '72471355',
+      customerName: 'Cliente Original',
+      bsaleDocumentId: 18335,
+      lines: [],
+    };
+    const { controller } = makeController(order);
+
+    await expect(
+      controller.changeCustomerDocument('7001', { customerDniRuc: '123', reason: 'x' }, actor),
+    ).rejects.toThrow(/CLIENT_DNI_INVALID/);
+    await expect(
+      controller.changeCustomerDocument('7001', { customerDniRuc: '71234567', reason: '  ' }, actor),
+    ).rejects.toThrow(/REASON_REQUIRED/);
+    await expect(
+      controller.changeCustomerDocument(
+        '7001',
+        { customerDniRuc: '72471355', reason: 'Cambio de cliente' },
+        actor,
+      ),
+    ).rejects.toThrow(/SAME_CUSTOMER_DOCUMENT/);
+  });
+
+  it('anula por API, rota salesId (-R1), limpia BSale, marca cliente verificado y re-emite', async () => {
+    const order = {
+      id: 'ord-cd-2',
+      shopifyOrderId: '7002',
+      orderNumber: '#1902',
+      salesId: 'SHOPIFY-7002',
+      customerDniRuc: '72471355',
+      customerName: 'Cliente Original',
+      bsaleDocumentId: 18336,
+      bsaleSerialNumber: 'TK08-1080',
+      reviewContext: { stockOverrideApproved: true, other: 'ignored' },
+      lines: [],
+    };
+    const emitUseCase = {
+      execute: jest.fn().mockResolvedValue({
+        processed: 1,
+        results: [{ orderId: 'ord-cd-2', outcome: 'EMITTED', bsaleDocumentId: 18340 }],
+      }),
+    };
+    const { controller, prisma, bsaleErp } = makeController(order, { emitUseCase });
+
+    const res: any = await controller.changeCustomerDocument(
+      '7002',
+      {
+        customerDniRuc: '71234567',
+        customerName: 'Ana Lucía Torres',
+        reason: 'DNI mal registrado en el pedido',
+        voidInBsale: true,
+      },
+      actor,
+    );
+
+    expect(bsaleErp.voidDocument).toHaveBeenCalledWith({
+      bsaleDocumentId: 18336,
+      reason: 'DNI mal registrado en el pedido',
+    });
+    const updateCall = prisma.orderJournal.update.mock.calls[0][0];
+    expect(updateCall.data).toEqual(
+      expect.objectContaining({
+        customerDniRuc: '71234567',
+        customerName: 'Ana Lucía Torres',
+        state: 'VALIDATED',
+        errorCode: null,
+        salesId: 'SHOPIFY-7002-R1',
+        bsaleDocumentId: null,
+        bsaleSerialNumber: null,
+      }),
+    );
+    expect(updateCall.data.reviewContext).toEqual(
+      expect.objectContaining({
+        resolution: 'change_customer_document',
+        manualCustomerVerified: true,
+        stockOverrideApproved: true,
+        voidedBsaleDocumentId: 18336,
+        bsaleVoid: expect.objectContaining({ mode: 'api', returnId: 901 }),
+      }),
+    );
+    expect(prisma.auditLog.create).toHaveBeenCalledWith({
+      data: expect.objectContaining({
+        actionCode: 'CUSTOMER_DOCUMENT_CHANGED',
+        targetRef: 'ord-cd-2',
+      }),
+    });
+    expect(emitUseCase.execute).toHaveBeenCalledWith(
+      expect.objectContaining({ userId: actor.id, manual: true }),
+    );
+    expect(res.order.customerDniRuc).toBe('71234567');
+    expect(res.orderOutcome).toEqual(
+      expect.objectContaining({ orderId: 'ord-cd-2', outcome: 'EMITTED' }),
+    );
+  });
+
+  it('cambia el documento sin comprobante emitido sin pedir anulación', async () => {
+    const order = {
+      id: 'ord-cd-3',
+      shopifyOrderId: '7003',
+      orderNumber: '#1903',
+      salesId: 'SHOPIFY-7003',
+      customerDniRuc: null,
+      customerName: 'Cliente',
+      bsaleDocumentId: null,
+      lines: [],
+    };
+    const { controller, prisma, bsaleErp } = makeController(order);
+
+    await controller.changeCustomerDocument(
+      '7003',
+      { customerDniRuc: '71234567', reason: 'Completar DNI' },
+      actor,
+    );
+
+    expect(bsaleErp.voidDocument).not.toHaveBeenCalled();
+    const updateCall = prisma.orderJournal.update.mock.calls[0][0];
+    expect(updateCall.data.customerDniRuc).toBe('71234567');
+    expect(updateCall.data.salesId).toBeUndefined();
+    expect(updateCall.data.reviewContext).toEqual(
+      expect.objectContaining({ resolution: 'change_customer_document', manualCustomerVerified: true }),
+    );
+  });
+
+  it('exige anulación cuando hay comprobante y no se indica ningún modo (VOID_CONFIRMATION_REQUIRED)', async () => {
+    const order = {
+      id: 'ord-cd-4',
+      shopifyOrderId: '7004',
+      orderNumber: '#1904',
+      salesId: 'SHOPIFY-7004',
+      customerDniRuc: '72471355',
+      customerName: 'Cliente',
+      bsaleDocumentId: 18337,
+      lines: [],
+    };
+    const { controller, prisma } = makeController(order);
+
+    await expect(
+      controller.changeCustomerDocument(
+        '7004',
+        { customerDniRuc: '71234567', reason: 'Cambio' },
+        actor,
+      ),
+    ).rejects.toThrow(/VOID_CONFIRMATION_REQUIRED/);
+    expect(prisma.orderJournal.update).not.toHaveBeenCalled();
   });
 });
 
@@ -1442,11 +1718,12 @@ describe('SalesController.updateCustomer (T18 / S18 — edición de datos del pe
   };
 
   it('actualiza nombre, DNI/RUC y campos de contacto SQL, escribe auditoría y devuelve los campos actualizados', async () => {
+    const order = { ...baseOrder, bsaleDocumentId: null };
     const prisma: any = {
       orderJournal: {
-        findFirst: jest.fn().mockResolvedValue(baseOrder),
+        findFirst: jest.fn().mockResolvedValue(order),
         update: jest.fn().mockImplementation(async ({ data }: any) => ({
-          ...baseOrder,
+          ...order,
           ...data,
         })),
       },
@@ -1505,11 +1782,12 @@ describe('SalesController.updateCustomer (T18 / S18 — edición de datos del pe
   });
 
   it('acepta customerDocument como alias de DNI/RUC y actualización parcial sin exigir todos los campos', async () => {
+    const order = { ...baseOrder, bsaleDocumentId: null };
     const prisma: any = {
       orderJournal: {
-        findFirst: jest.fn().mockResolvedValue(baseOrder),
+        findFirst: jest.fn().mockResolvedValue(order),
         update: jest.fn().mockImplementation(async ({ data }: any) => ({
-          ...baseOrder,
+          ...order,
           ...data,
         })),
       },
@@ -1543,6 +1821,50 @@ describe('SalesController.updateCustomer (T18 / S18 — edición de datos del pe
     expect(res.customerDniRuc).toBe('20123456789');
     expect(res.customerProvince).toBe('Callao');
     expect(res.customerPhone).toBe('900000001');
+  });
+
+  it('bloquea (409) el cambio de DNI/RUC cuando la orden ya tiene comprobante BSale emitido', async () => {
+    const prisma: any = {
+      orderJournal: {
+        findFirst: jest.fn().mockResolvedValue(baseOrder),
+        update: jest.fn(),
+      },
+      $executeRaw: jest.fn(),
+    };
+    const controller = new SalesController(prisma, {} as any, {} as any, {} as any);
+
+    await expect(
+      controller.updateCustomer(baseOrder.id, { customerDniRuc: '71234567' }, actor),
+    ).rejects.toThrow(/CUSTOMER_DOCUMENT_LOCKED_BY_BSALE_DOCUMENT/);
+    expect(prisma.orderJournal.update).not.toHaveBeenCalled();
+  });
+
+  it('permite editar nombre y contacto (mismo DNI/RUC) aunque la orden ya tenga comprobante BSale', async () => {
+    const prisma: any = {
+      orderJournal: {
+        findFirst: jest.fn().mockResolvedValue(baseOrder),
+        update: jest.fn().mockImplementation(async ({ data }: any) => ({
+          ...baseOrder,
+          ...data,
+        })),
+      },
+      $queryRaw: jest.fn().mockResolvedValue([]),
+      $executeRaw: jest.fn().mockResolvedValue(1),
+      auditLog: { create: jest.fn().mockResolvedValue({ id: 'audit-same-doc' }) },
+    };
+    const controller = new SalesController(prisma, {} as any, {} as any, {} as any);
+
+    const res: any = await controller.updateCustomer(
+      baseOrder.id,
+      { customerDniRuc: baseOrder.customerDniRuc, customerName: 'Cliente Corregido' },
+      actor,
+    );
+
+    expect(prisma.orderJournal.update).toHaveBeenCalledWith({
+      where: { id: baseOrder.id },
+      data: { customerName: 'Cliente Corregido', customerDniRuc: baseOrder.customerDniRuc },
+    });
+    expect(res.customerName).toBe('Cliente Corregido');
   });
 
   it('rechaza payloads inválidos (DNI inválido, nombre inválido, teléfono inválido, cuerpo vacío y orden inexistente)', async () => {

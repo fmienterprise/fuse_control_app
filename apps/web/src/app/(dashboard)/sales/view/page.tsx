@@ -906,6 +906,66 @@ function bsaleDocRef(order: Pick<OrderRecord, 'bsaleSerialNumber' | 'bsaleDocume
   return order.bsaleDocumentId ? `#${order.bsaleDocumentId}` : 'el comprobante';
 }
 
+/**
+ * How an already-issued BSale document will be voided before re-emitting:
+ * `fuse` → FUSE Control generates the credit note / return ticket itself;
+ * `manual` → the operator already voided it in BSale by hand.
+ */
+type BsaleVoidMode = 'fuse' | 'manual';
+
+function BsaleVoidModeChoice({
+  docRef,
+  mode,
+  onChange,
+  testIdPrefix,
+}: {
+  docRef: string;
+  mode: BsaleVoidMode;
+  onChange: (mode: BsaleVoidMode) => void;
+  testIdPrefix: string;
+}) {
+  return (
+    <fieldset className="space-y-2 rounded-lg border border-amber-200 bg-amber-50 p-3">
+      <legend className="px-1 text-[11px] font-bold text-amber-950">
+        Anulación del comprobante emitido en BSale
+      </legend>
+      <label className="flex items-start gap-2 cursor-pointer">
+        <input
+          type="radio"
+          name={testIdPrefix}
+          value="fuse"
+          data-testid={`${testIdPrefix}-void-mode-fuse`}
+          checked={mode === 'fuse'}
+          onChange={() => onChange('fuse')}
+          className="mt-0.5"
+        />
+        <span className="text-[11px] font-medium text-amber-950">
+          <span className="font-bold">
+            Anular el comprobante {docRef} en BSale desde FUSE Control
+          </span>
+          <span className="mt-0.5 block text-[10px] font-normal text-amber-900/80">
+            Genera la nota de crédito / ticket de devolución por el total y devuelve el stock.
+          </span>
+        </span>
+      </label>
+      <label className="flex items-start gap-2 cursor-pointer">
+        <input
+          type="radio"
+          name={testIdPrefix}
+          value="manual"
+          data-testid={`${testIdPrefix}-void-mode-manual`}
+          checked={mode === 'manual'}
+          onChange={() => onChange('manual')}
+          className="mt-0.5"
+        />
+        <span className="text-[11px] font-medium text-amber-950">
+          Ya lo anulé manualmente en BSale
+        </span>
+      </label>
+    </fieldset>
+  );
+}
+
 function carrierLabel(carrier?: string): string {
   if (carrier === 'olva') return 'Olva Courier';
   if (carrier === 'recojo') return 'Recojo en Tienda FUSE';
@@ -1081,7 +1141,7 @@ export default function SalesViewPage() {
   const [shalomSuggestedAgencyLabel, setShalomSuggestedAgencyLabel] = useState<string | null>(null);
   // Conversión RT (Recojo en Tienda, doc 49) → Envío (doc 50)
   const [convertRtModalOpen, setConvertRtModalOpen] = useState(false);
-  const [convertRtConfirmVoid, setConvertRtConfirmVoid] = useState(false);
+  const [convertRtVoidMode, setConvertRtVoidMode] = useState<BsaleVoidMode>('fuse');
   const [convertRtCarrier, setConvertRtCarrier] = useState<CarrierChoice>('olva');
   const [convertRtZona, setConvertRtZona] = useState<ZonaId>('lima');
   const [convertRtAddress, setConvertRtAddress] = useState('');
@@ -1093,7 +1153,7 @@ export default function SalesViewPage() {
   const [convertRtNotice, setConvertRtNotice] = useState<string | null>(null);
   // Cambio inverso: Envío (doc 50) → Recojo en Tienda (doc 49), descontando flete si fue pagado
   const [convertPickupModalOpen, setConvertPickupModalOpen] = useState(false);
-  const [convertPickupConfirmVoid, setConvertPickupConfirmVoid] = useState(false);
+  const [convertPickupVoidMode, setConvertPickupVoidMode] = useState<BsaleVoidMode>('fuse');
   const [convertPickupReason, setConvertPickupReason] = useState('');
   const [convertPickupBusy, setConvertPickupBusy] = useState(false);
   const [convertPickupError, setConvertPickupError] = useState<string | null>(null);
@@ -1159,7 +1219,7 @@ export default function SalesViewPage() {
   const [confirmSwapRemoveLine, setConfirmSwapRemoveLine] = useState<OrderLineItem | null>(null);
   const [swapActiveLineId, setSwapActiveLineId] = useState<string | null>(null);
   const [swapReason, setSwapReason] = useState('');
-  const [swapConfirmVoid, setSwapConfirmVoid] = useState(false);
+  const [swapVoidMode, setSwapVoidMode] = useState<BsaleVoidMode>('fuse');
   const [swapBusy, setSwapBusy] = useState(false);
   const [swapError, setSwapError] = useState<string | null>(null);
   const [swapNotice, setSwapNotice] = useState<string | null>(null);
@@ -1189,6 +1249,10 @@ export default function SalesViewPage() {
   const [editError, setEditError] = useState<string | null>(null);
   const [editSuccess, setEditSuccess] = useState<string | null>(null);
   const [editConfirmOpen, setEditConfirmOpen] = useState(false);
+  // S3 — DNI/RUC change on an order with an issued BSale document: FUSE must
+  // void the document and re-emit it, so the operator confirms + gives a reason.
+  const [changeDocFuseConfirmed, setChangeDocFuseConfirmed] = useState(false);
+  const [changeDocReason, setChangeDocReason] = useState('');
   // Seguimiento REAL de la courier (solo despachos con guía emitida):
   // null = sin datos reales → la tarjeta NO se pinta (nunca placeholder).
   const [tracking, setTracking] = useState<TrackingData | null>(null);
@@ -1893,7 +1957,7 @@ export default function SalesViewPage() {
     const firstProductLine = (order?.lines || []).find((l) => !l.isShippingService && l.id);
     setSwapActiveLineId(firstProductLine?.id || null);
     setSwapReason('');
-    setSwapConfirmVoid(false);
+    setSwapVoidMode('fuse');
     setSwapModalOpen(true);
     if (swapCatalog.length === 0) {
       try {
@@ -1928,10 +1992,6 @@ export default function SalesViewPage() {
       }));
 
     if (isReissue) {
-      if (!swapConfirmVoid) {
-        setSwapError('Debes confirmar que el comprobante anterior ya fue anulado en BSale.');
-        return;
-      }
       if (!swapReason.trim()) {
         setSwapError('Indica el motivo del cambio/anulación (viaja al comentario de BSale).');
         return;
@@ -2026,7 +2086,9 @@ export default function SalesViewPage() {
             headers: { 'Content-Type': 'application/json' },
             credentials: 'include',
             body: JSON.stringify({
-              confirmVoidedInBsale: true,
+              ...(swapVoidMode === 'fuse'
+                ? { voidInBsale: true }
+                : { confirmVoidedInBsale: true }),
               reason: swapReason.trim(),
               replacements,
             }),
@@ -2355,6 +2417,21 @@ export default function SalesViewPage() {
       </>
     );
   }
+
+  // S3 — detect a DNI/RUC change that requires voiding + re-emitting the
+  // already-issued BSale document (BSale never updates the DNI/RUC of a
+  // document it already issued).
+  const editNormalized = validateCustomerEditForm(editForm).normalized;
+  const editDniChanged =
+    String(editNormalized.customerDniRuc ?? '') !== String(order.customerDniRuc ?? '');
+  const editNameChanged =
+    String(editNormalized.customerName ?? '') !== String(order.customerName ?? '');
+  const editDocFlowBlocked =
+    order.shippingFlowState === 'DISPATCHED' || order.shippingFlowState === 'DELIVERED_STORE';
+  const editDocRequiresVoid = editDniChanged && Boolean(order.bsaleDocumentId);
+  const editConfirmDisabled =
+    editDocRequiresVoid &&
+    (editDocFlowBlocked || !changeDocFuseConfirmed || !changeDocReason.trim());
 
   const isRecojo = isPickupDocumentType(order.documentTypeId);
   const products = (order.lines || []).filter((l) => !l.isShippingService);
@@ -2956,7 +3033,7 @@ export default function SalesViewPage() {
 
   const openConvertRtModal = () => {
     setConvertRtError(null);
-    setConvertRtConfirmVoid(false);
+    setConvertRtVoidMode('fuse');
     setConvertRtCarrier('olva');
     setConvertRtZona('lima');
     const prefillAddr = String(shipment?.destinationAddress || '').trim();
@@ -3020,17 +3097,13 @@ export default function SalesViewPage() {
 
   const openConvertPickupModal = () => {
     setConvertPickupError(null);
-    setConvertPickupConfirmVoid(false);
+    setConvertPickupVoidMode('fuse');
     setConvertPickupReason('');
     setConvertPickupModalOpen(true);
   };
 
   const submitConvertShippingToPickup = async () => {
     if (!order?.shopifyOrderId || convertPickupBusy) return;
-    if (order.bsaleDocumentId && !convertPickupConfirmVoid) {
-      setConvertPickupError('Debes confirmar que ya anulaste el comprobante de envío en BSale.');
-      return;
-    }
     const cleanReason = convertPickupReason.trim();
     if (!cleanReason) {
       setConvertPickupError('Indica el motivo u observación del cambio a recojo en tienda.');
@@ -3047,7 +3120,11 @@ export default function SalesViewPage() {
           credentials: 'include',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
-            ...(order.bsaleDocumentId ? { confirmVoidedInBsale: true } : {}),
+            ...(order.bsaleDocumentId
+              ? convertPickupVoidMode === 'fuse'
+                ? { voidInBsale: true }
+                : { confirmVoidedInBsale: true }
+              : {}),
             reason: cleanReason,
           }),
         },
@@ -3076,10 +3153,6 @@ export default function SalesViewPage() {
 
   const submitConvertRtToShipping = async () => {
     if (!order?.shopifyOrderId || convertRtBusy) return;
-    if (order.bsaleDocumentId && !convertRtConfirmVoid) {
-      setConvertRtError('Debes confirmar que ya anulaste el comprobante RT en BSale.');
-      return;
-    }
     const cleanAddress = convertRtAddress.trim();
     const cleanDistrict = convertRtDistrict.trim();
     const cleanReason = convertRtReason.trim();
@@ -3116,7 +3189,11 @@ export default function SalesViewPage() {
           credentials: 'include',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
-            ...(order.bsaleDocumentId ? { confirmVoidedInBsale: convertRtConfirmVoid } : {}),
+            ...(order.bsaleDocumentId
+              ? convertRtVoidMode === 'fuse'
+                ? { voidInBsale: true }
+                : { confirmVoidedInBsale: true }
+              : {}),
             shippingCarrier: convertRtCarrier,
             zone: convertRtZona,
             shippingAddress: cleanAddress,
@@ -3693,6 +3770,8 @@ export default function SalesViewPage() {
                       }
                       setEditFieldErrors({});
                       setEditError(null);
+                      setChangeDocFuseConfirmed(false);
+                      setChangeDocReason('');
                       setEditConfirmOpen(true);
                     }}
                     disabled={editBusy}
@@ -4136,6 +4215,75 @@ export default function SalesViewPage() {
               }
               setEditBusy(true);
               setEditError(null);
+              const dniChanged =
+                String(check.normalized.customerDniRuc ?? '') !==
+                String(order.customerDniRuc ?? '');
+              // S3 — changing the DNI/RUC of an order that already has a BSale
+              // document requires voiding it and re-emitting with the new data.
+              if (dniChanged && order.bsaleDocumentId) {
+                if (editDocFlowBlocked || !changeDocFuseConfirmed || !changeDocReason.trim()) {
+                  // The confirm button is disabled in this state; guard anyway.
+                  setEditBusy(false);
+                  return;
+                }
+                try {
+                  const res = await fetch(
+                    `/api/sales/orders/${encodeURIComponent(order.id)}/change-customer-document`,
+                    {
+                      method: 'POST',
+                      credentials: 'include',
+                      headers: { 'Content-Type': 'application/json' },
+                      body: JSON.stringify({
+                        customerDniRuc: check.normalized.customerDniRuc,
+                        customerName: check.normalized.customerName,
+                        reason: changeDocReason.trim(),
+                        voidInBsale: true,
+                      }),
+                    },
+                  );
+                  const data = await res.json().catch(() => ({} as any));
+                  if (!res.ok || data?.success === false) {
+                    const raw = data?.message ?? data?.error;
+                    const msg = Array.isArray(raw)
+                      ? raw.join(' · ')
+                      : String(
+                          raw ||
+                            `No se pudo anular ni re-emitir el comprobante (HTTP ${res.status}).`,
+                        );
+                    setEditError(msg);
+                    return;
+                  }
+                  setEditMode(false);
+                  setEditConfirmOpen(false);
+                  setEditFieldErrors({});
+                  const outcome = data?.orderOutcome;
+                  if (outcome?.outcome === 'EMITTED' && outcome?.bsaleDocumentId) {
+                    const serial = String(outcome.bsaleSerialNumber ?? '').trim();
+                    const ref = serial
+                      ? `${serial} (Doc #${outcome.bsaleDocumentId})`
+                      : `#${outcome.bsaleDocumentId}`;
+                    setEditSuccess(
+                      `DNI/RUC actualizado. El comprobante ${bsaleDocRef(order)} fue anulado en BSale y ${order.orderNumber} se re-emitió: ${ref}.`,
+                    );
+                  } else if (outcome?.outcome === 'REVIEW_REQUIRED') {
+                    setEditSuccess(
+                      `DNI/RUC actualizado y comprobante ${bsaleDocRef(order)} anulado. La re-emisión quedó en revisión manual: ${outcome.error || 'verifica los datos del cliente.'}`,
+                    );
+                  } else {
+                    setEditSuccess(
+                      `DNI/RUC actualizado y comprobante ${bsaleDocRef(order)} anulado en BSale. Revisa el estado de ${order.orderNumber} antes de reintentar la emisión.`,
+                    );
+                  }
+                  await refreshData();
+                } catch {
+                  setEditError(
+                    'No se pudo conectar con el servidor para anular y re-emitir el comprobante.',
+                  );
+                } finally {
+                  setEditBusy(false);
+                }
+                return;
+              }
               try {
                 const res = await fetch(
                   `/api/sales/orders/${encodeURIComponent(order.id)}/update-customer`,
@@ -4199,9 +4347,10 @@ export default function SalesViewPage() {
             }}
             title="Confirmar cambios en datos del pedido"
             variant="warning"
-            confirmText="Confirmar y guardar"
+            confirmText={editDocRequiresVoid ? 'Anular en BSale y re-emitir' : 'Confirmar y guardar'}
             cancelText="Cancelar"
             isLoading={editBusy}
+            confirmDisabled={editConfirmDisabled}
             message={
               <>
                 Se guardarán los cambios de <strong>{order.orderNumber}</strong> (cliente, DNI/RUC,
@@ -4210,6 +4359,79 @@ export default function SalesViewPage() {
               </>
             }
           >
+            {editDocRequiresVoid ? (
+              <div
+                data-testid="change-document-warning"
+                className="space-y-2 rounded-lg border border-amber-300 bg-amber-50 p-3 text-[11px] text-amber-950"
+              >
+                <p className="text-[12px] font-bold">
+                  Cambiar el DNI/RUC exige anular y re-emitir el comprobante
+                </p>
+                <dl className="space-y-1 font-mono">
+                  <div>
+                    DNI/RUC: <span className="font-bold">{order.customerDniRuc || '—'}</span>
+                    {' → '}
+                    <span className="font-bold">{editNormalized.customerDniRuc || '—'}</span>
+                  </div>
+                  <div>
+                    Nombre: <span className="font-bold">{order.customerName || '—'}</span>
+                    {' → '}
+                    <span className="font-bold">{editNormalized.customerName || '—'}</span>
+                  </div>
+                  <div>
+                    Comprobante BSale: <span className="font-bold">{bsaleDocRef(order)}</span>
+                  </div>
+                </dl>
+                <p className="font-semibold">
+                  BSale nunca actualiza el DNI/RUC de un comprobante ya emitido: hay que anular el
+                  comprobante y re-emitir uno nuevo con el nuevo documento.
+                </p>
+                {editDocFlowBlocked ? (
+                  <p
+                    role="alert"
+                    className="rounded-md border border-red-200 bg-red-50 px-2 py-1.5 font-semibold text-red-700"
+                  >
+                    No se puede anular: el envío ya está despachado o entregado en tienda, así que
+                    el stock y el despacho ya se movieron.
+                  </p>
+                ) : (
+                  <>
+                    <label className="flex items-start gap-2 cursor-pointer">
+                      <input
+                        type="checkbox"
+                        data-testid="change-document-confirm-fuse"
+                        checked={changeDocFuseConfirmed}
+                        onChange={(e) => setChangeDocFuseConfirmed(e.target.checked)}
+                        className="mt-0.5"
+                      />
+                      <span className="font-medium">
+                        Anular el comprobante <strong>{bsaleDocRef(order)}</strong> en BSale desde
+                        FUSE Control y re-emitirlo con el nuevo DNI/RUC
+                      </span>
+                    </label>
+                    <div>
+                      <label htmlFor="change-document-reason" className="mb-1 block font-bold">
+                        Motivo del cambio (obligatorio)
+                      </label>
+                      <textarea
+                        id="change-document-reason"
+                        data-testid="change-document-reason"
+                        rows={2}
+                        value={changeDocReason}
+                        onChange={(e) => setChangeDocReason(e.target.value)}
+                        placeholder="Ej. El cliente corrigió su DNI/RUC para el comprobante."
+                        className="w-full rounded-md border border-neutral-300 bg-white px-2.5 py-1.5 text-xs text-op-text outline-none focus:border-black"
+                      />
+                    </div>
+                  </>
+                )}
+              </div>
+            ) : null}
+            {!editDniChanged && editNameChanged && order.bsaleDocumentId ? (
+              <p className="mt-3 rounded-md border border-amber-200 bg-amber-50 px-3 py-2 text-[11px] text-amber-900">
+                El comprobante ya emitido en BSale conserva el nombre/DNI originales.
+              </p>
+            ) : null}
             {editError ? (
               <p
                 role="alert"
@@ -7159,19 +7381,12 @@ export default function SalesViewPage() {
               </div>
 
               {order.bsaleDocumentId ? (
-                <label className="flex items-start gap-2 p-3 rounded-lg bg-amber-50 border border-amber-200 cursor-pointer">
-                  <input
-                    type="checkbox"
-                    checked={swapConfirmVoid}
-                    onChange={(e) => setSwapConfirmVoid(e.target.checked)}
-                    className="mt-0.5"
-                  />
-                  <span className="text-[11px] text-amber-950 font-medium">
-                    Confirmo que el comprobante BSale <strong>{bsaleDocRef(order)}</strong> ya
-                    fue anulado (Nota de Crédito) en BSale y autorizo generar una nueva venta con{' '}
-                    <code>salesId</code> de reemplazo.
-                  </span>
-                </label>
+                <BsaleVoidModeChoice
+                  docRef={bsaleDocRef(order)}
+                  mode={swapVoidMode}
+                  onChange={setSwapVoidMode}
+                  testIdPrefix="swap"
+                />
               ) : null}
 
               {swapError ? (
@@ -7259,19 +7474,12 @@ export default function SalesViewPage() {
           >
             <div className="space-y-3.5 text-xs">
               {order.bsaleDocumentId ? (
-                <label className="flex items-start gap-2 p-3 rounded-lg bg-amber-50 border border-amber-200 cursor-pointer">
-                  <input
-                    type="checkbox"
-                    data-testid="convert-rt-confirm-void"
-                    checked={convertRtConfirmVoid}
-                    onChange={(e) => setConvertRtConfirmVoid(e.target.checked)}
-                    className="mt-0.5"
-                  />
-                  <span className="text-[11px] text-amber-950 font-medium">
-                    Confirmo que ya anulé el comprobante RT en BSale{' '}
-                    <strong>({bsaleDocRef(order)})</strong>
-                  </span>
-                </label>
+                <BsaleVoidModeChoice
+                  docRef={bsaleDocRef(order)}
+                  mode={convertRtVoidMode}
+                  onChange={setConvertRtVoidMode}
+                  testIdPrefix="convert-rt"
+                />
               ) : null}
 
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
@@ -7452,19 +7660,12 @@ export default function SalesViewPage() {
             </p>
 
             {order.bsaleDocumentId ? (
-              <label className="flex items-start gap-2 rounded-md border border-amber-300 bg-amber-50 p-2.5 text-xs text-amber-950 cursor-pointer">
-                <input
-                  type="checkbox"
-                  data-testid="convert-pickup-confirm-void"
-                  checked={convertPickupConfirmVoid}
-                  onChange={(e) => setConvertPickupConfirmVoid(e.target.checked)}
-                  className="mt-0.5 rounded border-amber-400"
-                />
-                <span>
-                  Confirmo que ya anulé el comprobante de envío anterior ({bsaleDocRef(order)})
-                  en BSale para re-emitirlo como Recojo en Tienda.
-                </span>
-              </label>
+              <BsaleVoidModeChoice
+                docRef={bsaleDocRef(order)}
+                mode={convertPickupVoidMode}
+                onChange={setConvertPickupVoidMode}
+                testIdPrefix="convert-pickup"
+              />
             ) : null}
 
             <div>

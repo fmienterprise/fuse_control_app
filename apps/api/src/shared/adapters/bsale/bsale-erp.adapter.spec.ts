@@ -304,13 +304,27 @@ describe('BsaleErpAdapter (TDD Suite — Paginación limit=50 & Oficina 3)', () 
       expect(mockHttpClient.post).not.toHaveBeenCalled();
     });
 
-    it('debe crear el cliente solo cuando no existe por código', async () => {
+    it('S1: no crea el cliente cuando el DNI/RUC no existe en BSale y nadie lo validó (manda a revisión)', async () => {
+      mockHttpClient.get.mockResolvedValueOnce({ items: [] });
+
+      await expect(
+        adapter.resolveOrCreateClient({
+          code: '72471355',
+          name: 'Jair Guissephy Puekas',
+        }),
+      ).rejects.toThrow('CLIENT_DNI_UNVERIFIED');
+
+      expect(mockHttpClient.post).not.toHaveBeenCalled();
+    });
+
+    it('S1: crea el cliente solo cuando el operador confirmó manualmente los datos (skipDniLookup)', async () => {
       mockHttpClient.get.mockResolvedValueOnce({ items: [] });
       mockHttpClient.post.mockResolvedValueOnce({ id: 4242 });
 
       const clientId = await adapter.resolveOrCreateClient({
         code: '72471355',
         name: 'Jair Guissephy Puekas',
+        skipDniLookup: true,
       });
 
       expect(clientId).toBe(4242);
@@ -359,28 +373,19 @@ describe('BsaleErpAdapter (TDD Suite — Paginación limit=50 & Oficina 3)', () 
       expect(mockHttpClient.post).not.toHaveBeenCalled();
     });
 
-    it('resolveOrCreateClient exige coincidencia exacta de code e ignora coincidencias parciales antes de dar de alta', async () => {
+    it('S1: coincidencias parciales no cuentan como DNI verificado: no hay alta y el pedido va a revisión', async () => {
       mockHttpClient.get.mockResolvedValueOnce({
         items: [{ id: 9001, code: '72849102999', state: 0, commerciallyBlocked: 0 }],
       });
-      mockHttpClient.post.mockResolvedValueOnce({ id: 5555 });
 
-      const clientId = await adapter.resolveOrCreateClient({
-        code: '72849102',
-        name: 'Carlos Ramirez',
-      });
-
-      expect(clientId).toBe(5555);
-      expect(mockHttpClient.post).toHaveBeenCalledTimes(1);
-      expect(mockHttpClient.post).toHaveBeenCalledWith(
-        '/clients.json',
-        expect.objectContaining({
+      await expect(
+        adapter.resolveOrCreateClient({
           code: '72849102',
-          firstName: 'Carlos',
-          lastName: 'Ramirez',
-          state: 0,
+          name: 'Carlos Ramirez',
         }),
-      );
+      ).rejects.toThrow('CLIENT_DNI_UNVERIFIED');
+
+      expect(mockHttpClient.post).not.toHaveBeenCalled();
     });
 
     it('resolveOrCreateClient selecciona la unica coincidencia exacta cuando BSale mezcla otros codigos en items', async () => {
@@ -400,20 +405,17 @@ describe('BsaleErpAdapter (TDD Suite — Paginación limit=50 & Oficina 3)', () 
       expect(mockHttpClient.post).not.toHaveBeenCalled();
     });
 
-    it('no-regresion SHOPIFY: resolveOrCreateClient trata items no-arreglo como 0 coincidencias y ejecuta el POST de alta', async () => {
+    it('no-regresion SHOPIFY: items no-arreglo se tratan como 0 coincidencias y NO se da de alta sin validación', async () => {
       mockHttpClient.get.mockResolvedValueOnce({ items: null as any });
-      mockHttpClient.post.mockResolvedValueOnce({ id: 6161 });
 
-      const clientId = await adapter.resolveOrCreateClient({
-        code: '74125896',
-        name: 'Lucia Paredes',
-      });
+      await expect(
+        adapter.resolveOrCreateClient({
+          code: '74125896',
+          name: 'Lucia Paredes',
+        }),
+      ).rejects.toThrow('CLIENT_DNI_UNVERIFIED');
 
-      expect(clientId).toBe(6161);
-      expect(mockHttpClient.post).toHaveBeenCalledWith(
-        '/clients.json',
-        expect.objectContaining({ code: '74125896', firstName: 'Lucia', lastName: 'Paredes' }),
-      );
+      expect(mockHttpClient.post).not.toHaveBeenCalled();
     });
 
     it('no-regresion SHOPIFY: resolveOrCreateClient rechaza con CLIENT_INACTIVE cuando la coincidencia exacta esta bloqueada o inactiva', async () => {
@@ -560,12 +562,12 @@ describe('BsaleErpAdapter (TDD Suite — Paginación limit=50 & Oficina 3)', () 
     it('S5: rechaza con CLIENT_NAME_MISSING si el nombre está vacío o es solo numérico y NO crea cliente', async () => {
       mockHttpClient.get.mockResolvedValueOnce({ items: [] });
       await expect(
-        adapter.resolveOrCreateClient({ code: '72471355', name: '   ' }),
+        adapter.resolveOrCreateClient({ code: '72471355', name: '   ', skipDniLookup: true }),
       ).rejects.toThrow('CLIENT_NAME_MISSING');
 
       mockHttpClient.get.mockResolvedValueOnce({ items: [] });
       await expect(
-        adapter.resolveOrCreateClient({ code: '72471355', name: '123456' }),
+        adapter.resolveOrCreateClient({ code: '72471355', name: '123456', skipDniLookup: true }),
       ).rejects.toThrow('CLIENT_NAME_MISSING');
 
       expect(mockHttpClient.post).not.toHaveBeenCalled();
@@ -1660,5 +1662,125 @@ describe('BsaleErpAdapter — Busqueda paginada y fail-closed de documentos (sea
 
     expect(docs).toEqual([]);
     expect(mockHttpClient.get).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('BsaleErpAdapter — anulación de documento (devolución / nota de crédito)', () => {
+  let adapter: BsaleErpAdapter;
+  let mockHttpClient: jest.Mocked<BsaleHttpClient>;
+
+  beforeEach(() => {
+    mockHttpClient = { get: jest.fn(), post: jest.fn() };
+    adapter = new BsaleErpAdapter(mockHttpClient, DEMO_PROFILE);
+    delete process.env.BSALE_CREDIT_NOTE_DOCUMENT_TYPE_ID;
+    delete process.env.BSALE_RETURN_TYPE;
+  });
+
+  it('voidDocument es idempotente: si ya existe devolución no crea otra y devuelve la nota de crédito existente', async () => {
+    mockHttpClient.get
+      .mockResolvedValueOnce({ items: [{ id: 555, credit_note: { id: 66013 } }] })
+      .mockResolvedValueOnce({ id: 66013, number: 812 });
+
+    const res = await adapter.voidDocument({ bsaleDocumentId: 66012, reason: 'Anulación' });
+
+    expect(res).toEqual({
+      returnId: 555,
+      creditNoteDocumentId: 66013,
+      creditNoteNumber: 812,
+      alreadyVoided: true,
+    });
+    expect(mockHttpClient.post).not.toHaveBeenCalled();
+  });
+
+  it('voidDocument crea la devolución por el total con las líneas reales y un solo type=3', async () => {
+    process.env.BSALE_CREDIT_NOTE_DOCUMENT_TYPE_ID = '40';
+    mockHttpClient.get
+      .mockResolvedValueOnce({ items: [] })
+      .mockResolvedValueOnce({ id: 66012, office: { id: 3 } })
+      .mockResolvedValueOnce({
+        items: [
+          { id: 1, quantity: 2 },
+          { id: 2, quantity: 0 },
+        ],
+      })
+      .mockResolvedValueOnce({ id: 66014, number: 813 });
+    mockHttpClient.post.mockResolvedValueOnce({
+      id: 556,
+      credit_note: { id: 66014 },
+    });
+
+    const res = await adapter.voidDocument({ bsaleDocumentId: 66012, reason: 'Robo en almacén' });
+
+    expect(mockHttpClient.post).toHaveBeenCalledWith(
+      '/returns.json',
+      expect.objectContaining({
+        documentTypeId: 40,
+        officeId: 3,
+        referenceDocumentId: 66012,
+        type: 3,
+        motive: 'Robo en almacén',
+        details: [{ documentDetailId: 1, quantity: 2, unitValue: 0 }],
+      }),
+    );
+    expect(res).toEqual({
+      returnId: 556,
+      creditNoteDocumentId: 66014,
+      creditNoteNumber: 813,
+      alreadyVoided: false,
+    });
+  });
+
+  it('voidDocument falla cerrado sin crear devolución si BSale rechaza el POST', async () => {
+    process.env.BSALE_CREDIT_NOTE_DOCUMENT_TYPE_ID = '40';
+    mockHttpClient.get
+      .mockResolvedValueOnce({ items: [] })
+      .mockResolvedValueOnce({ id: 66012, office: { id: 3 } })
+      .mockResolvedValueOnce({ items: [{ id: 1, quantity: 1 }] });
+    mockHttpClient.post.mockRejectedValueOnce(new Error('400 documento ya anulado'));
+
+    await expect(
+      adapter.voidDocument({ bsaleDocumentId: 66012, reason: 'Anulación' }),
+    ).rejects.toThrow(/BSALE_VOID_FAILED: BSale rechazó la anulación del documento #66012/);
+  });
+
+  it('getDocumentVoidState reconoce state=1 como anulado sin consultar devoluciones', async () => {
+    mockHttpClient.get.mockResolvedValueOnce({ id: 66012, state: 1 });
+
+    const state = await adapter.getDocumentVoidState(66012);
+
+    expect(state).toEqual({
+      state: 1,
+      hasReturn: false,
+      creditNoteDocumentId: null,
+      creditNoteNumber: null,
+    });
+    expect(mockHttpClient.get).toHaveBeenCalledTimes(1);
+  });
+
+  it('getDocumentVoidState reconoce la devolución existente cuando el documento sigue con state=0', async () => {
+    mockHttpClient.get
+      .mockResolvedValueOnce({ id: 66012, state: 0 })
+      .mockResolvedValueOnce({ items: [{ id: 556, credit_note: { id: 66014 } }] })
+      .mockResolvedValueOnce({ id: 66014, number: 813 });
+
+    const state = await adapter.getDocumentVoidState(66012);
+
+    expect(state).toEqual({
+      state: 0,
+      hasReturn: true,
+      creditNoteDocumentId: 66014,
+      creditNoteNumber: 813,
+    });
+  });
+
+  it('getDocumentVoidState devuelve hasReturn=false cuando no está anulado ni tiene devolución', async () => {
+    mockHttpClient.get
+      .mockResolvedValueOnce({ id: 66012, state: 0 })
+      .mockResolvedValueOnce({ items: [] });
+
+    const state = await adapter.getDocumentVoidState(66012);
+
+    expect(state.hasReturn).toBe(false);
+    expect(state.state).toBe(0);
   });
 });

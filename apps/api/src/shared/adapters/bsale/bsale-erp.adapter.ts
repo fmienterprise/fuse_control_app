@@ -13,6 +13,9 @@ import {
   BsaleDocumentObservationRead,
   BsaleDocumentShippingInput,
   BsaleDocumentShippingResult,
+  BsaleDocumentVoidInput,
+  BsaleDocumentVoidResult,
+  BsaleDocumentVoidState,
 } from '../../ports/erp.port';
 import {
   BsaleEmissionProfile,
@@ -1197,6 +1200,18 @@ export class BsaleErpAdapter implements IErpPort {
       validatedByReniec = true;
     }
 
+    // S1 — Regla del negocio (usuaria, 09/12/2026): el DNI/RUC tiene que existir
+    // en BSale. Si no existe y NADIE lo validó (RENIEC u operador en FUSE
+    // Control), el pedido va a REVISIÓN: no se crea el cliente ni el documento.
+    // Este es el caso del pedido #1761 / TK08-1077 (cliente 5077 y doc 18335
+    // creados en el mismo segundo con un DNI que BSale no reconocía).
+    if (!resolvedName && input.skipDniLookup !== true) {
+      throw new Error(
+        `CLIENT_DNI_UNVERIFIED: El DNI/RUC «${code}» no existe en BSale. ` +
+          'El pedido queda en revisión: verifica los datos del cliente en FUSE Control y confírmalos manualmente antes de emitir.',
+      );
+    }
+
     if (!resolvedName) {
       if (isPlaceholderOrEmptyClientName(input.name)) {
         throw new Error(
@@ -1843,6 +1858,230 @@ export class BsaleErpAdapter implements IErpPort {
       guideNumber: res?.guide?.number ?? null,
       guideSerial: String(res?.guide?.serialNumber ?? '').trim() || null,
     };
+  }
+
+  /**
+   * Anulación real en BSale (S2): la API v1 no permite `DELETE` de un documento
+   * emitido, así que la vía oficial es una devolución por el TOTAL
+   * (`POST /v1/returns.json`) que genera la nota de crédito («TICKET DEVOLUCION»
+   * en producción) y devuelve el stock.
+   *
+   * Idempotente: si el documento ya tiene una devolución se devuelve la
+   * existente con `alreadyVoided: true` y NO se crea otra (una segunda nota de
+   * crédito devolvería el stock dos veces).
+   */
+  async voidDocument(input: BsaleDocumentVoidInput): Promise<BsaleDocumentVoidResult> {
+    const documentId = Number(input?.bsaleDocumentId);
+    if (!Number.isFinite(documentId) || documentId <= 0) {
+      throw new Error(
+        `BSALE_VOID_INVALID_DOCUMENT: el documento BSale «${String(
+          input?.bsaleDocumentId ?? '',
+        )}» no es válido.`,
+      );
+    }
+    const reason = String(input?.reason ?? '').trim();
+    if (!reason) {
+      throw new Error('BSALE_VOID_REASON_REQUIRED: indica el motivo de la anulación.');
+    }
+
+    // 1) Idempotencia: una sola nota de crédito por documento.
+    let existingReturns: any[] = [];
+    try {
+      const res = await this.http.get<{ items?: any[] }>(
+        `/returns.json?referencedocumentid=${documentId}`,
+      );
+      existingReturns = Array.isArray(res?.items) ? res.items : [];
+    } catch (err: any) {
+      throw new Error(
+        `BSALE_VOID_LOOKUP_FAILED: no se pudo verificar si el documento #${documentId} ya fue anulado (${sanitizeBsaleErrorDetail(
+          err?.message || err,
+        )}). No se modificó nada.`,
+      );
+    }
+    const already = existingReturns.find((r) => Number(r?.id) > 0);
+    if (already) {
+      const creditNoteDocumentId = idOf(already?.credit_note) ?? null;
+      return {
+        returnId: Number(already.id),
+        creditNoteDocumentId,
+        creditNoteNumber: await this.readCreditNoteNumber(creditNoteDocumentId),
+        alreadyVoided: true,
+      };
+    }
+
+    // 2) Documento + líneas REALES: la devolución cubre todas las líneas.
+    let doc: any;
+    let detailsRes: any;
+    try {
+      [doc, detailsRes] = await Promise.all([
+        this.http.get<any>(`/documents/${documentId}.json`),
+        this.http.get<any>(`/documents/${documentId}/details.json`),
+      ]);
+    } catch (err: any) {
+      throw new Error(
+        `BSALE_VOID_READ_FAILED: no se pudo leer el documento #${documentId} (${sanitizeBsaleErrorDetail(
+          err?.message || err,
+        )}). No se modificó nada.`,
+      );
+    }
+    if (!doc || typeof doc !== 'object') {
+      throw new Error(`BSALE_VOID_READ_FAILED: BSale no devolvió el documento #${documentId}.`);
+    }
+    const rawDetails = Array.isArray(detailsRes?.items)
+      ? detailsRes.items
+      : Array.isArray(detailsRes)
+        ? detailsRes
+        : [];
+    const details = rawDetails
+      .filter((i: any) => Number(i?.id) > 0 && Number(i?.quantity) > 0)
+      .map((i: any) => ({
+        documentDetailId: Number(i.id),
+        quantity: Number(i.quantity),
+        unitValue: 0,
+      }));
+    if (details.length === 0) {
+      throw new Error(
+        `BSALE_VOID_NO_DETAILS: el documento BSale #${documentId} no tiene líneas para devolver.`,
+      );
+    }
+
+    const officeId = Number(doc?.office?.id) || Number(process.env.BSALE_OFFICE_ID) || 3;
+    const creditNoteDocumentTypeId = await this.resolveCreditNoteDocumentTypeId();
+    // Producción usa type 3 (lo mismo que hace el staff con «Anular» en BSale).
+    const returnType = Number(process.env.BSALE_RETURN_TYPE) || 3;
+    const now = Math.floor(Date.now() / 1000);
+
+    let created: any;
+    try {
+      created = await this.http.post<any>('/returns.json', {
+        documentTypeId: creditNoteDocumentTypeId,
+        officeId,
+        referenceDocumentId: documentId,
+        emissionDate: now,
+        expirationDate: now,
+        motive: reason.slice(0, 255),
+        type: returnType,
+        priceAdjustment: 0,
+        editTexts: 0,
+        details,
+      });
+    } catch (err: any) {
+      throw new Error(
+        `BSALE_VOID_FAILED: BSale rechazó la anulación del documento #${documentId} (${sanitizeBsaleErrorDetail(
+          err?.message || err,
+        )}). No se modificó nada.`,
+      );
+    }
+    const returnId = idOf(created?.id);
+    if (returnId === undefined) {
+      throw new Error(
+        `BSALE_VOID_FAILED: BSale no devolvió el identificador de la devolución del documento #${documentId}.`,
+      );
+    }
+    const creditNoteDocumentId = idOf(created?.credit_note) ?? null;
+    return {
+      returnId,
+      creditNoteDocumentId,
+      creditNoteNumber: await this.readCreditNoteNumber(creditNoteDocumentId),
+      alreadyVoided: false,
+    };
+  }
+
+  /**
+   * Estado de anulación de un documento: anulado (`state === 1`) o con
+   * devolución asociada. Solo lectura; falla cerrado si BSale no responde.
+   */
+  async getDocumentVoidState(bsaleDocumentId: number): Promise<BsaleDocumentVoidState> {
+    const documentId = Number(bsaleDocumentId);
+    if (!Number.isFinite(documentId) || documentId <= 0) {
+      throw new Error(
+        `BSALE_VOID_INVALID_DOCUMENT: el documento BSale «${String(
+          bsaleDocumentId ?? '',
+        )}» no es válido.`,
+      );
+    }
+    let doc: any;
+    try {
+      doc = await this.http.get<any>(`/documents/${documentId}.json`);
+    } catch (err: any) {
+      throw new Error(
+        `BSALE_VOID_READ_FAILED: no se pudo leer el documento #${documentId} (${sanitizeBsaleErrorDetail(
+          err?.message || err,
+        )}).`,
+      );
+    }
+    if (!doc || typeof doc !== 'object') {
+      throw new Error(`BSALE_VOID_READ_FAILED: BSale no devolvió el documento #${documentId}.`);
+    }
+    const state = Number(doc.state ?? doc.status ?? 0);
+    if (state === 1) {
+      return { state, hasReturn: false, creditNoteDocumentId: null, creditNoteNumber: null };
+    }
+    let existingReturns: any[] = [];
+    try {
+      const res = await this.http.get<{ items?: any[] }>(
+        `/returns.json?referencedocumentid=${documentId}`,
+      );
+      existingReturns = Array.isArray(res?.items) ? res.items : [];
+    } catch (err: any) {
+      throw new Error(
+        `BSALE_VOID_LOOKUP_FAILED: no se pudo verificar si el documento #${documentId} tiene devolución (${sanitizeBsaleErrorDetail(
+          err?.message || err,
+        )}).`,
+      );
+    }
+    const already = existingReturns.find((r) => Number(r?.id) > 0);
+    const creditNoteDocumentId = already ? (idOf(already?.credit_note) ?? null) : null;
+    return {
+      state,
+      hasReturn: Boolean(already),
+      creditNoteDocumentId,
+      creditNoteNumber: already ? await this.readCreditNoteNumber(creditNoteDocumentId) : null,
+    };
+  }
+
+  /**
+   * Tipo de documento de nota de crédito para la devolución: env
+   * `BSALE_CREDIT_NOTE_DOCUMENT_TYPE_ID` o descubrimiento único por
+   * `isCreditNote === 1` (producción: 40 «TICKET DEVOLUCION»). Con cero o varios
+   * candidatos falla cerrado en lugar de adivinar.
+   */
+  private async resolveCreditNoteDocumentTypeId(): Promise<number> {
+    const fromEnv = Number(process.env.BSALE_CREDIT_NOTE_DOCUMENT_TYPE_ID);
+    if (Number.isFinite(fromEnv) && fromEnv > 0) return fromEnv;
+    let items: any[] = [];
+    try {
+      const res = await this.http.get<{ items?: any[] }>('/document_types.json?limit=100');
+      items = Array.isArray(res?.items) ? res.items : [];
+    } catch (err: any) {
+      throw new Error(
+        `BSALE_VOID_CREDIT_NOTE_TYPE_UNRESOLVED: ${sanitizeBsaleErrorDetail(err?.message || err)}`,
+      );
+    }
+    const candidates = Array.from(
+      new Set(
+        items
+          .filter((d: any) => Number(d?.isCreditNote) === 1 && Number(d?.state ?? 0) === 0)
+          .map((d: any) => idOf(d?.id))
+          .filter((value): value is number => value !== undefined && value > 0),
+      ),
+    );
+    if (candidates.length === 1) return candidates[0];
+    throw new Error(
+      `BSALE_VOID_CREDIT_NOTE_TYPE_UNRESOLVED: BSale expone ${candidates.length} tipos de nota de crédito activos; define BSALE_CREDIT_NOTE_DOCUMENT_TYPE_ID.`,
+    );
+  }
+
+  /** Correlativo de la nota de crédito (best-effort: la anulación ya ocurrió). */
+  private async readCreditNoteNumber(documentId: number | null): Promise<number | null> {
+    if (documentId === null || documentId <= 0) return null;
+    try {
+      const nc = await this.http.get<any>(`/documents/${documentId}.json`);
+      const number = Number(nc?.number);
+      return Number.isFinite(number) ? number : null;
+    } catch {
+      return null;
+    }
   }
 
   /**
