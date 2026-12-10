@@ -167,6 +167,7 @@ function makeHarness({
           !sql.includes('shipping_guide_number IS NULL') &&
           !sql.includes('shipping_guide_number IS NOT NULL')
         ) {
+          if (sql.includes('shipping_dispatch_retry = FALSE') && currentRetry) return false;
           return currentFlow === 'DISPATCHED' && isEligibleOrder(order);
         }
         // loadFlowStates query: SELECT id, shipping_flow_state FROM orders_journal WHERE id IN (...)
@@ -277,6 +278,7 @@ function makeHarness({
 
   const reader = {
     readByRelation: jest.fn(),
+    readDocumentPhysicalItems: jest.fn().mockResolvedValue([{ variantId: 101, quantity: 2 }]),
     listRecentActive: jest.fn().mockResolvedValue([]),
   };
 
@@ -430,7 +432,10 @@ describe('SyncBsaleDispatchesUseCase (S11)', () => {
       ],
     });
     expect((await final.useCase.execute()).closed).toBe(0);
-    expect(final.reader.readByRelation).not.toHaveBeenCalled();
+    expect(final.flows.get('order-1')).toBe('DISPATCHED');
+    expect(
+      final.audits.filter((row) => row.actionCode === BSALE_DISPATCH_SYNC_COMPLETED),
+    ).toHaveLength(0);
   });
 
   it('closes one unique complete external match, persists its relation, and excludes courier service lines from the physical multiset', async () => {
@@ -846,5 +851,93 @@ describe('SyncBsaleDispatchesUseCase (S11)', () => {
     expect(result.retried).toBe(1);
     expect(harness.guides.get('order-1')).toBe('DC01-5199');
     expect(harness.retryFlags.get('order-1')).toBe(false);
+  });
+
+  it('T23: vincula el DC01 que ya existía en BSale desde la relación auditada, sin crear un despacho nuevo', async () => {
+    const erp = { createDocumentShipping: jest.fn() };
+    const harness = makeHarness({
+      finalFlows: { 'order-1': 'DISPATCHED' },
+      orders: [
+        makeOrder({
+          documentTypeId: 50,
+          bsaleDocumentId: 18201,
+          shipping_guide_number: '3298974',
+          shipping_dispatch_serial: null,
+          shipping_dispatch_retry: false,
+        }),
+      ],
+      creationAudits: [
+        {
+          actionCode: 'BSALE_SHIPPING_CREATED',
+          targetRef: 'order-1',
+          payloadDiff: { bsaleDocumentId: 18201, shippingId: 11843, guideNumber: 5179 },
+        },
+      ],
+      erp,
+    });
+    harness.reader.readByRelation.mockResolvedValue(
+      makeShipping({ id: 11843, guideId: 18346, guideNumber: '5179', guideSerial: 'DC01-5179' }),
+    );
+
+    const result = await harness.useCase.execute();
+
+    expect(erp.createDocumentShipping).not.toHaveBeenCalled();
+    expect(result.recovered).toBe(1);
+    expect(harness.guides.get('order-1')).toBe('DC01-5179');
+    expect(harness.retryFlags.get('order-1')).toBe(false);
+    expect(
+      harness.observations.some(
+        (obs) => obs.orderId === 'order-1' && String(obs.text).includes('DC01-5179'),
+      ),
+    ).toBe(true);
+  });
+
+  it('T23: no vincula nada cuando el despacho BSale no coincide con las líneas físicas del pedido', async () => {
+    const harness = makeHarness({
+      finalFlows: { 'order-1': 'DISPATCHED' },
+      orders: [
+        makeOrder({
+          documentTypeId: 50,
+          bsaleDocumentId: 18201,
+          shipping_guide_number: '3298974',
+          shipping_dispatch_serial: null,
+        }),
+      ],
+      creationAudits: [
+        {
+          actionCode: 'BSALE_SHIPPING_CREATED',
+          targetRef: 'order-1',
+          payloadDiff: { bsaleDocumentId: 18201, shippingId: 11843 },
+        },
+      ],
+    });
+    harness.reader.readByRelation.mockResolvedValue(
+      makeShipping({ id: 11843, guideSerial: 'DC01-5179', details: [{ variantId: 999, quantity: 1 }] }),
+    );
+
+    const result = await harness.useCase.execute();
+
+    expect(result.recovered).toBe(0);
+    expect(harness.guides.get('order-1')).toBeUndefined();
+  });
+
+  it('T23: no vincula nada cuando no existe una relación auditada creada por FUSE', async () => {
+    const harness = makeHarness({
+      finalFlows: { 'order-1': 'DISPATCHED' },
+      orders: [
+        makeOrder({
+          documentTypeId: 50,
+          bsaleDocumentId: 18201,
+          shipping_guide_number: '3298974',
+          shipping_dispatch_serial: null,
+        }),
+      ],
+    });
+
+    const result = await harness.useCase.execute();
+
+    expect(result.recovered).toBe(0);
+    expect(harness.reader.readByRelation).not.toHaveBeenCalled();
+    expect(harness.guides.get('order-1')).toBeUndefined();
   });
 });

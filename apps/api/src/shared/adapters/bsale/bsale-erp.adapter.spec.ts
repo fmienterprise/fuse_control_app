@@ -1783,4 +1783,65 @@ describe('BsaleErpAdapter — anulación de documento (devolución / nota de cr�
     expect(state.hasReturn).toBe(false);
     expect(state.state).toBe(0);
   });
+
+  it('createDocumentShipping relee el DC01 cuando el POST no devuelve la guía expandida', async () => {
+    mockHttpClient.get
+      .mockResolvedValueOnce({ id: 18201, office: { id: 3 }, client: { id: 77 } })
+      .mockResolvedValueOnce({ items: [{ id: 33426, quantity: 1, variant: { id: 1136 } }] })
+      .mockResolvedValueOnce({
+        id: 11833,
+        guide: { id: 18336, number: 5169, serialNumber: 'DC01-5169' },
+      });
+    // El POST real de BSale devuelve la guía sin `serialNumber`.
+    mockHttpClient.post.mockResolvedValueOnce({ id: 11833, guide: { id: 18336, number: 5169 } });
+
+    const res = await adapter.createDocumentShipping({ bsaleDocumentId: 18201 });
+
+    expect(mockHttpClient.get).toHaveBeenNthCalledWith(
+      3,
+      '/shippings/11833.json?expand=%5Bguide%5D',
+    );
+    expect(res).toEqual({ shippingId: 11833, guideNumber: 5169, guideSerial: 'DC01-5169' });
+  });
+
+  it('createDocumentShipping no falla si la relectura del despacho no está disponible', async () => {
+    mockHttpClient.get
+      .mockResolvedValueOnce({ id: 18201, office: { id: 3 }, client: { id: 77 } })
+      .mockResolvedValueOnce({ items: [{ id: 33426, quantity: 1, variant: { id: 1136 } }] })
+      .mockRejectedValueOnce(new Error('404'));
+    mockHttpClient.post.mockResolvedValueOnce({ id: 11834, guide: { id: 18337, number: 5170 } });
+
+    const res = await adapter.createDocumentShipping({ bsaleDocumentId: 18202 });
+
+    expect(res).toEqual({ shippingId: 11834, guideNumber: 5170, guideSerial: null });
+  });
+
+  it('createDocumentShipping despacha el documento completo, incluido el concepto de envío', async () => {
+    mockHttpClient.get
+      .mockResolvedValueOnce({ id: 18201, office: { id: 3 }, client: { id: 77 } })
+      .mockResolvedValueOnce({
+        items: [
+          { id: 33434, quantity: 1, variant: { id: 1539 } },
+          { id: 33435, quantity: 1, variant: { id: 1510 } },
+          { id: 33436, quantity: 1, variant: { id: 453 } },
+        ],
+      })
+      .mockResolvedValueOnce({ id: 11843, guide: { id: 18346, serialNumber: 'DC01-5179' } });
+    mockHttpClient.post.mockResolvedValueOnce({ id: 11843, guide: { id: 18346, number: 5179 } });
+
+    await adapter.createDocumentShipping({ bsaleDocumentId: 18201 });
+
+    // Si se excluye la línea del courier, BSale deja el comprobante pendiente
+    // de despacho y el operador tiene que despachar dos veces.
+    expect(mockHttpClient.post).toHaveBeenCalledWith(
+      '/shippings.json',
+      expect.objectContaining({
+        details: [
+          { quantity: 1, detailId: 33434 },
+          { quantity: 1, detailId: 33435 },
+          { quantity: 1, detailId: 33436 },
+        ],
+      }),
+    );
+  });
 });

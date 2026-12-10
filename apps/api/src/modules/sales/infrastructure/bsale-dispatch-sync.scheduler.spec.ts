@@ -8,6 +8,8 @@ describe('BsaleDispatchSyncScheduler (S11)', () => {
     reviews: 0,
     skipped: 0,
     errors: 0,
+    retried: 0,
+    recovered: 0,
   };
 
   it('delegates to the separate sync use case', async () => {

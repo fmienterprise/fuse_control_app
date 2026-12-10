@@ -151,8 +151,7 @@ export class BsaleShippingReader {
     }
   }
 
-  async readByRelation(relation: BsaleShippingRelation): Promise<BsaleShippingRecord | null> {
-    const shippingId = Number(relation.shippingId);
+  async readByRelation(relation: BsaleShippingRelation): Promise<BsaleShippingRecord | null> {    const shippingId = Number(relation.shippingId);
     const guideId = Number(relation.guideId);
     if (Number.isInteger(shippingId) && shippingId > 0) {
       const raw = await this.http.get(`/shippings/${shippingId}.json?expand=${EXPAND_GUIDE_DETAILS}`);
@@ -168,6 +167,19 @@ export class BsaleShippingReader {
       return this.withClientIdentity(records[0]);
     }
     return null;
+  }
+
+  /**
+   * Líneas físicas del documento BSale (`GET /documents/{id}/details.json`).
+   * Es la fuente de verdad para comprobar que un despacho corresponde al
+   * documento: las líneas locales pueden no tener el id de variante BSale
+   * (pedidos originados en Shopify). Solo lectura.
+   */
+  async readDocumentPhysicalItems(documentId: number): Promise<BsaleShippingDetail[]> {
+    const id = Number(documentId);
+    if (!Number.isInteger(id) || id <= 0) return [];
+    const raw = await this.http.get(`/documents/${id}/details.json?limit=50&offset=0`);
+    return itemsOf(raw).map(normalizeDetail);
   }
 
   async listRecentActive(query: BsaleRecentShippingQuery = {}): Promise<BsaleShippingRecord[]> {

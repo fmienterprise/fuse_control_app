@@ -32,7 +32,8 @@ export class BsaleDispatchSyncScheduler {
       const result = await this.syncDispatches.execute();
       this.logger.log(
         `[BSALE DISPATCH SYNC] relations=${result.fuseRelations} external=${result.externalShippings} ` +
-          `closed=${result.closed} reviews=${result.reviews} skipped=${result.skipped} errors=${result.errors}`,
+          `closed=${result.closed} reviews=${result.reviews} skipped=${result.skipped} ` +
+          `retried=${result.retried} recovered=${result.recovered} errors=${result.errors}`,
       );
       return result;
     } catch (err: any) {

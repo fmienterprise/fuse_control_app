@@ -28,6 +28,8 @@ export interface SyncBsaleDispatchesResult {
   skipped: number;
   errors: number;
   retried: number;
+  /** Correlativos DC01 recuperados para despachos que ya existían en BSale. */
+  recovered: number;
 }
 
 interface AuditedRelation {
@@ -185,9 +187,14 @@ export class SyncBsaleDispatchesUseCase {
       skipped: 0,
       errors: 0,
       retried: 0,
+      recovered: 0,
     };
     const handledShippingIds = new Set<number>();
     const handledGuideIds = new Set<number>();
+
+    // Antes que cualquier cierre o backfill heurístico: relacionar el DC01 que
+    // ya existe en BSale con pedidos que quedaron DISPATCHED sin serial.
+    await this.recoverDispatchSerialsFromAudit(result);
 
     // Run before any new closure so this backfill only touches orders that were
     // already final when the cycle started, never orders closed by this cycle.
@@ -752,6 +759,90 @@ export class SyncBsaleDispatchesUseCase {
   }
 
   /**
+   * Relaciona el despacho BSale (DC01) que YA existe con pedidos que quedaron
+   * DISPATCHED sin `shipping_dispatch_serial` (y sin reintento pendiente).
+   *
+   * Usa la relación exacta auditada (`BSALE_SHIPPING_CREATED`:
+   * bsaleDocumentId → shippingId) del despacho que FUSE mismo creó, verifica
+   * que el despacho siga vigente y que sus detalles coincidan exactamente con
+   * las líneas físicas del pedido, y solo persiste el correlativo que falta.
+   * No crea despachos ni cambia el flujo.
+   */
+  private async recoverDispatchSerialsFromAudit(
+    result: SyncBsaleDispatchesResult,
+  ): Promise<void> {
+    let rows: any[] = [];
+    try {
+      rows = await this.prisma.$queryRaw`
+        SELECT id, "orderNumber", "documentTypeId", "bsaleDocumentId"
+          FROM orders_journal
+         WHERE shipping_flow_state = 'DISPATCHED'
+           AND shipping_dispatch_retry = FALSE
+           AND (shipping_dispatch_serial IS NULL OR shipping_dispatch_serial = '')
+           AND "bsaleDocumentId" IS NOT NULL
+           AND "documentTypeId" IN (45, 50)
+           AND COALESCE("errorCode", '') <> 'BSALE_VOIDED'
+           AND state::text NOT IN ('FAILED', 'ANULADO', 'CANCELED', 'CANCELLED', 'CANCELLED_NO_STOCK')
+      `;
+    } catch {
+      result.errors += 1;
+      return;
+    }
+
+    for (const order of rows) {
+      if (String((order as any).shipping_dispatch_serial ?? '').trim()) continue;
+      const bsaleDocumentId = positiveId(order.bsaleDocumentId);
+      if (!bsaleDocumentId) continue;
+
+      try {
+        const createdAudits = await this.prisma.auditLog.findMany({
+          where: { actionCode: CREATED_ACTION, targetRef: order.id },
+          orderBy: { createdAt: 'desc' },
+          take: 20,
+        });
+        const matchedAudit = createdAudits.find((row) => {
+          const payload = row.payloadDiff as any;
+          const docMatch =
+            !payload?.bsaleDocumentId || Number(payload.bsaleDocumentId) === bsaleDocumentId;
+          return docMatch && (positiveId(payload?.shippingId) || positiveId(payload?.guideId));
+        });
+        if (!matchedAudit) continue;
+
+        const payload = matchedAudit.payloadDiff as any;
+        const shipping = await this.reader.readByRelation({
+          shippingId: positiveId(payload?.shippingId),
+          guideId: positiveId(payload?.guideId),
+        });
+        if (!shipping || shipping.state !== 0) continue;
+        if (shipping.officeId !== null && shipping.officeId !== OFFICE_ID) continue;
+
+        const serial = String(shipping.guideSerial ?? shipping.guideNumber ?? '').trim() || null;
+        if (!serial) continue;
+
+        // Se compara contra las líneas del DOCUMENTO BSale (fuente de verdad),
+        // no contra las líneas locales: los pedidos originados en Shopify
+        // pueden no tener persistido el id de variante BSale.
+        const dispatched = physicalMultiset(shipping.details);
+        const documented = physicalMultiset(
+          await this.reader.readDocumentPhysicalItems(bsaleDocumentId),
+        );
+        // Fail-closed: sin ambos conjuntos no se puede probar que el despacho
+        // corresponda a este documento, así que no se relaciona nada.
+        if (!dispatched || !documented || !sameMultiset(dispatched, documented)) continue;
+
+        await this.persistRetriedDispatchSerial(
+          order.id,
+          serial,
+          `Despacho BSale ${serial} relacionado con el pedido: el despacho ya existía en BSale y el correlativo faltaba en FUSE Control.`,
+        );
+        result.recovered += 1;
+      } catch {
+        result.errors += 1;
+      }
+    }
+  }
+
+  /**
    * T22 — Consumidor de `shipping_dispatch_retry = TRUE`: reintenta la creación
    * del despacho BSale (DC01) para pedidos despachados cuyo despacho BSale falló,
    * y limpia `shipping_dispatch_retry = FALSE` una vez que `DC01` queda persistido.
@@ -880,7 +971,11 @@ export class SyncBsaleDispatchesUseCase {
     }
   }
 
-  private async persistRetriedDispatchSerial(orderId: string, dispatchSerial: string): Promise<void> {
+  private async persistRetriedDispatchSerial(
+    orderId: string,
+    dispatchSerial: string,
+    observation = `Despacho BSale ${dispatchSerial} recuperado y vinculado en reintento automático.`,
+  ): Promise<void> {
     await this.prisma.$transaction(async (tx) => {
       await tx.$executeRaw`
         UPDATE orders_journal
@@ -889,11 +984,7 @@ export class SyncBsaleDispatchesUseCase {
          WHERE id = ${orderId}::uuid
            AND shipping_flow_state = 'DISPATCHED'
       `;
-      await this.ensureObservation(
-        tx,
-        orderId,
-        `Despacho BSale ${dispatchSerial} recuperado y vinculado en reintento automático.`,
-      );
+      await this.ensureObservation(tx, orderId, observation);
     });
   }
 

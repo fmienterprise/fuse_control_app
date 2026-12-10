@@ -1823,13 +1823,13 @@ export class BsaleErpAdapter implements IErpPort {
       : Array.isArray(detailsRes)
         ? detailsRes
         : [];
-    // Excluir servicios de envío (variant 453 Olva, 454 Shalom) del DESPACHO BSale:
-    // el despacho (doc 47) solo debe incluir productos reales, no el servicio de courier.
+    // El DESPACHO BSale debe cubrir TODAS las líneas del documento, incluido el
+    // concepto de envío (variant 453 Olva, 454 Shalom). Antes se excluía el
+    // servicio de courier y el comprobante quedaba «pendiente de despacho» en
+    // BSale: el operador tenía que despachar dos veces (productos desde FUSE y
+    // el envío a mano en BSale). El despacho completo lo deja cerrado.
     const details = items
-      .filter((i: any) => {
-        const variantId = Number(i?.variant?.id ?? i?.variantId ?? i?.productVariant?.id ?? 0);
-        return Number(i?.id) > 0 && Number(i?.quantity) > 0 && !EXCLUDED_VARIANT_IDS.has(variantId);
-      })
+      .filter((i: any) => Number(i?.id) > 0 && Number(i?.quantity) > 0)
       .map((i: any) => ({
         quantity: Number(i.quantity),
         detailId: Number(i.id),
@@ -1853,10 +1853,28 @@ export class BsaleErpAdapter implements IErpPort {
       details,
     });
 
+    // El POST de BSale no devuelve la guía expandida: `res.guide.serialNumber`
+    // llega vacío, así que el correlativo real del despacho (DC01-xxxx) se
+    // relee desde el despacho recién creado. Sin esta lectura FUSE marcaba el
+    // despacho como creado pero persistía el serial vacío.
+    const shippingId = Number(res?.id || 0);
+    let guideSerial = String(res?.guide?.serialNumber ?? '').trim() || null;
+    if (!guideSerial && shippingId > 0) {
+      try {
+        const read = await this.http.get<any>(
+          `/shippings/${shippingId}.json?expand=${encodeURIComponent('[guide]')}`,
+        );
+        guideSerial = String(read?.guide?.serialNumber ?? '').trim() || null;
+      } catch {
+        // El despacho ya existe en BSale; el cron de reconciliación recupera
+        // el correlativo desde la relación auditada.
+      }
+    }
+
     return {
-      shippingId: Number(res?.id || 0),
+      shippingId,
       guideNumber: res?.guide?.number ?? null,
-      guideSerial: String(res?.guide?.serialNumber ?? '').trim() || null,
+      guideSerial,
     };
   }
 
