@@ -10,6 +10,7 @@ import {
 } from './sales-flow-persistence';
 import { reflectToBsale } from './bsale-reflection';
 import { assertNotFraudHeld } from './fraud-hold';
+import { CustomerNotificationService, CustomerNotificationResult } from './customer-notification.service';
 
 /** Cuerpo de POST /api/sales/orders/:orderId/dispatch (HU-010/HU-011). */
 export interface DispatchInput {
@@ -30,6 +31,7 @@ export interface DispatchResult {
   bsaleDispatchRetry?: boolean;
   /** Alerta legible cuando BSale no generó el DC01 en este intento. */
   bsaleDispatchWarning?: string;
+  customerNotification?: CustomerNotificationResult;
 }
 
 export interface RetryDispatchResult {
@@ -58,6 +60,7 @@ export class DispatchFlowAction {
     private readonly prisma: PrismaService,
     private readonly audit: AuditLogWriter,
     @Optional() @Inject(ERP_PORT) private readonly erp?: IErpPort | null,
+    @Optional() private readonly customerNotifications?: CustomerNotificationService,
   ) {}
 
   async execute(
@@ -160,6 +163,15 @@ export class DispatchFlowAction {
       reflection = reflected.reflection;
     }
 
+    const carrier = String(order.shipping_carrier ?? '').trim().toLowerCase();
+    const customerNotification = await this.customerNotifications?.notifyDispatched(order, {
+      carrier: carrier === 'olva' ? 'Olva Courier' : carrier === 'shalom' ? 'Shalom' : carrier || 'Courier',
+      guideNumber: guide,
+      ...(carrier === 'olva'
+        ? { trackingUrl: `https://tracking.olvacourier.com/?q=${encodeURIComponent(guide)}` }
+        : {}),
+    });
+
     return {
       success: true,
       orderNumber: order.orderNumber,
@@ -170,6 +182,7 @@ export class DispatchFlowAction {
       reflection,
       bsaleComment: comment,
       ...(bsaleDispatchRetry ? { bsaleDispatchRetry: true, bsaleDispatchWarning } : {}),
+      ...(customerNotification ? { customerNotification } : {}),
     };
   }
 

@@ -28,6 +28,7 @@ import { ConfirmQuoteFlowAction } from '../shipping/flow-actions/confirm-quote.f
 import { PrepareFlowAction } from '../shipping/flow-actions/prepare.flow-action';
 import { DeliverStoreFlowAction } from '../shipping/flow-actions/deliver-store.flow-action';
 import { DispatchFlowAction } from '../shipping/flow-actions/dispatch.flow-action';
+import { CustomerNotificationService } from '../shipping/flow-actions/customer-notification.service';
 import { OrderObservationsService } from './application/order-observations.service';
 import { AuditLogWriter } from '../../shared/infrastructure/audit-log.writer';
 import { ShippingModule } from '../shipping/shipping.module';
@@ -60,6 +61,7 @@ import { BsaleShippingReader } from '../../shared/adapters/bsale/bsale-shipping.
     PrepareFlowAction,
     DeliverStoreFlowAction,
     DispatchFlowAction,
+    CustomerNotificationService,
     IngestPaidOrderUseCase,
     IngestBsaleDocumentUseCase,
     ReconcileAmbiguousOrderUseCase,

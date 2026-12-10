@@ -27,6 +27,7 @@ const user = {
 interface FlowOrderOverrides {
   id?: string;
   orderNumber?: string;
+  shopifyOrderId?: string | null;
   documentTypeId?: number;
   bsaleDocumentId?: number | null;
   shipping_flow_state?: string | null;
@@ -279,6 +280,21 @@ describe('PrepareFlowAction (HU-010) — POST /api/sales/orders/:orderId/prepare
     action = new PrepareFlowAction(prisma, audit);
   });
 
+  it('avisos de recojo: alistar dispara la notificación nativa de Shopify sin cambiar el flujo', async () => {
+    const customerNotifications = {
+      notifyReadyForPickup: jest.fn().mockResolvedValue({ status: 'SENT' }),
+    };
+    action = new PrepareFlowAction(prisma, audit, customerNotifications as any);
+
+    const result = await action.execute('uuid-#1725', { preparedByName: 'Farid' }, user);
+
+    expect(customerNotifications.notifyReadyForPickup).toHaveBeenCalledWith(
+      expect.objectContaining({ id: 'uuid-#1725', orderNumber: '#1725' }),
+    );
+    expect(result.shippingFlowState).toBe('PREPARED');
+    expect(result.customerNotification).toEqual({ status: 'SENT' });
+  });
+
   it('persiste responsable (nombre + fecha/hora reales) y shipping_flow_state=PREPARED', async () => {
     const result = await action.execute('uuid-#1725', { preparedByName: '  Farid  ' }, user);
 
@@ -523,6 +539,26 @@ describe('DispatchFlowAction (HU-010/HU-011) — POST /api/sales/orders/:orderId
     );
     await expect(action.execute('uuid-#1727', {}, user)).rejects.toThrow(BadRequestException);
     expect(prisma.$executeRaw).not.toHaveBeenCalled();
+  });
+
+  it('despachar envía courier, tracking y enlace a la notificación de Shopify', async () => {
+    prisma = makePrisma(envioOrder({ shipping_carrier: 'olva', shopifyOrderId: '19061292925028' }));
+    const customerNotifications = {
+      notifyDispatched: jest.fn().mockResolvedValue({ status: 'SENT' }),
+    };
+    action = new DispatchFlowAction(prisma, audit, erp as any, customerNotifications as any);
+
+    const result = await action.execute('uuid-#1727', { responsibleName: 'Farid' }, user);
+
+    expect(customerNotifications.notifyDispatched).toHaveBeenCalledWith(
+      expect.objectContaining({ shopifyOrderId: '19061292925028' }),
+      {
+        carrier: 'Olva Courier',
+        guideNumber: '46003610-26',
+        trackingUrl: 'https://tracking.olvacourier.com/?q=46003610-26',
+      },
+    );
+    expect(result.customerNotification).toEqual({ status: 'SENT' });
   });
 
   it('happy path: shipping_flow_state=DISPATCHED + responsable + auditoría ORDER_DISPATCHED + reflejo «DESPACHADO <fecha> — Guía <número>»', async () => {

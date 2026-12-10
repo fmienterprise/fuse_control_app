@@ -1,8 +1,9 @@
-import { BadRequestException, Injectable } from '@nestjs/common';
+import { BadRequestException, Injectable, Optional } from '@nestjs/common';
 import { AuthUser } from '@fuse/shared-types';
 import { PrismaService } from '../../../shared/infrastructure/prisma.service';
 import { AuditLogWriter } from '../../../shared/infrastructure/audit-log.writer';
 import { loadSalesFlowOrder, SALES_FLOW_STATES } from './sales-flow-persistence';
+import { CustomerNotificationService, CustomerNotificationResult } from './customer-notification.service';
 
 /** Cuerpo de POST /api/sales/orders/:orderId/prepare (HU-010, T15). */
 export interface PrepareInput {
@@ -15,6 +16,7 @@ export interface PrepareResult {
   shippingFlowState: 'PREPARED';
   responsibleName: string;
   responsibleAt: string;
+  customerNotification?: CustomerNotificationResult;
 }
 
 /**
@@ -31,6 +33,7 @@ export class PrepareFlowAction {
   constructor(
     private readonly prisma: PrismaService,
     private readonly audit: AuditLogWriter,
+    @Optional() private readonly customerNotifications?: CustomerNotificationService,
   ) {}
 
   async execute(
@@ -78,12 +81,19 @@ export class PrepareFlowAction {
       },
     });
 
+    // Recojo listo: Shopify envía el correo «Ready For Pickup» al email real
+    // del checkout. La notificación nunca revierte el alistado ya persistido.
+    const customerNotification = [49, 51].includes(Number(order.documentTypeId))
+      ? await this.customerNotifications?.notifyReadyForPickup(order)
+      : undefined;
+
     return {
       success: true,
       orderNumber: order.orderNumber,
       shippingFlowState: 'PREPARED',
       responsibleName: String(saved.responsibleName ?? name),
       responsibleAt,
+      ...(customerNotification ? { customerNotification } : {}),
     };
   }
 }

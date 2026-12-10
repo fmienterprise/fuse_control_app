@@ -14,6 +14,7 @@ import { NotFoundException } from '@nestjs/common';
 export interface SalesFlowOrderRow {
   id: string;
   orderNumber: string;
+  shopifyOrderId?: string | null;
   documentTypeId: number | null;
   bsaleDocumentId: number | null;
   shipping_flow_state: string | null;
@@ -53,7 +54,7 @@ export async function loadSalesFlowOrder(
   let rows: any[];
   try {
     rows = await prisma.$queryRaw`
-      SELECT id, "orderNumber", "documentTypeId", "bsaleDocumentId",
+      SELECT id, "orderNumber", "shopifyOrderId", "documentTypeId", "bsaleDocumentId",
              shipping_flow_state, shipping_carrier, shipping_guide_number,
              "responsibleName", "responsibleAt",
              quote_bulto, quote_zona, quote_tariff_pen,
