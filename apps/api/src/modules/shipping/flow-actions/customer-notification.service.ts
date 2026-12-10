@@ -56,17 +56,22 @@ const PICKUP_MUTATION = `
 export class CustomerNotificationService {
   private readonly logger = new Logger(CustomerNotificationService.name);
 
+  // Cliente Shopify construido aquí, NO inyectado por constructor: Nest solo
+  // resuelve parámetros que son providers del módulo, y un tercer parámetro
+  // con valor por defecto hacía caer el arranque del API entero
+  // (UnknownDependenciesException al resolver CustomerNotificationService).
+  private readonly shopify = new DefaultShopifyGraphqlClient({
+    apiVersion: '2026-10',
+    scopes: [
+      ...String(process.env.SHOPIFY_REQUIRED_SCOPES ?? 'read_orders').split(','),
+      'read_merchant_managed_fulfillment_orders',
+      'write_merchant_managed_fulfillment_orders',
+    ],
+  });
+
   constructor(
     private readonly prisma: PrismaService,
     private readonly audit: AuditLogWriter,
-    private readonly shopify = new DefaultShopifyGraphqlClient({
-      apiVersion: '2026-10',
-      scopes: [
-        ...String(process.env.SHOPIFY_REQUIRED_SCOPES ?? 'read_orders').split(','),
-        'read_merchant_managed_fulfillment_orders',
-        'write_merchant_managed_fulfillment_orders',
-      ],
-    }),
   ) {}
 
   async notifyReadyForPickup(order: NotificationOrder): Promise<CustomerNotificationResult> {

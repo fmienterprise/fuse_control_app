@@ -8,7 +8,10 @@ function harness(auditRows: any[] = []) {
   };
   const audit = { write: jest.fn().mockResolvedValue(undefined) };
   const shopify = { graphql: jest.fn() };
-  const service = new CustomerNotificationService(prisma as any, audit as any, shopify as any);
+  const service = new CustomerNotificationService(prisma as any, audit as any);
+  // El cliente Shopify es campo de clase (no parámetro de constructor):
+  // Nest no puede inyectar un tercer parámetro que no es provider del módulo.
+  (service as any).shopify = shopify;
   return { service, prisma, audit, shopify };
 }
 
