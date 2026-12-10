@@ -17,9 +17,20 @@ test('S5/S6: paid shipping status and explicit payment line use real order lines
   assert.match(source, /data-testid="shipping-payment-status"/);
   assert.match(source, /Envío pagado/);
   assert.match(source, /Envío no pagado/);
-  assert.match(source, /Sin información de pago de envío/);
   assert.match(source, /data-testid="payment-shipping-line"/);
   assert.match(source, /paidShippingLinesAmountPen/);
+  // Sin línea de envío explícita el flete NO está pagado: nunca inferirlo
+  // de grossTotal - productos, y el modo por defecto es pago en destino.
+  assert.doesNotMatch(source, /inferredShippingPaidPen/);
+  assert.doesNotMatch(source, /Sin información de pago de envío/);
+  assert.match(source, /const hasShippingPaymentInfo = shippingLines\.length > 0;/);
+  assert.match(source, /setShippingPaymentMode\('DESTINATION'\);[\s\S]*?grossTotal - productos/);
+});
+
+test('modalidad sin carrier usa la provincia del cliente, no Lima por defecto', () => {
+  assert.match(source, /if \(order\.shippingCarrier\) \{/);
+  assert.match(source, /order\.customerProvince\?\.trim\(\)/);
+  assert.match(source, /return `ENVÍO \$\{province\.toUpperCase\(\)\}`;/);
 });
 
 test('S9: address participates in destination suggestion and live quote', () => {

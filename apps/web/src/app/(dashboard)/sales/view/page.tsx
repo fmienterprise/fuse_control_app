@@ -776,7 +776,16 @@ function historyActor(who: string): string {
 
 function modalidadLabel(order: OrderRecord): string {
   if (isPickupDocumentType(order.documentTypeId)) return 'Recojo en Tienda (S/ 0)';
-  if (order.shippingServiceVariantId === 454) return 'Envío a Provincia';
+  if (order.shippingCarrier) {
+    // Existing logic for orders with a defined shipping carrier
+    if (order.shippingServiceVariantId === 454) return 'Envío a Provincia';
+    return 'Envío a Lima';
+  }
+  // No shipping carrier defined → use the customer's province
+  const province = order.customerProvince?.trim() ?? '';
+  if (province && province.toLowerCase() !== 'lima' && province.toLowerCase() !== 'callao') {
+    return `ENVÍO ${province.toUpperCase()}`;
+  }
   return 'Envío a Lima';
 }
 
@@ -1534,22 +1543,20 @@ export default function SalesViewPage() {
     if (shippingPaymentModeManualRef.current === order.id) return;
     const allLines = order.lines || [];
     const shipLines = allLines.filter((l) => l.isShippingService);
-    const prodLines = allLines.filter((l) => !l.isShippingService);
     const lineNet = (l: OrderLineItem) =>
       Math.max(
         0,
         Number(l.unitPricePen ?? l.shopifyUnitPricePen ?? 0) * Number(l.quantity ?? 1) -
           Number((l as { allocatedDiscountPen?: number | string | null }).allocatedDiscountPen ?? 0),
       );
-    let paidAmt: number | null = null;
     if (shipLines.length > 0) {
-      paidAmt = Number(shipLines.reduce((acc, l) => acc + lineNet(l), 0).toFixed(2));
-    } else if (prodLines.length > 0 && Number.isFinite(Number(order.grossTotalPen))) {
-      const prodSum = prodLines.reduce((acc, l) => acc + lineNet(l), 0);
-      paidAmt = Number(Math.max(0, Number(order.grossTotalPen) - prodSum).toFixed(2));
-    }
-    if (paidAmt !== null) {
+      const paidAmt = Number(shipLines.reduce((acc, l) => acc + lineNet(l), 0).toFixed(2));
       setShippingPaymentMode(paidAmt > 0 ? 'PREPAID' : 'DESTINATION');
+    } else {
+      // Sin línea de pago de envío explícita, el flete NO está pagado:
+      // lo paga el destinatario en destino/agencia. Nunca inferirlo de
+      // grossTotal - productos (esa diferencia no es pago de flete).
+      setShippingPaymentMode('DESTINATION');
     }
   }, [order]);
 
@@ -3026,42 +3033,20 @@ export default function SalesViewPage() {
         0,
       )).toFixed(2),
   );
-  const productsNetTotalPen = Number(
-    products
-      .reduce(
-        (acc, l) =>
-          acc +
-          Math.max(
-            0,
-            Number(l.unitPricePen ?? l.shopifyUnitPricePen ?? 0) * Number(l.quantity ?? 1) -
-              Number((l as { allocatedDiscountPen?: number | string | null }).allocatedDiscountPen ?? 0),
-          ),
-        0,
-      )
-      .toFixed(2),
-  );
-  const grossTotalPenNum = Number(order?.grossTotalPen ?? 0);
-  const inferredShippingPaidPen =
-    !isRecojo &&
-    shippingLines.length === 0 &&
-    products.length > 0 &&
-    Number.isFinite(grossTotalPenNum)
-      ? Number(Math.max(0, grossTotalPenNum - productsNetTotalPen).toFixed(2))
-      : null;
+  // Sin línea de envío explícita no hay pago de flete que inferir:
+  // grossTotal - productos nunca cuenta como flete pagado.
   const effectivePaidShippingAmountPen =
-    shippingLines.length > 0 ? paidShippingLinesAmountPen : (inferredShippingPaidPen ?? 0);
-  const hasShippingPaymentInfo = shippingLines.length > 0 || inferredShippingPaidPen !== null;
+    shippingLines.length > 0 ? paidShippingLinesAmountPen : 0;
+  const hasShippingPaymentInfo = shippingLines.length > 0;
   const isShippingAlreadyPaid = hasShippingPaymentInfo && effectivePaidShippingAmountPen > 0;
   const effectiveShippingPaymentMode: 'PREPAID' | 'DESTINATION' = isShippingAlreadyPaid
     ? 'PREPAID'
     : shippingPaymentMode;
   const shippingPaymentStatus = isRecojo
     ? 'No aplica · recojo en tienda'
-    : !hasShippingPaymentInfo
-      ? 'Sin información de pago de envío'
-      : effectivePaidShippingAmountPen > 0
-        ? 'Envío pagado'
-        : 'Envío no pagado';
+    : isShippingAlreadyPaid
+      ? 'Envío pagado'
+      : 'Envío no pagado';
 
   const openConvertPickupModal = () => {
     setConvertPickupError(null);
