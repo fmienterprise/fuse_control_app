@@ -867,6 +867,45 @@ export class SalesController {
     return null;
   }
 
+  /**
+   * Resuelve la orden por cualquier identificador que manda el front (Shopify
+   * Order ID, salesId BSALE-*, n.º de pedido o UUID interno): las rutas
+   * históricas `/orders/:shopifyOrderId/...` también reciben ventas nacidas
+   * en BSale (shopifyOrderId null), y buscar/actualizar por el parámetro
+   * revienta ORDER_NOT_FOUND/P2025. Los updates van por `id` de la orden
+   * ya resuelta, nunca por el parámetro.
+   */
+  private async findOrderByAnyIdentifier(
+    rawIdentifier: string,
+    includeLines = false,
+  ): Promise<any | null> {
+    const identifier = String(rawIdentifier ?? '').trim();
+    if (!identifier || identifier === 'null' || identifier === 'undefined') return null;
+    const include = includeLines ? { lines: true } : undefined;
+
+    if (typeof this.prisma.orderJournal.findFirst === 'function') {
+      const byAny = await this.prisma.orderJournal.findFirst({
+        where: {
+          OR: [
+            { shopifyOrderId: identifier },
+            { salesId: identifier },
+            { orderNumber: identifier },
+            ...(/^[0-9a-f]{8}-[0-9a-f-]{27}$/i.test(identifier) ? [{ id: identifier }] : []),
+          ],
+        },
+        ...(include ? { include } : {}),
+      });
+      if (byAny) return byAny;
+    }
+    if (typeof this.prisma.orderJournal.findUnique === 'function') {
+      return this.prisma.orderJournal.findUnique({
+        where: { shopifyOrderId: identifier },
+        ...(include ? { include } : {}),
+      });
+    }
+    return null;
+  }
+
   @Post('orders/:shopifyOrderId/resolve-review')
   @HttpCode(HttpStatus.OK)
   async resolveReview(
@@ -901,6 +940,10 @@ export class SalesController {
     const resolvedAt = new Date().toISOString();
 
     if (resolution === 'identity') {
+      const existing = await this.findOrderByAnyIdentifier(shopifyOrderId);
+      if (!existing) {
+        throw new NotFoundException(`ORDER_NOT_FOUND: no existe la orden ${shopifyOrderId}`);
+      }
       const data: any = {
         state: OrderState.VALIDATED,
         errorCode: null,
@@ -910,15 +953,12 @@ export class SalesController {
       if (body?.confirmedName) data.customerName = body.confirmedName.trim();
 
       return this.prisma.orderJournal.update({
-        where: { shopifyOrderId },
+        where: { id: existing.id },
         data,
       });
     }
 
-    const order = await this.prisma.orderJournal.findUnique({
-      where: { shopifyOrderId },
-      include: { lines: true },
-    });
+    const order = await this.findOrderByAnyIdentifier(shopifyOrderId, true);
     if (!order) {
       throw new NotFoundException(`ORDER_NOT_FOUND: no existe la orden ${shopifyOrderId}`);
     }
@@ -982,7 +1022,7 @@ export class SalesController {
 
       ops.push(
         this.prisma.orderJournal.update({
-          where: { shopifyOrderId },
+          where: { id: order.id },
           data: {
             grossTotalPen: recalculatedTotalPen,
             ...(order.bsaleDocumentId
@@ -1046,7 +1086,7 @@ export class SalesController {
 
     if (resolution === 'approve_physical_stock') {
       const updated = await this.prisma.orderJournal.update({
-        where: { shopifyOrderId },
+        where: { id: order.id },
         data: {
           state: OrderState.VALIDATED,
           errorCode: null,
@@ -1070,7 +1110,7 @@ export class SalesController {
 
     if (resolution === 'cancel_without_emission') {
       const updated = await this.prisma.orderJournal.update({
-        where: { shopifyOrderId },
+        where: { id: order.id },
         data: {
           state: OrderState.FAILED,
           errorCode: 'CANCELLED_NO_STOCK',
@@ -1099,7 +1139,7 @@ export class SalesController {
         );
       }
 
-      const lineById = new Map(order.lines.map((l) => [l.id, l]));
+      const lineById = new Map<string, any>(order.lines.map((l: any) => [l.id, l]));
       const targetVariantIds = Array.from(
         new Set(replacements.map((r) => String(r.newShopifyVariantId || '').trim()).filter(Boolean)),
       );
@@ -1164,7 +1204,7 @@ export class SalesController {
 
       ops.push(
         this.prisma.orderJournal.update({
-          where: { shopifyOrderId },
+          where: { id: order.id },
           data: {
             state: OrderState.VALIDATED,
             errorCode: null,
@@ -1442,10 +1482,7 @@ export class SalesController {
       );
     }
 
-    const order = await this.prisma.orderJournal.findUnique({
-      where: { shopifyOrderId },
-      include: { lines: true },
-    });
+    const order = await this.findOrderByAnyIdentifier(shopifyOrderId, true);
     if (!order) {
       throw new NotFoundException(`ORDER_NOT_FOUND: no existe la orden ${shopifyOrderId}`);
     }
@@ -1579,7 +1616,7 @@ export class SalesController {
 
     ops.push(
       this.prisma.orderJournal.update({
-        where: { shopifyOrderId },
+        where: { id: order.id },
         data: updateData,
       }),
     );
@@ -1648,10 +1685,7 @@ export class SalesController {
       );
     }
 
-    const order = await this.prisma.orderJournal.findUnique({
-      where: { shopifyOrderId },
-      include: { lines: true },
-    });
+    const order = await this.findOrderByAnyIdentifier(shopifyOrderId, true);
     if (!order) {
       throw new NotFoundException(`ORDER_NOT_FOUND: no existe la orden ${shopifyOrderId}`);
     }
@@ -1752,7 +1786,7 @@ export class SalesController {
 
     ops.push(
       this.prisma.orderJournal.update({
-        where: { shopifyOrderId },
+        where: { id: order.id },
         data: updateData,
       }),
     );

@@ -1995,7 +1995,7 @@ export default function SalesViewPage() {
 
       if (!isReissue && replacements.length > 0) {
         const resReplace = await fetch(
-          `/api/sales/orders/${encodeURIComponent(order.shopifyOrderId)}/resolve-review`,
+          `/api/sales/orders/${encodeURIComponent(order.shopifyOrderId || order.salesId || order.orderNumber || order.id)}/resolve-review`,
           {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
@@ -2036,7 +2036,7 @@ export default function SalesViewPage() {
           (extra ? ` Motivo: ${extra}` : '');
 
         const resRemove = await fetch(
-          `/api/sales/orders/${encodeURIComponent(order.shopifyOrderId)}/resolve-review`,
+          `/api/sales/orders/${encodeURIComponent(order.shopifyOrderId || order.salesId || order.orderNumber || order.id)}/resolve-review`,
           {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
@@ -3064,7 +3064,7 @@ export default function SalesViewPage() {
     setConvertPickupError(null);
     try {
       const res = await fetch(
-        `/api/sales/orders/${encodeURIComponent(order.shopifyOrderId)}/convert-to-pickup`,
+        `/api/sales/orders/${encodeURIComponent(order.shopifyOrderId || order.salesId || order.orderNumber || order.id)}/convert-to-pickup`,
         {
           method: 'POST',
           credentials: 'include',
@@ -3128,7 +3128,7 @@ export default function SalesViewPage() {
     setConvertRtError(null);
     try {
       const res = await fetch(
-        `/api/sales/orders/${encodeURIComponent(order.shopifyOrderId)}/convert-to-shipping`,
+        `/api/sales/orders/${encodeURIComponent(order.shopifyOrderId || order.salesId || order.orderNumber || order.id)}/convert-to-shipping`,
         {
           method: 'POST',
           credentials: 'include',

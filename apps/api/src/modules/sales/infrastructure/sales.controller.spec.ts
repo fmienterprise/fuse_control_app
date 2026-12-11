@@ -1021,7 +1021,7 @@ describe('SalesController.convertToShipping — conversión RT (49) a Envío (50
     });
 
     expect(prisma.orderJournal.update).toHaveBeenCalledWith({
-      where: { shopifyOrderId: '9002' },
+      where: { id: 'ord-rt-2' },
       data: expect.objectContaining({
         documentTypeId: 50,
         salesId: 'SHOPIFY-9002-R1',
@@ -1168,7 +1168,7 @@ describe('SalesController.convertToShipping — conversión RT (49) a Envío (50
       where: { orderJournalId: 'ord-env-2', isShippingService: true },
     });
     expect(prisma.orderJournal.update).toHaveBeenCalledWith({
-      where: { shopifyOrderId: '9102' },
+      where: { id: 'ord-env-2' },
       data: expect.objectContaining({
         documentTypeId: 49,
         shippingServiceVariantId: null,
@@ -1182,6 +1182,67 @@ describe('SalesController.convertToShipping — conversión RT (49) a Envío (50
     expect(prisma.orderObservation.create).toHaveBeenCalledWith({
       data: expect.objectContaining({
         text: expect.stringMatching(/Cambio de Envío a RT.*#21002.*Flete descontado: S\/ 12\.00/),
+      }),
+    });
+  });
+
+  it('venta nacida en BSale (sin shopifyOrderId): convierte por salesId/UUID y actualiza por id, nunca por el parámetro', async () => {
+    const bsaleRt = {
+      id: 'ord-bsale-rt',
+      shopifyOrderId: null,
+      orderNumber: 'TK08-70001',
+      salesId: 'BSALE-70001',
+      documentTypeId: 49,
+      bsaleDocumentId: null,
+      bsaleSerialNumber: null,
+      grossTotalPen: 50,
+      lines: [],
+    };
+    const { controller, prisma } = makeController(bsaleRt);
+    // La resolución real es por identificador flexible (findFirst); el
+    // findUnique por shopifyOrderId jamás debe encontrarla.
+    prisma.orderJournal.findFirst = jest.fn(async () => bsaleRt);
+    prisma.orderJournal.findUnique = jest.fn(async () => null);
+
+    await controller.convertToShipping(
+      'BSALE-70001',
+      { reason: 'Cliente pidió envío a provincia', shippingAddress: 'Av. Real 123, Huancayo' },
+      actor,
+    );
+
+    expect(prisma.orderJournal.update).toHaveBeenCalledWith(
+      expect.objectContaining({ where: { id: 'ord-bsale-rt' } }),
+    );
+    expect(prisma.orderJournal.update).not.toHaveBeenCalledWith(
+      expect.objectContaining({ where: { shopifyOrderId: expect.anything() } }),
+    );
+  });
+
+  it('resolveReview identity con salesId BSale: resuelve la orden y actualiza por id', async () => {
+    const bsaleOrder = {
+      id: 'ord-bsale-rev',
+      shopifyOrderId: null,
+      orderNumber: 'TK05-70002',
+      salesId: 'BSALE-70002',
+      lines: [],
+    };
+    const { controller, prisma } = makeController(bsaleOrder);
+    prisma.orderJournal.findFirst = jest.fn(async () => bsaleOrder);
+    prisma.orderJournal.findUnique = jest.fn(async () => null);
+    prisma.orderJournal.update = jest.fn().mockResolvedValue({ id: 'ord-bsale-rev' });
+
+    await controller.resolveReview(
+      'BSALE-70002',
+      { confirmedDniRuc: '28124510', confirmedName: 'Ana Maria Perez' } as any,
+      actor,
+    );
+
+    expect(prisma.orderJournal.update).toHaveBeenCalledWith({
+      where: { id: 'ord-bsale-rev' },
+      data: expect.objectContaining({
+        customerDniRuc: '28124510',
+        customerName: 'Ana Maria Perez',
+        state: 'VALIDATED',
       }),
     });
   });
