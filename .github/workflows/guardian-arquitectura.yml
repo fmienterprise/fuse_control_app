@@ -1,0 +1,52 @@
+name: guardian-arquitectura
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+concurrency:
+  group: guardian-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  guardian:
+    name: Guardián de arquitectura
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Obtener el código
+        uses: actions/checkout@v4
+
+      - name: Preparar Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Verificar que el guardián no se desvió
+        working-directory: tools/guardian
+        run: sha256sum -c guardian.sha256
+
+      - name: Ejecutar el guardián
+        run: >
+          python3 tools/guardian/guardian.py
+          --src apps/api/src
+          --baseline tools/guardian/baseline.json
+          --fail-on error
+
+      - name: Resumen de hallazgos heredados
+        if: always()
+        run: >
+          python3 tools/guardian/guardian.py
+          --src apps/api/src
+          --baseline tools/guardian/baseline.json
+          --fail-on none
+          --json > guardian-report.json || true
+
+      - name: Publicar el informe
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: guardian-report
+          path: guardian-report.json
+          if-no-files-found: ignore
