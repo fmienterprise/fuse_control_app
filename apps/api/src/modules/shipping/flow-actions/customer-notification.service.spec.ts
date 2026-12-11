@@ -33,6 +33,13 @@ describe('CustomerNotificationService', () => {
     });
 
     expect(result).toEqual({ status: 'SENT', fulfillmentId: 'fulfillment-1' });
+    // Plantilla propia: Shopify solo acepta un `message` de texto en fulfillmentCreate;
+    // debe llevar pedido, courier, guía y enlace de seguimiento.
+    const dispatchVars = shopify.graphql.mock.calls[1][1];
+    expect(dispatchVars.message).toContain('#1801');
+    expect(dispatchVars.message).toContain('Olva Courier');
+    expect(dispatchVars.message).toContain('3311666');
+    expect(dispatchVars.message).toContain('https://tracking.olvacourier.com/?q=3311666');
     expect(shopify.graphql).toHaveBeenNthCalledWith(
       2,
       expect.stringContaining('fulfillmentCreate'),
@@ -92,6 +99,16 @@ describe('CustomerNotificationService', () => {
 
     expect(result).toEqual({ status: 'NOT_APPLICABLE', reason: 'SIN_SHOPIFY_ORDER' });
     expect(shopify.graphql).not.toHaveBeenCalled();
+  });
+
+  it('usa solo el token OAuth de la app (nunca el SHOPIFY_ADMIN_TOKEN fijo)', async () => {
+    const prisma = { auditLog: { findMany: jest.fn().mockResolvedValue([]) } };
+    const audit = { write: jest.fn().mockResolvedValue(undefined) };
+    const service = new CustomerNotificationService(prisma as any, audit as any);
+    // El SHOPIFY_ADMIN_TOKEN fijo quedó inválido al reinstalar la app y el
+    // cliente no cae a OAuth: el servicio debe pedir allowAdminToken=false
+    // (mismo patrón que el poller de ventas, ya probado en producción).
+    expect((service as any).shopify.defaultOptions.allowAdminToken).toBe(false);
   });
 
   it('does not send the same successful milestone twice', async () => {

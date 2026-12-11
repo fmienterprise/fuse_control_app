@@ -35,13 +35,34 @@ const FULFILLMENT_ORDERS_QUERY = `
 `;
 
 const DISPATCH_MUTATION = `
-  mutation CustomerNotificationDispatch($fulfillment: FulfillmentInput!) {
-    fulfillmentCreate(fulfillment: $fulfillment) {
+  mutation CustomerNotificationDispatch($fulfillment: FulfillmentInput!, $message: String) {
+    fulfillmentCreate(fulfillment: $fulfillment, message: $message) {
       fulfillment { id status }
       userErrors { field message }
     }
   }
 `;
+
+/**
+ * Texto propio de FUSE dentro del correo de Shopify. La API solo acepta un
+ * String de texto plano (sin asunto ni HTML): la plantilla visual sigue
+ * siendo la de Shopify; aquí va el mensaje con pedido, courier y guía.
+ */
+function buildDispatchMessage(orderNumber: string, tracking: DispatchTracking): string {
+  const lines = [
+    `¡Hola! Tu pedido ${orderNumber} ya fue despachado.`,
+    '',
+    `Courier: ${tracking.carrier}`,
+    `N.º de guía: ${tracking.guideNumber}`,
+    ...(tracking.trackingUrl ? [`Seguimiento: ${tracking.trackingUrl}`] : []),
+    '',
+    'Guarda tu número de guía para seguir tu pedido. Lo recibirás en la dirección registrada en tu compra.',
+    '',
+    'Gracias por tu compra.',
+    '— Equipo FUSE',
+  ];
+  return lines.join('\n');
+}
 
 const PICKUP_MUTATION = `
   mutation CustomerNotificationPickup($input: FulfillmentOrderLineItemsPreparedForPickupInput!) {
@@ -62,6 +83,10 @@ export class CustomerNotificationService {
   // (UnknownDependenciesException al resolver CustomerNotificationService).
   private readonly shopify = new DefaultShopifyGraphqlClient({
     apiVersion: '2026-10',
+    // Solo OAuth de la app (client_credentials): el SHOPIFY_ADMIN_TOKEN fijo
+    // quedó inválido al reinstalar/actualizar permisos y el cliente no cae
+    // a OAuth si ese token falla (mismo patrón que el poller de ventas).
+    allowAdminToken: false,
     scopes: [
       ...String(process.env.SHOPIFY_REQUIRED_SCOPES ?? 'read_orders').split(','),
       'read_merchant_managed_fulfillment_orders',
@@ -89,6 +114,7 @@ export class CustomerNotificationService {
     if (!order.shopifyOrderId) return this.record(order, 'DISPATCHED', { status: 'NOT_APPLICABLE', reason: 'SIN_SHOPIFY_ORDER' });
     return this.run(order, 'DISPATCHED', async (fulfillmentOrderIds) => {
       const response = await this.shopify.graphql(DISPATCH_MUTATION, {
+        message: buildDispatchMessage(order.orderNumber, tracking),
         fulfillment: {
           lineItemsByFulfillmentOrder: fulfillmentOrderIds.map((fulfillmentOrderId) => ({ fulfillmentOrderId })),
           trackingInfo: {
