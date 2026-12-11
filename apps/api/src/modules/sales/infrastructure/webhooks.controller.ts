@@ -73,18 +73,12 @@ export class WebhooksController {
       .join(' ');
 
     const shippingLine = payload.shipping_lines?.[0];
-    const address2Hint = String(payload.shipping_address?.address2 || '').trim();
-    const normalizedAddr2 = address2Hint
-      .toLowerCase()
-      .normalize('NFKD')
-      .replace(/[\u0300-\u036f]/g, '');
+    // Address2 es la línea 2 de la dirección (referencia del cliente: casa,
+    // apartamento…): NUNCA se interpreta como modalidad/courier. La modalidad
+    // sale solo del título real del método de envío de Shopify.
     const rawShippingTitle = String(shippingLine?.title || '').trim();
     const shippingPriceStr = String(shippingLine?.price || '0.00');
-    const resolvedShippingTitle =
-      rawShippingTitle ||
-      (/\brecojo\b|\btienda\b/.test(normalizedAddr2) && Number(shippingPriceStr) === 0
-        ? 'RECOJO EN TIENDA'
-        : 'ENVIO LIMA');
+    const resolvedShippingTitle = rawShippingTitle || 'ENVIO LIMA';
 
     // T23: Extraer dirección y teléfono del shipping_address (o billing_address)
     const shippingAddr = payload.shipping_address || payload.billing_address;

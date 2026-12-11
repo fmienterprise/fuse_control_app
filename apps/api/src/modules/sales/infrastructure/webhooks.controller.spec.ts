@@ -120,6 +120,31 @@ describe('WebhooksController (HU-004 — descuentos reales del webhook)', () => 
     });
   });
 
+  it('address2 es dirección normal: NO clasifica recojo por su texto', async () => {
+    // El cliente ya no escribe «Recojo/Shalom/Olva» en Address2 (solo su
+    // referencia: casa, apartamento…). La modalidad sale del título real del
+    // método de envío; sin título → fallback ENVIO LIMA de siempre. La
+    // dirección se rellena con Address1 y sigue su cálculo con esos datos.
+    await controller.handleOrdersPaid(
+      requestWith({
+        ...payloadWith({ variant_id: 1, quantity: 1, price: '10.00' }),
+        shipping_address: {
+          address1: 'Av. Las Rosas 123',
+          address2: 'Recojo en tienda, casa de rejas negras',
+          city: 'Los Olivos',
+          province: 'Lima',
+        },
+      }),
+    );
+
+    expect(ingest.execute).toHaveBeenCalledWith(
+      expect.objectContaining({
+        shippingTitle: 'ENVIO LIMA',
+        customerAddress: 'Av. Las Rosas 123',
+      }),
+    );
+  });
+
   it('pasa la nota del pedido (note) como shopifyNote', async () => {
     await controller.handleOrdersPaid(
       requestWith({ ...payloadWith({ variant_id: 1, quantity: 1, price: '10.00' }), note: 'Dejar con el vigilante' }),

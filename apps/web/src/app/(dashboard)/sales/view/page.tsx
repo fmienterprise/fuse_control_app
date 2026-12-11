@@ -408,8 +408,9 @@ function quoteFreight(carrier: CarrierChoice, bulto: BultoId, zona: ZonaId): Quo
 
 /**
  * Preselección de courier derivada de:
- * 1) El campo obligatorio address2 de Shopify ("Shalom, Olva o Recojo") si el cliente indicó courier.
+ * 1) La preferencia resuelta en el servidor (hint persistido/método de Shopify).
  * 2) Los 3 métodos de envío de Shopify: Envío Provincia (454) → Shalom Pro, Envío Lima/Callao (453) → Olva Courier.
+ * Address2 de Shopify es solo la línea 2 de la dirección: nunca indica courier.
  * Documento 49 → recojo en tienda. Es solo preselección: el usuario siempre puede cambiar el courier.
  */
 function preselectedCarrier(order: OrderRecord, shipment?: ShipmentLite | null): CarrierChoice {

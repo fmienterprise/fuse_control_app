@@ -19,8 +19,6 @@ export interface OrderDestination {
    *  §7.8 del contrato de emisión: alimenta el atributo dinámico DIRECCION
    *  (id 97) de los documentos 49/50. Sin dirección real → ausente. */
   address?: string;
-  /** Campo address2 de Shopify ("Shalom, Olva o Recojo"): preferencia declarada por el cliente. */
-  address2?: string;
   /** Provincia/región REAL de la dirección de envío. */
   province?: string;
   /** Teléfono REAL de la dirección de envío (Shopify). Sin él → ausente:
@@ -225,13 +223,13 @@ export class ShopifyEmissionDetailsProvider
         typeof address?.longitude === 'number' && Number.isFinite(address.longitude)
           ? address.longitude
           : undefined;
-      const address2Raw = String(address?.address2 ?? '').trim();
+      // Address2 viaja SOLO dentro de la dirección completa (`street`):
+      // es referencia del cliente, nunca preferencia de courier/modalidad.
       const value: OrderDestination = {
         ...(address?.city ? { city: String(address.city).trim() } : {}),
         ...(address?.province ? { province: String(address.province).trim() } : {}),
         ...(phone ? { phone } : {}),
         ...(street ? { address: street } : {}),
-        ...(address2Raw ? { address2: address2Raw } : {}),
         ...(lat !== undefined && lng !== undefined ? { latitude: lat, longitude: lng } : {}),
         ...(shippingTitle ? { shippingTitle } : {}),
       };

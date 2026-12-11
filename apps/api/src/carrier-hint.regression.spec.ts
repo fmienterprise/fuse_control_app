@@ -54,7 +54,7 @@ describe('persisted carrier hint regression probes', () => {
     expect(values).toEqual([null, null, null, 'OLVA', 'j1']);
   });
 
-  it('resolves address2, then persisted hint, then variant 454', async () => {
+  it('ignores address2 (plain address line), resolves persisted hint, then variant 454', async () => {
     const order = (id: string, n: number) => ({
       id,
       orderNumber: `#${n}`,
@@ -87,7 +87,9 @@ describe('persisted carrier hint regression probes', () => {
     };
     const result = await new ShipmentMapperService(prisma as any, destinations as any).listShipments();
     const byId = Object.fromEntries(result.items.map((x: any) => [x.id, x]));
-    expect(byId.a).toMatchObject({ carrier: 'shalom', customerCarrierHint: 'SHALOM' });
+    // a: address2='SHALOM' de Shopify ya NO es preferencia de courier (es la
+    // línea 2 de la dirección, ej. «Casa, depto 302»): manda el hint persistido.
+    expect(byId.a).toMatchObject({ carrier: 'olva', customerCarrierHint: 'OLVA' });
     expect(byId.b).toMatchObject({ carrier: 'olva', customerCarrierHint: 'OLVA DELIVERY' });
     expect(byId.c).toMatchObject({ carrier: 'shalom', customerCarrierHint: null });
   });

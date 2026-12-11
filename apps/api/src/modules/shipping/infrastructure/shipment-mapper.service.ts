@@ -395,7 +395,8 @@ const stripAccents = (value: unknown): string =>
 
 /**
  * S34-API — Detección defensiva de courier (`shalom` | `olva`) en texto libre
- * (`customerCarrierHint`, `address2`, `customerAddress`).
+ * (`customerCarrierHint` persistido, `customerAddress`).
+ * Address2 de Shopify NO se pasa aquí: es la línea 2 de la dirección.
  * Nunca clasifica "(Recojo en agencia)" como recojo en tienda cuando existe un
  * token explícito de courier (`SHALOM` / `OLVA`).
  */
@@ -728,16 +729,17 @@ export class ShipmentMapperService {
         Number.isFinite(destinationInfo.latitude) &&
         Number.isFinite(destinationInfo.longitude);
 
-      const customerCarrierHint =
-        String(destinationInfo.address2 ?? '').trim() || persistedContact?.carrierHint || null;
+      // Address2 de Shopify es dirección normal (referencia), NO preferencia
+      // de courier: el hint solo viene de lo persistido (atributo AGENCIA BSale).
+      const customerCarrierHint = persistedContact?.carrierHint || null;
       const preferredCarrier = detectCarrierFromFreeText(
         customerCarrierHint,
         rawAddress,
         bsaleDeliveryAddress,
       );
 
-      // Asignación de Courier: la elegida en la cotización → preferencia address2/texto libre ("Shalom, Olva")
-      // → método real de Shopify → variante 453/454.
+      // Asignación de Courier: la elegida en la cotización → hint persistido/texto libre ("Shalom, Olva")
+      // → método real de Shopify → variante 453/454. (Address2 NO participa: es dirección.)
       const realGuide = realGuides.get(order.id);
       const hasRealGuide = Boolean(realGuide?.shipping_guide_number);
       const persistedCarrier = persistedCarriers.get(order.id) ?? null;
