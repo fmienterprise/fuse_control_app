@@ -24,6 +24,7 @@ describe('SalesPollingScheduler (HU-004 — descuentos reales en el poller)', ()
     displayFinancialStatus: 'PAID',
     note: '  Entregar por la tarde  ',
     cancelledAt: null,
+    closedAt: null,
     totalPriceSet: { shopMoney: { amount: '96.15' } },
     shippingAddress: {
       firstName: 'Ana',
@@ -141,5 +142,23 @@ describe('SalesPollingScheduler (HU-004 — descuentos reales en el poller)', ()
     expect(ingest.execute).toHaveBeenCalledWith(
       expect.objectContaining({ shopifyNote: '  Entregar por la tarde  ' }),
     );
+  });
+
+  it('pide closedAt en el query y NO ingesta pedidos archivados aunque estén pagados', async () => {
+    (orderNode as any).closedAt = '2026-12-11T04:15:46Z';
+    try {
+      const result = await scheduler.pollRecentOrders();
+
+      expect(result.newOrdersIngested).toBe(0);
+      expect(ingest.execute).not.toHaveBeenCalled();
+
+      const gqlCall = (global.fetch as jest.Mock).mock.calls.find(
+        (call) =>
+          String(call[1]?.body ?? '').includes('GetRecentPaidOrders'),
+      );
+      expect(String(gqlCall![1].body)).toContain('closedAt');
+    } finally {
+      (orderNode as any).closedAt = null;
+    }
   });
 });

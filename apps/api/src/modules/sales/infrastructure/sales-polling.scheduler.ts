@@ -68,6 +68,7 @@ export class SalesPollingScheduler {
               note
               displayFinancialStatus
               cancelledAt
+              closedAt
               totalPriceSet {
                 shopMoney {
                   amount
@@ -138,8 +139,14 @@ export class SalesPollingScheduler {
       totalFetched = orders.length;
 
       for (const order of orders) {
-        // Solo órdenes pagadas y no canceladas
-        if (order.displayFinancialStatus !== 'PAID' || order.cancelledAt !== null) {
+        // Solo órdenes pagadas, no canceladas y NO archivadas (closedAt).
+        // Sin el filtro de archivadas, una orden archivada se reingresaba
+        // en FUSE aunque se hubiera borrado manualmente.
+        if (
+          order.displayFinancialStatus !== 'PAID' ||
+          order.cancelledAt !== null ||
+          order.closedAt != null
+        ) {
           continue;
         }
 
@@ -185,6 +192,7 @@ export class SalesPollingScheduler {
           orderNumber: order.name,
           financialStatus: 'paid',
           cancelledAt: null,
+          closedAt: order.closedAt ?? null,
           totalPricePen: order.totalPriceSet?.shopMoney?.amount || '0.00',
           customerDniRuc,
           customerName: customerName || 'CLIENTE FUSE',

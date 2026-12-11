@@ -215,6 +215,22 @@ describe('IngestPaidOrderUseCase (TDD Suite — Ingesta Idempotente / HU-003)', 
     expect(mockRepo.findByShopifyOrderId).not.toHaveBeenCalled();
   });
 
+  it('debe ignorar pedidos archivados en Shopify (closedAt) aunque estén pagados', async () => {
+    // Caso real #1763: PAID y no cancelada, pero archivada (closedAt) en Shopify.
+    // El poller la reingresaba cada tanto tras borrarla de FUSE.
+    mockRepo.findByShopifyOrderId.mockResolvedValueOnce(null);
+    mockRepo.createOrderWithLines.mockResolvedValueOnce({ id: 'journal-archived' });
+
+    const result = await useCase.execute({
+      ...samplePaidOrder,
+      closedAt: '2026-12-11T04:15:46Z',
+    });
+
+    expect(result.success).toBe(false);
+    expect(result.reason).toBe('ORDER_ARCHIVED');
+    expect(mockRepo.createOrderWithLines).not.toHaveBeenCalled();
+  });
+
   describe('S6 — nota de Shopify como observación', () => {
     it('persiste una nota no vacía con el id del journal creado', async () => {
       mockRepo.findByShopifyOrderId.mockResolvedValueOnce(null);

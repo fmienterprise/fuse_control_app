@@ -17,6 +17,8 @@ export interface ShopifyOrderPayload {
   orderNumber: string;
   financialStatus: string;
   cancelledAt: string | null;
+  /** Fecha de archivado en Shopify (closed_at REST / closedAt GraphQL). Null/ausente = pedido abierto. */
+  closedAt?: string | null;
   totalPricePen: string;
   customerDniRuc: string;
   customerName: string;
@@ -92,7 +94,15 @@ export class IngestPaidOrderUseCase {
   }
 
   async execute(payload: ShopifyOrderPayload): Promise<IngestOrderResult> {
-    // 1. Validar que la orden esté pagada y no cancelada
+    // 1. Validar que la orden esté pagada, no cancelada y NO archivada.
+    // Una orden archivada en Shopify (closedAt) nunca entra a FUSE: sin este
+    // filtro el poller la reingresaba aunque se borrara de FUSE Control.
+    if (payload.closedAt != null) {
+      return {
+        success: false,
+        reason: 'ORDER_ARCHIVED',
+      };
+    }
     if (payload.financialStatus !== 'paid' || payload.cancelledAt !== null) {
       return {
         success: false,

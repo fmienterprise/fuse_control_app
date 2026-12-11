@@ -99,6 +99,8 @@ export class WebhooksController {
       orderNumber: payload.name || `#${payload.order_number}`,
       financialStatus: payload.financial_status,
       cancelledAt: payload.cancelled_at,
+      // Pedido archivado en Shopify (closed_at): nunca se guarda en FUSE.
+      closedAt: payload.closed_at ?? null,
       totalPricePen: payload.total_price || '0.00',
       customerDniRuc,
       customerName,
