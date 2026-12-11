@@ -1,0 +1,360 @@
+{
+  "version": 1,
+  "notes": "Deuda heredada del stack FUSE congelada el 2026-12-11. La línea base no se sube para ocultar hallazgos: cada entrada exige remediación explícita y revisada. Motivos por regla; detalle por archivo en ADR-008.",
+  "findings": [
+    {
+      "rule": "G-01",
+      "file": "modules/analytics",
+      "reason": "Deuda heredada: el módulo no tiene la anatomía de capas completa. Remediación prevista en la fase F3 de ADR-008.",
+      "message": "El módulo analytics tiene controladores y no tiene la capa domain/."
+    },
+    {
+      "rule": "G-01",
+      "file": "modules/analytics",
+      "reason": "Deuda heredada: el módulo no tiene la anatomía de capas completa. Remediación prevista en la fase F3 de ADR-008.",
+      "message": "El módulo analytics tiene controladores y no tiene la capa application/."
+    },
+    {
+      "rule": "G-01",
+      "file": "modules/catalog-mapping",
+      "reason": "Deuda heredada: el módulo no tiene la anatomía de capas completa. Remediación prevista en la fase F3 de ADR-008.",
+      "message": "El módulo catalog-mapping tiene controladores y no tiene la capa application/."
+    },
+    {
+      "rule": "G-01",
+      "file": "modules/promotions",
+      "reason": "Deuda heredada: el módulo no tiene la anatomía de capas completa. Remediación prevista en la fase F3 de ADR-008.",
+      "message": "El módulo promotions tiene controladores y no tiene la capa application/."
+    },
+    {
+      "rule": "G-01",
+      "file": "modules/settings",
+      "reason": "Deuda heredada: el módulo no tiene la anatomía de capas completa. Remediación prevista en la fase F3 de ADR-008.",
+      "message": "El módulo settings tiene controladores y no tiene la capa domain/."
+    },
+    {
+      "rule": "G-01",
+      "file": "modules/settings",
+      "reason": "Deuda heredada: el módulo no tiene la anatomía de capas completa. Remediación prevista en la fase F3 de ADR-008.",
+      "message": "El módulo settings tiene controladores y no tiene la capa application/."
+    },
+    {
+      "rule": "G-01",
+      "file": "modules/shipping",
+      "reason": "Deuda heredada: el módulo no tiene la anatomía de capas completa. Remediación prevista en la fase F3 de ADR-008.",
+      "message": "El módulo shipping tiene controladores y no tiene la capa domain/."
+    },
+    {
+      "rule": "G-01",
+      "file": "modules/shipping",
+      "reason": "Deuda heredada: el módulo no tiene la anatomía de capas completa. Remediación prevista en la fase F3 de ADR-008.",
+      "message": "El módulo shipping tiene controladores y no tiene la capa application/."
+    },
+    {
+      "rule": "G-03",
+      "file": "modules/sales/application/order-observations.service.spec.ts",
+      "reason": "Deuda heredada: la aplicación accede a infraestructura o al ORM. Remediación en las fases F2 y F3 de ADR-008.",
+      "message": "La aplicación importa infraestructura (../../../shared/infrastructure/audit-log.writer)."
+    },
+    {
+      "rule": "G-03",
+      "file": "modules/sales/application/order-observations.service.ts",
+      "reason": "Deuda heredada: la aplicación accede a infraestructura o al ORM. Remediación en las fases F2 y F3 de ADR-008.",
+      "message": "La aplicación importa infraestructura (../../../shared/infrastructure/prisma.service)."
+    },
+    {
+      "rule": "G-03",
+      "file": "modules/sales/application/order-observations.service.ts",
+      "reason": "Deuda heredada: la aplicación accede a infraestructura o al ORM. Remediación en las fases F2 y F3 de ADR-008.",
+      "message": "La aplicación importa infraestructura (../../../shared/infrastructure/audit-log.writer)."
+    },
+    {
+      "rule": "G-03",
+      "file": "modules/sales/application/order-observations.service.ts",
+      "reason": "Deuda heredada: la aplicación accede a infraestructura o al ORM. Remediación en las fases F2 y F3 de ADR-008.",
+      "message": "La aplicación importa infraestructura (../../shipping/infrastructure/shipment-mapper.service)."
+    },
+    {
+      "rule": "G-03",
+      "file": "modules/sales/application/use-cases/emit-pending-orders.use-case.spec.ts",
+      "reason": "Deuda heredada: la aplicación accede a infraestructura o al ORM. Remediación en las fases F2 y F3 de ADR-008.",
+      "message": "La aplicación importa infraestructura (../../../../shared/infrastructure/audit-log.writer)."
+    },
+    {
+      "rule": "G-03",
+      "file": "modules/sales/application/use-cases/emit-pending-orders.use-case.ts",
+      "reason": "Deuda heredada: la aplicación accede a infraestructura o al ORM. Remediación en las fases F2 y F3 de ADR-008.",
+      "message": "La aplicación importa infraestructura (../../../catalog-mapping/infrastructure/bsale-catalog-discovery.service)."
+    },
+    {
+      "rule": "G-03",
+      "file": "modules/sales/application/use-cases/emit-pending-orders.use-case.ts",
+      "reason": "Deuda heredada: la aplicación accede a infraestructura o al ORM. Remediación en las fases F2 y F3 de ADR-008.",
+      "message": "La aplicación importa infraestructura (../../../../shared/infrastructure/audit-log.writer)."
+    },
+    {
+      "rule": "G-03",
+      "file": "modules/sales/application/use-cases/ingest-bsale-document.use-case.spec.ts",
+      "reason": "Deuda heredada: la aplicación accede a infraestructura o al ORM. Remediación en las fases F2 y F3 de ADR-008.",
+      "message": "La aplicación importa infraestructura (../../../../shared/infrastructure/audit-log.writer)."
+    },
+    {
+      "rule": "G-03",
+      "file": "modules/sales/application/use-cases/ingest-bsale-document.use-case.ts",
+      "reason": "Deuda heredada: la aplicación accede a infraestructura o al ORM. Remediación en las fases F2 y F3 de ADR-008.",
+      "message": "La aplicación importa infraestructura (../../../../shared/infrastructure/audit-log.writer)."
+    },
+    {
+      "rule": "G-03",
+      "file": "modules/sales/application/use-cases/sync-bsale-dispatches.use-case.ts",
+      "reason": "Deuda heredada: la aplicación accede a infraestructura o al ORM. Remediación en las fases F2 y F3 de ADR-008.",
+      "message": "La aplicación importa '@prisma/client'."
+    },
+    {
+      "rule": "G-03",
+      "file": "modules/sales/application/use-cases/sync-bsale-dispatches.use-case.ts",
+      "reason": "Deuda heredada: la aplicación accede a infraestructura o al ORM. Remediación en las fases F2 y F3 de ADR-008.",
+      "message": "La aplicación importa infraestructura (../../../../shared/infrastructure/prisma.service)."
+    },
+    {
+      "rule": "G-04",
+      "file": "modules/analytics/analytics.controller.ts",
+      "reason": "Deuda heredada: el controlador accede al ORM. Extracción de caso de uso prevista en la fase F2 de ADR-008.",
+      "message": "El controlador accede al ORM ('../../shared/infrastructure/prisma.service')."
+    },
+    {
+      "rule": "G-04",
+      "file": "modules/catalog-mapping/infrastructure/catalog-mapping.controller.ts",
+      "reason": "Deuda heredada: el controlador accede al ORM. Extracción de caso de uso prevista en la fase F2 de ADR-008.",
+      "message": "El controlador accede al ORM ('../../../shared/infrastructure/prisma.service')."
+    },
+    {
+      "rule": "G-04",
+      "file": "modules/inventory/infrastructure/inventory.controller.ts",
+      "reason": "Deuda heredada: el controlador accede al ORM. Extracción de caso de uso prevista en la fase F2 de ADR-008.",
+      "message": "El controlador accede al ORM ('../../../shared/infrastructure/prisma.service')."
+    },
+    {
+      "rule": "G-04",
+      "file": "modules/promotions/infrastructure/promotions.controller.ts",
+      "reason": "Deuda heredada: el controlador accede al ORM. Extracción de caso de uso prevista en la fase F2 de ADR-008.",
+      "message": "El controlador accede al ORM ('../../../shared/infrastructure/prisma.service')."
+    },
+    {
+      "rule": "G-04",
+      "file": "modules/sales/infrastructure/sales.controller.ts",
+      "reason": "Deuda heredada: el controlador accede al ORM. Extracción de caso de uso prevista en la fase F2 de ADR-008.",
+      "message": "El controlador accede al ORM ('../../../shared/infrastructure/prisma.service')."
+    },
+    {
+      "rule": "G-04",
+      "file": "modules/settings/settings.controller.ts",
+      "reason": "Deuda heredada: el controlador accede al ORM. Extracción de caso de uso prevista en la fase F2 de ADR-008.",
+      "message": "El controlador accede al ORM ('../../shared/infrastructure/prisma.service')."
+    },
+    {
+      "rule": "G-04",
+      "file": "modules/shipping/infrastructure/shipping.controller.ts",
+      "reason": "Deuda heredada: el controlador accede al ORM. Extracción de caso de uso prevista en la fase F2 de ADR-008.",
+      "message": "El controlador accede al ORM ('../../../shared/infrastructure/prisma.service')."
+    },
+    {
+      "rule": "G-05",
+      "file": "modules/inventory/infrastructure/inventory.controller.ts",
+      "reason": "Deuda heredada: el controlador supera el umbral de líneas. Extracción de caso de uso prevista en la fase F2 de ADR-008.",
+      "message": "El controlador tiene 1101 líneas (máximo 400)."
+    },
+    {
+      "rule": "G-05",
+      "file": "modules/sales/infrastructure/sales.controller.ts",
+      "reason": "Deuda heredada: el controlador supera el umbral de líneas. Extracción de caso de uso prevista en la fase F2 de ADR-008.",
+      "message": "El controlador tiene 2385 líneas (máximo 400)."
+    },
+    {
+      "rule": "G-05",
+      "file": "modules/shipping/infrastructure/shipping.controller.ts",
+      "reason": "Deuda heredada: el controlador supera el umbral de líneas. Extracción de caso de uso prevista en la fase F2 de ADR-008.",
+      "message": "El controlador tiene 2202 líneas (máximo 400)."
+    },
+    {
+      "rule": "G-06",
+      "file": "modules/inventory/infrastructure/inventory.controller.spec.ts",
+      "reason": "Deuda heredada: el archivo supera el umbral de líneas. División por responsabilidad prevista en las fases F2 y F3 de ADR-008.",
+      "message": "El archivo tiene 752 líneas (máximo 700)."
+    },
+    {
+      "rule": "G-06",
+      "file": "modules/inventory/infrastructure/inventory.controller.ts",
+      "reason": "Deuda heredada: el archivo supera el umbral de líneas. División por responsabilidad prevista en las fases F2 y F3 de ADR-008.",
+      "message": "El archivo tiene 1101 líneas (máximo 700)."
+    },
+    {
+      "rule": "G-06",
+      "file": "modules/sales/application/use-cases/emit-pending-orders.use-case.spec.ts",
+      "reason": "Deuda heredada: el archivo supera el umbral de líneas. División por responsabilidad prevista en las fases F2 y F3 de ADR-008.",
+      "message": "El archivo tiene 809 líneas (máximo 700)."
+    },
+    {
+      "rule": "G-06",
+      "file": "modules/sales/application/use-cases/emit-pending-orders.use-case.ts",
+      "reason": "Deuda heredada: el archivo supera el umbral de líneas. División por responsabilidad prevista en las fases F2 y F3 de ADR-008.",
+      "message": "El archivo tiene 1293 líneas (máximo 700)."
+    },
+    {
+      "rule": "G-06",
+      "file": "modules/sales/application/use-cases/ingest-bsale-document.use-case.spec.ts",
+      "reason": "Deuda heredada: el archivo supera el umbral de líneas. División por responsabilidad prevista en las fases F2 y F3 de ADR-008.",
+      "message": "El archivo tiene 973 líneas (máximo 700)."
+    },
+    {
+      "rule": "G-06",
+      "file": "modules/sales/application/use-cases/sync-bsale-dispatches.use-case.spec.ts",
+      "reason": "Deuda heredada: el archivo supera el umbral de líneas. División por responsabilidad prevista en las fases F2 y F3 de ADR-008.",
+      "message": "El archivo tiene 1086 líneas (máximo 700)."
+    },
+    {
+      "rule": "G-06",
+      "file": "modules/sales/application/use-cases/sync-bsale-dispatches.use-case.ts",
+      "reason": "Deuda heredada: el archivo supera el umbral de líneas. División por responsabilidad prevista en las fases F2 y F3 de ADR-008.",
+      "message": "El archivo tiene 1111 líneas (máximo 700)."
+    },
+    {
+      "rule": "G-06",
+      "file": "modules/sales/infrastructure/sales.controller.spec.ts",
+      "reason": "Deuda heredada: el archivo supera el umbral de líneas. División por responsabilidad prevista en las fases F2 y F3 de ADR-008.",
+      "message": "El archivo tiene 2161 líneas (máximo 700)."
+    },
+    {
+      "rule": "G-06",
+      "file": "modules/sales/infrastructure/sales.controller.ts",
+      "reason": "Deuda heredada: el archivo supera el umbral de líneas. División por responsabilidad prevista en las fases F2 y F3 de ADR-008.",
+      "message": "El archivo tiene 2385 líneas (máximo 700)."
+    },
+    {
+      "rule": "G-06",
+      "file": "modules/shipping/flow-actions/guide-flow-actions.spec.ts",
+      "reason": "Deuda heredada: el archivo supera el umbral de líneas. División por responsabilidad prevista en las fases F2 y F3 de ADR-008.",
+      "message": "El archivo tiene 1150 líneas (máximo 700)."
+    },
+    {
+      "rule": "G-06",
+      "file": "modules/shipping/flow-actions/sales-flow-actions.spec.ts",
+      "reason": "Deuda heredada: el archivo supera el umbral de líneas. División por responsabilidad prevista en las fases F2 y F3 de ADR-008.",
+      "message": "El archivo tiene 980 líneas (máximo 700)."
+    },
+    {
+      "rule": "G-06",
+      "file": "modules/shipping/infrastructure/shipment-mapper.service.ts",
+      "reason": "Deuda heredada: el archivo supera el umbral de líneas. División por responsabilidad prevista en las fases F2 y F3 de ADR-008.",
+      "message": "El archivo tiene 974 líneas (máximo 700)."
+    },
+    {
+      "rule": "G-06",
+      "file": "modules/shipping/infrastructure/shipping-tracking.spec.ts",
+      "reason": "Deuda heredada: el archivo supera el umbral de líneas. División por responsabilidad prevista en las fases F2 y F3 de ADR-008.",
+      "message": "El archivo tiene 883 líneas (máximo 700)."
+    },
+    {
+      "rule": "G-06",
+      "file": "modules/shipping/infrastructure/shipping.controller.ts",
+      "reason": "Deuda heredada: el archivo supera el umbral de líneas. División por responsabilidad prevista en las fases F2 y F3 de ADR-008.",
+      "message": "El archivo tiene 2202 líneas (máximo 700)."
+    },
+    {
+      "rule": "G-06",
+      "file": "shared/adapters/bsale/bsale-erp.adapter.spec.ts",
+      "reason": "Deuda heredada: el archivo supera el umbral de líneas. División por responsabilidad prevista en las fases F2 y F3 de ADR-008.",
+      "message": "El archivo tiene 1882 líneas (máximo 700)."
+    },
+    {
+      "rule": "G-06",
+      "file": "shared/adapters/bsale/bsale-erp.adapter.ts",
+      "reason": "Deuda heredada: el archivo supera el umbral de líneas. División por responsabilidad prevista en las fases F2 y F3 de ADR-008.",
+      "message": "El archivo tiene 2166 líneas (máximo 700)."
+    },
+    {
+      "rule": "G-06",
+      "file": "shared/adapters/olva/olva-registry.client.ts",
+      "reason": "Deuda heredada: el archivo supera el umbral de líneas. División por responsabilidad prevista en las fases F2 y F3 de ADR-008.",
+      "message": "El archivo tiene 953 líneas (máximo 700)."
+    },
+    {
+      "rule": "G-06",
+      "file": "shared/adapters/olva/olva-shipping.adapter.spec.ts",
+      "reason": "Deuda heredada: el archivo supera el umbral de líneas. División por responsabilidad prevista en las fases F2 y F3 de ADR-008.",
+      "message": "El archivo tiene 1009 líneas (máximo 700)."
+    },
+    {
+      "rule": "G-06",
+      "file": "shared/adapters/olva/olva-shipping.adapter.ts",
+      "reason": "Deuda heredada: el archivo supera el umbral de líneas. División por responsabilidad prevista en las fases F2 y F3 de ADR-008.",
+      "message": "El archivo tiene 1331 líneas (máximo 700)."
+    },
+    {
+      "rule": "G-06",
+      "file": "shared/adapters/shalom/shalom-http.client.ts",
+      "reason": "Deuda heredada: el archivo supera el umbral de líneas. División por responsabilidad prevista en las fases F2 y F3 de ADR-008.",
+      "message": "El archivo tiene 718 líneas (máximo 700)."
+    },
+    {
+      "rule": "G-06",
+      "file": "shared/adapters/shalom/shalom-shipping.adapter.spec.ts",
+      "reason": "Deuda heredada: el archivo supera el umbral de líneas. División por responsabilidad prevista en las fases F2 y F3 de ADR-008.",
+      "message": "El archivo tiene 1399 líneas (máximo 700)."
+    },
+    {
+      "rule": "G-06",
+      "file": "shared/adapters/shalom/shalom-shipping.adapter.ts",
+      "reason": "Deuda heredada: el archivo supera el umbral de líneas. División por responsabilidad prevista en las fases F2 y F3 de ADR-008.",
+      "message": "El archivo tiene 1782 líneas (máximo 700)."
+    },
+    {
+      "rule": "G-07",
+      "file": "modules/inventory/application/sync-office-stock.use-case.ts",
+      "reason": "Deuda heredada: la capa de aplicación o dominio lee variables de entorno. La configuración se centralizará en la remediación de F2 y F3.",
+      "message": "El dominio o la aplicación leen variables de entorno; la configuración se resuelve en infraestructura."
+    },
+    {
+      "rule": "G-07",
+      "file": "modules/sales/application/use-cases/emit-pending-orders.use-case.ts",
+      "reason": "Deuda heredada: la capa de aplicación o dominio lee variables de entorno. La configuración se centralizará en la remediación de F2 y F3.",
+      "message": "El dominio o la aplicación leen variables de entorno; la configuración se resuelve en infraestructura."
+    },
+    {
+      "rule": "G-08",
+      "file": "modules/auth/domain/entities/user.entity.ts",
+      "reason": "Deuda heredada: el archivo de dominio no tiene prueba propia. Cobertura prevista en la fase F3 de ADR-008.",
+      "message": "El archivo de dominio no tiene prueba propia (.spec.ts)."
+    },
+    {
+      "rule": "G-08",
+      "file": "modules/auth/domain/ports/jwt-token.port.ts",
+      "reason": "Deuda heredada: el archivo de dominio no tiene prueba propia. Cobertura prevista en la fase F3 de ADR-008.",
+      "message": "El archivo de dominio no tiene prueba propia (.spec.ts)."
+    },
+    {
+      "rule": "G-08",
+      "file": "modules/auth/domain/ports/password-hasher.port.ts",
+      "reason": "Deuda heredada: el archivo de dominio no tiene prueba propia. Cobertura prevista en la fase F3 de ADR-008.",
+      "message": "El archivo de dominio no tiene prueba propia (.spec.ts)."
+    },
+    {
+      "rule": "G-08",
+      "file": "modules/auth/domain/ports/user-repository.port.ts",
+      "reason": "Deuda heredada: el archivo de dominio no tiene prueba propia. Cobertura prevista en la fase F3 de ADR-008.",
+      "message": "El archivo de dominio no tiene prueba propia (.spec.ts)."
+    },
+    {
+      "rule": "G-08",
+      "file": "modules/sales/domain/observation-kind.classifier.ts",
+      "reason": "Deuda heredada: el archivo de dominio no tiene prueba propia. Cobertura prevista en la fase F3 de ADR-008.",
+      "message": "El archivo de dominio no tiene prueba propia (.spec.ts)."
+    },
+    {
+      "rule": "G-08",
+      "file": "modules/sales/domain/order-journal.repository.ts",
+      "reason": "Deuda heredada: el archivo de dominio no tiene prueba propia. Cobertura prevista en la fase F3 de ADR-008.",
+      "message": "El archivo de dominio no tiene prueba propia (.spec.ts)."
+    }
+  ]
+}
