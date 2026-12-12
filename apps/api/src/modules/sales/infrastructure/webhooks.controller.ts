@@ -77,8 +77,16 @@ export class WebhooksController {
     // apartamento…): NUNCA se interpreta como modalidad/courier. La modalidad
     // sale solo del título real del método de envío de Shopify.
     const rawShippingTitle = String(shippingLine?.title || '').trim();
+    // Card «Retiro» del checkout: el título puede ser la dirección de la
+    // sucursal; el código de la línea conserva la señal de retiro.
+    const shippingCode =
+      [shippingLine?.code, shippingLine?.carrier_identifier]
+        .filter(Boolean)
+        .map((v: any) => String(v).trim())
+        .filter(Boolean)
+        .join(' ') || null;
     const shippingPriceStr = String(shippingLine?.price || '0.00');
-    const resolvedShippingTitle = rawShippingTitle || 'ENVIO LIMA';
+    const resolvedShippingTitle = rawShippingTitle || shippingCode || 'ENVIO LIMA';
 
     // T23: Extraer dirección y teléfono del shipping_address (o billing_address)
     const shippingAddr = payload.shipping_address || payload.billing_address;
@@ -99,6 +107,7 @@ export class WebhooksController {
       customerDniRuc,
       customerName,
       shippingTitle: resolvedShippingTitle,
+      shippingCode,
       shippingPricePen: shippingPriceStr,
       // Fecha de compra real del webhook de Shopify (created_at; processed_at como respaldo)
       shopifyCreatedAt: payload.created_at || payload.processed_at || null,

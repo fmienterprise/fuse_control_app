@@ -23,6 +23,14 @@ export interface ShopifyOrderPayload {
   customerDniRuc: string;
   customerName: string;
   shippingTitle: string;
+  /** Código de la línea de envío/retiro de Shopify (shippingLine.code / shipping_lines[].code). */
+  shippingCode?: string | null;
+  /**
+   * Tipo de método de entrega del fulfillment order de Shopify en GraphQL
+   * (PICK_UP = retiro en sucursal elegido en el card «Retiro» del checkout;
+   * SHIPPING = envío). En webhook REST no existe: viaja null.
+   */
+  deliveryMethodType?: string | null;
   shippingPricePen: string;
   /** Fecha de compra real en Shopify (createdAt/processed_at). Null en registros legacy. */
   shopifyCreatedAt?: string | null;
@@ -43,6 +51,15 @@ export interface ShopifyOrderPayload {
 export interface IOrderJournalRepository {
   findByShopifyOrderId(shopifyOrderId: string): Promise<any | null>;
   createOrderWithLines(data: any): Promise<any>;
+  /**
+   * Corrige la modalidad de una fila ya creada pero SIN emitir: el webhook
+   * REST puede haberla clasificado como envío antes de que el poller viera
+   * la señal autoritativa de retiro (PICK_UP) de Shopify.
+   */
+  reclassifyDeliveryModality?(
+    orderId: string,
+    modality: { documentTypeId: number; shippingServiceVariantId: number | null },
+  ): Promise<void>;
 }
 
 export const ORDER_JOURNAL_REPOSITORY = Symbol('IOrderJournalRepository');
@@ -61,6 +78,41 @@ function normalizeTitle(title: string): string {
     .normalize('NFD')
     .replace(/[\u0300-\u036f]/g, '')
     .trim();
+}
+
+/**
+ * Señal de retiro en tienda. El checkout de Shopify ahora ofrece el card
+ * «Retiro» (sucursal Calle Manuel Ascencio Segura 307, gratis) además del
+ * card «Envío»: el método ya no se llama «RECOJO TIENDA LIMA NORTE», así que
+ * la clasificación mira TODAS las señales que Shopify expone:
+ *  - deliveryMethod.methodType = PICK_UP (GraphQL, autoritativa);
+ *  - palabras de retiro en el título o código de la línea (RECOJO, RETIRO,
+ *    PICKUP/PICK UP, EN TIENDA).
+ * Sin estas señales el comportamiento es el de siempre (provincia o Lima).
+ */
+function normalizeSignal(...parts: Array<string | null | undefined>): string {
+  return parts
+    .filter(Boolean)
+    .join(' ')
+    .toUpperCase()
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .replace(/[_-]+/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+function isPickupSignal(payload: ShopifyOrderPayload): boolean {
+  const methodType = normalizeSignal(payload.deliveryMethodType);
+  if (methodType === 'PICK UP' || methodType === 'PICKUP') return true;
+  const haystack = normalizeSignal(payload.shippingTitle, payload.shippingCode);
+  return (
+    haystack.includes('RECOJO') ||
+    haystack.includes('RETIRO') ||
+    haystack.includes('PICKUP') ||
+    haystack.includes('PICK UP') ||
+    haystack.includes('EN TIENDA')
+  );
 }
 
 /**
@@ -116,6 +168,31 @@ export class IngestPaidOrderUseCase {
     const existing = await this.repo.findByShopifyOrderId(payload.shopifyOrderId);
     if (existing) {
       await this.persistShopifyNote(existing.id, payload.shopifyNote);
+      // Corrección de modalidad: si el webhook creó la fila como envío pero
+      // esta pasada trae la señal autoritativa de retiro (PICK_UP), se corrige
+      // a recojo SOLO si aún no tiene documento BSale (nunca tras emitir).
+      if (
+        isPickupSignal(payload) &&
+        Number(existing.documentTypeId) === BsaleDocumentType.ENVIO &&
+        existing.bsaleDocumentId == null &&
+        !existing.bsaleSerialNumber &&
+        String(existing.state ?? '') !== 'FAILED' &&
+        typeof this.repo.reclassifyDeliveryModality === 'function'
+      ) {
+        try {
+          await this.repo.reclassifyDeliveryModality(existing.id, {
+            documentTypeId: BsaleDocumentType.RECOJO_LIMA_NORTE, // 49
+            shippingServiceVariantId: null,
+          });
+          this.logger.warn(
+            `[INGEST] Modalidad corregida a recojo (49) para la orden ${payload.orderNumber}: llegó como envío sin emitir.`,
+          );
+        } catch (err: any) {
+          this.logger.error(
+            `[INGEST] No se pudo corregir la modalidad de ${payload.orderNumber}: ${String(err?.message || err)}`,
+          );
+        }
+      }
       return {
         success: true,
         isDuplicate: true,
@@ -126,12 +203,13 @@ export class IngestPaidOrderUseCase {
 
     // 3. Clasificar modalidad de entrega y tipo de documento BSale (RES-003)
     const normShipping = normalizeTitle(payload.shippingTitle);
+    const normShippingWithCode = normalizeSignal(payload.shippingTitle, payload.shippingCode);
     let documentTypeId: number;
     let shippingServiceVariantId: number | null = null;
 
-    if (normShipping === 'RECOJO TIENDA LIMA NORTE' || normShipping.includes('RECOJO')) {
+    if (isPickupSignal(payload)) {
       documentTypeId = BsaleDocumentType.RECOJO_LIMA_NORTE; // 49 (Flete S/ 0)
-    } else if (normShipping.includes('PROVINCIA')) {
+    } else if (normShipping.includes('PROVINCIA') || normShippingWithCode.includes('PROVINCIA')) {
       documentTypeId = BsaleDocumentType.ENVIO; // 50
       shippingServiceVariantId = ShippingServiceVariant.PROVINCIA; // 454
     } else {

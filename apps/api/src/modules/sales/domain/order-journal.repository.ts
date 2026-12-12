@@ -91,4 +91,13 @@ export interface IOrderJournalRepository {
       customerCarrierHint?: string | null;
     },
   ): Promise<void>;
+  /**
+   * Corrige la modalidad (documentTypeId + variante de envío) de una fila
+   * creada pero aún sin emitir. Lo usa la ingesta cuando Shopify delata el
+   * retiro en tienda (PICK_UP) tras una primera pasada como envío.
+   */
+  reclassifyDeliveryModality?(
+    orderId: string,
+    modality: { documentTypeId: number; shippingServiceVariantId: number | null },
+  ): Promise<void>;
 }

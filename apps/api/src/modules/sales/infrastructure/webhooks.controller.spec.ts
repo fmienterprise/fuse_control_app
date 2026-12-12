@@ -145,6 +145,24 @@ describe('WebhooksController (HU-004 — descuentos reales del webhook)', () => 
     );
   });
 
+  it('card de retiro: pasa título y código de la línea de retiro como señal de recojo', async () => {
+    await controller.handleOrdersPaid(
+      requestWith({
+        ...payloadWith({ variant_id: 1, quantity: 1, price: '357.00' }),
+        shipping_lines: [
+          { title: 'Calle Manuel Ascencio Segura 307, Lima, PE-LMA', code: 'RETIRO_EN_TIENDA', price: '0.00' },
+        ],
+      }),
+    );
+
+    expect(ingest.execute).toHaveBeenCalledWith(
+      expect.objectContaining({
+        shippingTitle: 'Calle Manuel Ascencio Segura 307, Lima, PE-LMA',
+        shippingCode: 'RETIRO_EN_TIENDA',
+      }),
+    );
+  });
+
   it('pasa la nota del pedido (note) como shopifyNote', async () => {
     await controller.handleOrdersPaid(
       requestWith({ ...payloadWith({ variant_id: 1, quantity: 1, price: '10.00' }), note: 'Dejar con el vigilante' }),

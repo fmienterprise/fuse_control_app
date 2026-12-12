@@ -144,6 +144,37 @@ describe('SalesPollingScheduler (HU-004 — descuentos reales en el poller)', ()
     );
   });
 
+  it('card de retiro: pide deliveryMethod del fulfillmentOrder y lo pasa como deliveryMethodType', async () => {
+    (orderNode as any).fulfillmentOrders = {
+      nodes: [{ status: 'OPEN', deliveryMethod: { methodType: 'PICK_UP', presentedName: 'Calle Manuel Ascencio Segura 307' } }],
+    };
+    (orderNode as any).shippingLine = {
+      title: 'Calle Manuel Ascencio Segura 307, Lima, PE-LMA',
+      code: 'Calle Manuel Ascencio Segura 307, Lima, PE-LMA',
+      originalPriceSet: { shopMoney: { amount: '0.00' } },
+    };
+    try {
+      await scheduler.pollRecentOrders();
+
+      expect(ingest.execute).toHaveBeenCalledWith(
+        expect.objectContaining({
+          deliveryMethodType: 'PICK_UP',
+          shippingCode: 'Calle Manuel Ascencio Segura 307, Lima, PE-LMA',
+        }),
+      );
+      const gqlCall = (global.fetch as jest.Mock).mock.calls.find(
+        (call) =>
+          String(call[0]).includes('graphql.json') &&
+          String(call[1]?.body ?? '').includes('GetRecentPaidOrders'),
+      );
+      expect(String(gqlCall![1].body)).toContain('deliveryMethod');
+      expect(String(gqlCall![1].body)).toContain('methodType');
+    } finally {
+      delete (orderNode as any).fulfillmentOrders;
+      (orderNode as any).shippingLine = { title: 'ENVIO LIMA', originalPriceSet: { shopMoney: { amount: '0.00' } } };
+    }
+  });
+
   it('pide closedAt en el query y NO ingesta pedidos archivados aunque estén pagados', async () => {
     (orderNode as any).closedAt = '2026-12-11T04:15:46Z';
     try {

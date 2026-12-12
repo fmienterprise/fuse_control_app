@@ -67,6 +67,19 @@ export class PrismaOrderJournalRepository
     });
   }
 
+  async reclassifyDeliveryModality(
+    orderId: string,
+    modality: { documentTypeId: number; shippingServiceVariantId: number | null },
+  ): Promise<void> {
+    await this.prisma.orderJournal.update({
+      where: { id: orderId },
+      data: {
+        documentTypeId: modality.documentTypeId,
+        shippingServiceVariantId: modality.shippingServiceVariantId,
+      },
+    });
+  }
+
   async updateStateToCompleted(
     orderId: string,
     bsaleDocumentId: number,

@@ -89,9 +89,20 @@ export class SalesPollingScheduler {
               }
               shippingLine {
                 title
+                code
+                carrierIdentifier
+                deliveryCategory
                 originalPriceSet {
                   shopMoney {
                     amount
+                  }
+                }
+              }
+              fulfillmentOrders(first: 1) {
+                nodes {
+                  deliveryMethod {
+                    methodType
+                    presentedName
                   }
                 }
               }
@@ -152,13 +163,24 @@ export class SalesPollingScheduler {
 
         const rawNumericId = order.id.replace('gid://shopify/Order/', '');
 
+        // Método de entrega real del fulfillment order (card «Retiro» del
+        // checkout): PICK_UP = retiro en sucursal. Es la señal autoritativa;
+        // el título/código de la línea puede ser solo la dirección.
+        const deliveryMethodType =
+          order.fulfillmentOrders?.nodes?.[0]?.deliveryMethod?.methodType ?? null;
+        const isPickupMethod =
+          deliveryMethodType === 'PICK_UP' || deliveryMethodType === 'PICKUP';
+
         // Revisar si ya existe en la base de datos
         const existing = await this.prisma.orderJournal.findUnique({
           where: { shopifyOrderId: rawNumericId },
         });
 
-        if (existing) {
-          continue; // Ya está registrada
+        // Ya registrada: se salta, SALVO que Shopify delate retiro y la fila
+        // siga como envío; en ese caso pasa por la ingesta para corregirla
+        // a recojo (solo si aún no tiene documento BSale).
+        if (existing && !(isPickupMethod && Number(existing.documentTypeId) === 50)) {
+          continue;
         }
 
         // Extraer DNI de shippingAddress.company o billingAddress.company (Regla FUSE RES-003)
@@ -197,6 +219,11 @@ export class SalesPollingScheduler {
           customerDniRuc,
           customerName: customerName || 'CLIENTE FUSE',
           shippingTitle,
+          shippingCode:
+            [order.shippingLine?.code, order.shippingLine?.carrierIdentifier]
+              .filter(Boolean)
+              .join(' ') || null,
+          deliveryMethodType,
           shippingPricePen: shippingPrice,
           // Fecha de compra real de Shopify (campo createdAt del GraphQL)
           shopifyCreatedAt: order.createdAt || null,
