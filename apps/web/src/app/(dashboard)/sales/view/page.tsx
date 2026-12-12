@@ -1549,8 +1549,10 @@ export default function SalesViewPage() {
           Number((l as { allocatedDiscountPen?: number | string | null }).allocatedDiscountPen ?? 0),
       );
     if (shipLines.length > 0) {
-      const paidAmt = Number(shipLines.reduce((acc, l) => acc + lineNet(l), 0).toFixed(2));
-      setShippingPaymentMode(paidAmt > 0 ? 'PREPAID' : 'DESTINATION');
+      // Línea de envío presente: pagada (> 0) o gratis a S/ 0.00 (Shopify:
+      // gratis desde S/ 500.00 en LIMA Y CALLAO y ENVIO PROVINCIA). En ambos
+      // casos la tienda lo absorbe — nunca se cobra en destino/agencia.
+      setShippingPaymentMode('PREPAID');
     } else {
       // Sin línea de pago de envío explícita, el flete NO está pagado:
       // lo paga el destinatario en destino/agencia. Nunca inferirlo de
@@ -3038,14 +3040,19 @@ export default function SalesViewPage() {
     shippingLines.length > 0 ? paidShippingLinesAmountPen : 0;
   const hasShippingPaymentInfo = shippingLines.length > 0;
   const isShippingAlreadyPaid = hasShippingPaymentInfo && effectivePaidShippingAmountPen > 0;
-  const effectiveShippingPaymentMode: 'PREPAID' | 'DESTINATION' = isShippingAlreadyPaid
+  // Línea de envío presente a S/ 0.00 = envío gratis (gratis desde S/ 500.00
+  // en Shopify): lo absorbe la tienda, no es "no pagado" del destinatario.
+  const isFreeShipping = hasShippingPaymentInfo && effectivePaidShippingAmountPen === 0;
+  const effectiveShippingPaymentMode: 'PREPAID' | 'DESTINATION' = isShippingAlreadyPaid || isFreeShipping
     ? 'PREPAID'
     : shippingPaymentMode;
   const shippingPaymentStatus = isRecojo
     ? 'No aplica · recojo en tienda'
     : isShippingAlreadyPaid
       ? 'Envío pagado'
-      : 'Envío no pagado';
+      : isFreeShipping
+        ? 'Envío gratis'
+        : 'Envío no pagado';
 
   const openConvertPickupModal = () => {
     setConvertPickupError(null);
@@ -4021,7 +4028,7 @@ export default function SalesViewPage() {
                 <p
                   data-testid="shipping-payment-status"
                   className={`pt-1.5 border-t border-[#ECEEF0] inline-flex items-center gap-1.5 text-[11px] font-semibold leading-tight ${
-                    shippingPaymentStatus === 'Envío pagado'
+                    shippingPaymentStatus === 'Envío pagado' || shippingPaymentStatus === 'Envío gratis'
                       ? 'text-emerald-700'
                       : shippingPaymentStatus === 'Envío no pagado'
                         ? 'text-red-700'
@@ -4031,7 +4038,7 @@ export default function SalesViewPage() {
                   <span
                     aria-hidden="true"
                     className={`h-1.5 w-1.5 shrink-0 rounded-full ${
-                      shippingPaymentStatus === 'Envío pagado'
+                      shippingPaymentStatus === 'Envío pagado' || shippingPaymentStatus === 'Envío gratis'
                         ? 'bg-emerald-500'
                         : shippingPaymentStatus === 'Envío no pagado'
                           ? 'bg-red-500'

@@ -27,6 +27,16 @@ test('S5/S6: paid shipping status and explicit payment line use real order lines
   assert.match(source, /setShippingPaymentMode\('DESTINATION'\);[\s\S]*?grossTotal - productos/);
 });
 
+test('envío gratis desde S/ 500 (línea presente a S/ 0.00) no es "Envío no pagado" ni pago en destino', () => {
+  // Shopify: LIMA Y CALLAO S/ 12.00 y ENVIO PROVINCIA S/ 17.00, gratis desde
+  // S/ 500.00. La línea de envío llega presente con precio 0.00: la tienda
+  // absorbe el flete, jamás se cobra al destinatario en destino/agencia.
+  assert.match(source, /const isFreeShipping =/);
+  assert.match(source, /'Envío gratis'/);
+  assert.match(source, /isShippingAlreadyPaid \|\| isFreeShipping/);
+  assert.match(source, /setShippingPaymentMode\(paidAmt > 0 \? 'PREPAID' : 'PREPAID'\);|setShippingPaymentMode\('PREPAID'\);/);
+});
+
 test('modalidad fuera de Lima sale Envío a Provincia como en Shopify, aunque la guía haya persistido el carrier', () => {
   const fn = source.match(/function modalidadLabel[\s\S]*?\n\}/)?.[0] ?? '';
   assert.match(fn, /order\.customerProvince\?\.trim\(\)/);
