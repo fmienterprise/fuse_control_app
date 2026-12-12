@@ -65,6 +65,11 @@ COPY --from=builder /app/prisma ./prisma
 # (apps/web/src/lib/shipping/data) y sin copiarlo el backend no puede
 # resolver agencias en el contenedor.
 COPY apps/web/src/lib/shipping/data/shalom-agencies.json ./src/lib/shipping/data/shalom-agencies.json
+# Catálogo público de puntos de entrega (P1): delivery-points.catalog busca
+# apps/web/src/lib/shipping/data/<courier>-agencies.json hacia arriba desde
+# dist/. Sin copiar ambos JSON a esa ruta, el endpoint público devuelve 500
+# dentro del contenedor (en local el archivo existe en el repo y no se nota).
+COPY apps/web/src/lib/shipping/data/shalom-agencies.json apps/web/src/lib/shipping/data/olva-agencies.json ./apps/web/src/lib/shipping/data/
 # Script de captura de sesión de Shalom (T18c): lo ejecuta el backend cuando
 # se pide capturar la sesión del portal.
 COPY apps/web/scripts/shalom-session-capture.mjs ./scripts/shalom-session-capture.mjs
