@@ -1562,13 +1562,20 @@ export class BsaleErpAdapter implements IErpPort {
       ),
     );
     const docTypeSet = new Set(docTypes);
-    // BSale almacena `emissionDate` a medianoche UTC (00:00:00Z). Si `since`
-    // tiene hora > 00:00:00Z (p. ej. `lastSync` del ciclo anterior), filtrar
-    // con el timestamp exacto excluye TODAS las ventas emitidas ese mismo día.
-    // Truncar al inicio del día UTC garantiza no perder ninguna venta del día;
-    // la ingestión es idempotente por `bsaleDocumentId`.
+    // BSale almacena `emissionDate` a medianoche UTC (00:00:00Z) del DÍA DE
+    // LIMA de la venta. Si `since` tiene hora > 00:00:00Z (p. ej. `lastSync`
+    // del ciclo anterior), filtrar con el timestamp exacto excluye TODAS las
+    // ventas emitidas ese mismo día. Truncar al inicio del día UTC cubre el día
+    // corriente, pero NO basta: una venta emitida 19:41 PET (= 00:41Z del día
+    // UTC siguiente, generationDate real) lleva emissionDate a medianoche UTC
+    // del día de Lima ANTERIOR — en cuanto el poller cruza la medianoche UTC,
+    // un rango que empieza ese día la excluye para siempre (TK09-1095 id 18380:
+    // emissionDate=1796947200 vs generationDate 2026-12-12T00:41Z; TK08-1078
+    // perdida igual). Por eso la ventana retrocede un día UTC extra: cubre el
+    // emissionDate de ayer-Lima y hoy; la ingestión es idempotente por
+    // `bsaleDocumentId` y absorbe los duplicados del solape.
     const rawSinceSeconds = Math.floor(params.since.getTime() / 1000);
-    const sinceSeconds = Math.floor(rawSinceSeconds / 86400) * 86400;
+    const sinceSeconds = Math.floor(rawSinceSeconds / 86400) * 86400 - 86400;
     const untilSeconds = Math.max(sinceSeconds, Math.floor(Date.now() / 1000));
     const pageLimit = Math.min(PAGE_LIMIT, Math.max(1, Number(params.limit) || PAGE_LIMIT));
 

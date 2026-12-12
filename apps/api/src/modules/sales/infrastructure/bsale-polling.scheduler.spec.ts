@@ -300,7 +300,10 @@ describe('SalesBsalePollingScheduler (T9c — S5 multi-canal)', () => {
 
       const adapter = new BsaleErpAdapter(mockHttp);
       const since = new Date('2026-12-01T00:00:00.000Z');
-      const sinceSeconds = Math.floor(since.getTime() / 1000);
+      // La ventana retrocede un día UTC extra: el emissionDate de BSale es
+      // medianoche UTC del día de Lima; las ventas 19:00–23:59 PET llevan el
+      // emissionDate del día anterior al generationDate (bug TK09-1095).
+      const sinceSeconds = Math.floor(since.getTime() / 1000) - 86400;
 
       const summaries = await adapter.listDocuments({
         officeId: 3,

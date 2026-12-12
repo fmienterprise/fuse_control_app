@@ -1672,6 +1672,43 @@ describe('BsaleErpAdapter — Busqueda paginada y fail-closed de documentos (sea
   });
 });
 
+describe('BsaleErpAdapter — listDocuments: la ventana emissiondaterange cubre el día de Lima anterior (TK09-1095)', () => {
+  let adapter: BsaleErpAdapter;
+  let mockHttpClient: jest.Mocked<BsaleHttpClient>;
+
+  beforeEach(() => {
+    mockHttpClient = { get: jest.fn(), post: jest.fn() };
+    adapter = new BsaleErpAdapter(mockHttpClient, DEMO_PROFILE);
+  });
+
+  afterEach(() => {
+    jest.restoreAllMocks();
+  });
+
+  it('con since tras medianoche UTC el rango empieza el día UTC anterior, donde BSale guarda el emissionDate de las ventas 19:00–23:59 PET', async () => {
+    let syntheticNow = Date.UTC(2026, 11, 12, 0, 45, 0);
+    jest.spyOn(Date, 'now').mockImplementation(() => {
+      syntheticNow += BSALE_READ_MIN_INTERVAL_MS + 5;
+      return syntheticNow;
+    });
+    mockHttpClient.get.mockResolvedValue({ count: 0, limit: 50, offset: 0, items: [] });
+
+    await adapter.listDocuments({
+      officeId: 3,
+      documentTypeIds: [51],
+      since: new Date('2026-12-12T00:40:00.000Z'),
+      limit: 50,
+    });
+
+    const path = mockHttpClient.get.mock.calls[0][0] as string;
+    // emissionDate real de TK09-1095 en BSale: 1796947200 (2026-12-11T00:00:00Z),
+    // aunque generationDate es 2026-12-12T00:41:00Z. Un rango que empieza el
+    // 2026-12-12T00:00:00Z la excluye para siempre (bug TK09-1095/TK08-1078).
+    expect(path).toContain('emissiondaterange=[1796947200,');
+    expect(path).not.toContain('emissiondaterange=[1797033600,');
+  });
+});
+
 describe('BsaleErpAdapter — anulación de documento (devolución / nota de crédito)', () => {
   let adapter: BsaleErpAdapter;
   let mockHttpClient: jest.Mocked<BsaleHttpClient>;
