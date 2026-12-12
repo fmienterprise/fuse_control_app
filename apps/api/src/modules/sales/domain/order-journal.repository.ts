@@ -41,6 +41,18 @@ export interface CreateOrderWithLinesInput {
   quoteBulto?: string | null;
   quoteZona?: string | null;
   quoteTariffPen?: string | null;
+  customerCarrierHint?: string | null;
+  // P2/P3 — elección de entrega del cliente (pantalla intermedia Shopify).
+  deliveryMode?: string | null;
+  deliveryCourier?: string | null;
+  deliveryBranchId?: string | null;
+  deliveryBranchName?: string | null;
+  deliveryBranchAddress?: string | null;
+  deliveryBranchDepartment?: string | null;
+  deliveryChoiceSource?: string | null;
+  deliveryChoiceConflict?: boolean | null;
+  deliveryBranchFound?: boolean | null;
+  deliveryAddress2Raw?: string | null;
   salesChannel?: string | null;
   sellerName?: string | null;
   lines?: CreateOrderLineInput[];

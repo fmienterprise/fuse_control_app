@@ -1,0 +1,164 @@
+{
+  "store_pickup": {
+    "id": 9000000001,
+    "name": "#8001",
+    "email": "cliente@example.com",
+    "financial_status": "paid",
+    "currency": "PEN",
+    "total_price": "120.00",
+    "note_attributes": [
+      {
+        "name": "delivery_mode",
+        "value": "store_pickup"
+      }
+    ],
+    "shipping_address": {
+      "address1": "Av. de prueba 123",
+      "address2": "RECOJO EN TIENDA - LOS OLIVOS",
+      "city": "Los Olivos",
+      "province": "Lima",
+      "zip": "15301",
+      "phone": "999888777"
+    },
+    "shipping_lines": [
+      {
+        "title": "Calle Manuel Ascencio Segura 307, Lima, PE-LMA",
+        "code": "RETIRO_EN_TIENDA",
+        "price": "0.00"
+      }
+    ],
+    "line_items": [
+      {
+        "id": 1,
+        "sku": "TEST-001",
+        "title": "Producto de prueba",
+        "quantity": 1,
+        "price": "120.00",
+        "variant_id": 111
+      }
+    ],
+    "customer": {
+      "id": 7000000001,
+      "email": "cliente@example.com",
+      "first_name": "Ana",
+      "last_name": "Prueba"
+    },
+    "tags": ""
+  },
+  "home_delivery": {
+    "id": 9000000002,
+    "name": "#8002",
+    "email": "cliente@example.com",
+    "financial_status": "paid",
+    "currency": "PEN",
+    "total_price": "137.00",
+    "note_attributes": [
+      {
+        "name": "delivery_mode",
+        "value": "home_delivery"
+      },
+      {
+        "name": "courier",
+        "value": "olva"
+      }
+    ],
+    "shipping_address": {
+      "address1": "Av. de prueba 456",
+      "address2": "OLVA - DOMICILIO",
+      "city": "Arequipa",
+      "province": "Arequipa",
+      "zip": "04001",
+      "phone": "999888777"
+    },
+    "shipping_lines": [
+      {
+        "title": "ENVIO PROVINCIA",
+        "code": "ENVIO_PROVINCIA",
+        "price": "17.00"
+      }
+    ],
+    "line_items": [
+      {
+        "id": 1,
+        "sku": "TEST-001",
+        "title": "Producto de prueba",
+        "quantity": 1,
+        "price": "120.00",
+        "variant_id": 111
+      }
+    ],
+    "customer": {
+      "id": 7000000001,
+      "email": "cliente@example.com",
+      "first_name": "Ana",
+      "last_name": "Prueba"
+    },
+    "tags": ""
+  },
+  "courier_branch": {
+    "id": 9000000003,
+    "name": "#8003",
+    "email": "cliente@example.com",
+    "financial_status": "paid",
+    "currency": "PEN",
+    "total_price": "137.00",
+    "note_attributes": [
+      {
+        "name": "delivery_mode",
+        "value": "courier_branch"
+      },
+      {
+        "name": "courier",
+        "value": "shalom"
+      },
+      {
+        "name": "branch_id",
+        "value": "175"
+      },
+      {
+        "name": "branch_name",
+        "value": "LOS OLIVOS (PRO)"
+      },
+      {
+        "name": "branch_address",
+        "value": "AV. INDUSTRIAL 123"
+      },
+      {
+        "name": "branch_department",
+        "value": "LIMA"
+      }
+    ],
+    "shipping_address": {
+      "address1": "Av. de prueba 789",
+      "address2": "SHALOM - AGENCIA 175 - LOS OLIVOS (PRO)",
+      "city": "Los Olivos",
+      "province": "Lima",
+      "zip": "15301",
+      "phone": "999888777"
+    },
+    "shipping_lines": [
+      {
+        "title": "ENVIO LIMA",
+        "code": "ENVIO_LIMA",
+        "price": "17.00"
+      }
+    ],
+    "line_items": [
+      {
+        "id": 1,
+        "sku": "TEST-001",
+        "title": "Producto de prueba",
+        "quantity": 1,
+        "price": "120.00",
+        "variant_id": 111
+      }
+    ],
+    "customer": {
+      "id": 7000000001,
+      "email": "cliente@example.com",
+      "first_name": "Ana",
+      "last_name": "Prueba"
+    },
+    "tags": ""
+  }
+}

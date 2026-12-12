@@ -1,0 +1,265 @@
+import { findDeliveryPoint } from '../../delivery-points/delivery-points.catalog';
+
+/**
+ * P2–P5 — Elección de entrega del cliente capturada por el tema Shopify en la
+ * pantalla intermedia pre-checkout (obligatoria) y registrada en la orden:
+ *
+ *  - P2: atributos del carrito que llegan en `note_attributes`
+ *    (`delivery_mode`, `courier`, `branch_id`, `branch_name`,
+ *    `branch_address`, `branch_department`).
+ *  - P3: `shipping_address.address2` del checkout con el formato estricto
+ *    acordado (`RECOJO EN TIENDA - LOS OLIVOS`, `OLVA - DOMICILIO`,
+ *    `SHALOM - AGENCIA <ter_id> - <nombre>`, …).
+ *
+ * Precedencia (P5.3): atributos P2 > Address2 (P3) > AGENCIA de BSale.
+ * Sin ninguna de las dos señales la elección es null y la ingesta se comporta
+ * exactamente como siempre (regresión cero).
+ *
+ * Nota sobre Address2: solo se interpreta el formato estricto P3. Cualquier
+ * otro texto (la "línea 2" normal de una dirección) se ignora — jamás alimenta
+ * la detección de courier por texto libre.
+ */
+
+export type CustomerDeliveryMode = 'store_pickup' | 'home_delivery' | 'courier_branch';
+export type CustomerDeliveryCourier = 'olva' | 'shalom';
+export type CustomerDeliverySource = 'NOTE_ATTRIBUTES' | 'ADDRESS2';
+
+export interface CustomerDeliveryChoice {
+  deliveryMode: CustomerDeliveryMode;
+  courier: CustomerDeliveryCourier | null;
+  branchId: string | null;
+  branchName: string | null;
+  branchAddress: string | null;
+  branchDepartment: string | null;
+  source: CustomerDeliverySource;
+}
+
+export interface ResolvedCustomerDeliveryChoice {
+  choice: CustomerDeliveryChoice | null;
+  /** Address2 contradice los atributos P2 (P2.4): se marca, no se pisa. */
+  conflict: boolean;
+  /** true/false si hubo branch_id validado contra el catálogo; null si no aplica. */
+  branchFound: boolean | null;
+  rawAddress2: string | null;
+}
+
+export type NoteAttributesInput =
+  | Array<{ name?: string | null; value?: string | null }>
+  | Record<string, string | null | undefined>
+  | null
+  | undefined;
+
+const DELIVERY_MODES: CustomerDeliveryMode[] = [
+  'store_pickup',
+  'home_delivery',
+  'courier_branch',
+];
+
+function cleanText(value: unknown): string {
+  return String(value ?? '')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+function normalizeKey(key: string): string {
+  return key
+    .trim()
+    .toLowerCase()
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .replace(/[\s-]+/g, '_');
+}
+
+function attributesToMap(attrs: NoteAttributesInput): Map<string, string> {
+  const map = new Map<string, string>();
+  if (!attrs) return map;
+  if (Array.isArray(attrs)) {
+    for (const item of attrs) {
+      if (!item?.name) continue;
+      map.set(normalizeKey(String(item.name)), cleanText(item.value));
+    }
+  } else if (typeof attrs === 'object') {
+    for (const [key, value] of Object.entries(attrs)) {
+      map.set(normalizeKey(key), cleanText(value));
+    }
+  }
+  return map;
+}
+
+function parseCourier(value: string | undefined): CustomerDeliveryCourier | null {
+  const v = cleanText(value).toLowerCase();
+  return v === 'olva' || v === 'shalom' ? v : null;
+}
+
+/** P2 — lee `note_attributes`. Sin `delivery_mode` válido → null. */
+export function parseNoteAttributes(
+  attrs: NoteAttributesInput,
+): CustomerDeliveryChoice | null {
+  const map = attributesToMap(attrs);
+  const modeRaw = cleanText(map.get('delivery_mode')).toLowerCase();
+  const mode = DELIVERY_MODES.find((m) => m === modeRaw);
+  if (!mode) return null;
+  const branchId = cleanText(map.get('branch_id')) || null;
+  return {
+    deliveryMode: mode,
+    courier: parseCourier(map.get('courier')),
+    branchId,
+    branchName: cleanText(map.get('branch_name')) || null,
+    branchAddress: cleanText(map.get('branch_address')) || null,
+    branchDepartment: cleanText(map.get('branch_department')) || null,
+    source: 'NOTE_ATTRIBUTES',
+  };
+}
+
+function normalizeAddress2(raw: string): string {
+  return raw
+    .toUpperCase()
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .replace(/\s*-\s*/g, ' - ')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+/**
+ * P3 — parser ESTRICTO de Address2. Solo los formatos de la tabla acordada;
+ * cualquier otro texto devuelve null (hint vacío, sin error, flujo actual).
+ */
+export function parseAddress2Choice(
+  raw: string | null | undefined,
+): CustomerDeliveryChoice | null {
+  const value = cleanText(raw);
+  if (!value) return null;
+  const normalized = normalizeAddress2(value);
+
+  if (/^RECOJO EN TIENDA\b/.test(normalized)) {
+    return {
+      deliveryMode: 'store_pickup',
+      courier: null,
+      branchId: null,
+      branchName: null,
+      branchAddress: null,
+      branchDepartment: null,
+      source: 'ADDRESS2',
+    };
+  }
+
+  const branchMatch = /^(OLVA|SHALOM) - AGENCIA\s+(\d+)(?:\s+-\s+(.+))?$/.exec(
+    normalized,
+  );
+  if (branchMatch) {
+    return {
+      deliveryMode: 'courier_branch',
+      courier: branchMatch[1].toLowerCase() as CustomerDeliveryCourier,
+      branchId: branchMatch[2],
+      branchName: branchMatch[3]?.trim() || null,
+      branchAddress: null,
+      branchDepartment: null,
+      source: 'ADDRESS2',
+    };
+  }
+
+  const homeMatch = /^(OLVA|SHALOM) - DOMICILIO\b/.test(normalized)
+    ? normalized
+    : null;
+  if (homeMatch) {
+    const courier = /^OLVA\b/.test(normalized) ? 'olva' : 'shalom';
+    return {
+      deliveryMode: 'home_delivery',
+      courier: courier as CustomerDeliveryCourier,
+      branchId: null,
+      branchName: null,
+      branchAddress: null,
+      branchDepartment: null,
+      source: 'ADDRESS2',
+    };
+  }
+
+  return null;
+}
+
+function contradicts(
+  fromNotes: CustomerDeliveryChoice,
+  fromAddress2: CustomerDeliveryChoice,
+): boolean {
+  const notesPickup = fromNotes.deliveryMode === 'store_pickup';
+  const addrPickup = fromAddress2.deliveryMode === 'store_pickup';
+  if (notesPickup !== addrPickup) return true;
+  if (
+    fromNotes.courier &&
+    fromAddress2.courier &&
+    fromNotes.courier !== fromAddress2.courier
+  ) {
+    return true;
+  }
+  if (
+    fromNotes.deliveryMode === 'courier_branch' &&
+    fromAddress2.deliveryMode === 'courier_branch' &&
+    fromNotes.branchId &&
+    fromAddress2.branchId &&
+    fromNotes.branchId !== fromAddress2.branchId
+  ) {
+    return true;
+  }
+  return false;
+}
+
+/**
+ * Resuelve la elección final del cliente (P2 > P3) y la validación del branch
+ * contra el catálogo vigente (P4.3): si el punto existe se rellenan los datos
+ * faltantes; si ya no existe se CONSERVA toda la elección y branchFound=false
+ * (la bandeja muestra el aviso; nunca descarte silencioso).
+ */
+export function resolveCustomerDeliveryChoice(input: {
+  noteAttributes?: NoteAttributesInput;
+  address2?: string | null;
+}): ResolvedCustomerDeliveryChoice {
+  const fromNotes = parseNoteAttributes(input.noteAttributes);
+  const fromAddress2 = parseAddress2Choice(input.address2);
+  const rawAddress2 = cleanText(input.address2) || null;
+
+  const base = fromNotes ?? fromAddress2;
+  const conflict =
+    fromNotes !== null && fromAddress2 !== null
+      ? contradicts(fromNotes, fromAddress2)
+      : false;
+
+  if (!base) {
+    return { choice: null, conflict, branchFound: null, rawAddress2 };
+  }
+
+  let choice = base;
+  let branchFound: boolean | null = null;
+  if (
+    base.deliveryMode === 'courier_branch' &&
+    base.courier &&
+    base.branchId
+  ) {
+    const point = findDeliveryPoint(base.courier, base.branchId);
+    if (point) {
+      branchFound = true;
+      choice = {
+        ...base,
+        branchName: base.branchName ?? point.name,
+        branchAddress: base.branchAddress ?? (point.address || null),
+        branchDepartment: base.branchDepartment ?? (point.department || null),
+      };
+    } else {
+      branchFound = false;
+    }
+  }
+
+  return { choice, conflict, branchFound, rawAddress2 };
+}
+
+/**
+ * Hint de courier derivado de la elección (P3.2/P5.3): palabra del courier
+ * para la cadena histórica (`customer_carrier_hint`). El dato estructurado
+ * vive en sus propias columnas; esto solo alimenta la detección legada.
+ */
+export function deliveryChoiceCarrierHint(
+  choice: CustomerDeliveryChoice | null,
+): string | null {
+  if (!choice?.courier) return null;
+  return choice.courier.toUpperCase();
+}

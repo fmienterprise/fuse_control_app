@@ -147,7 +147,8 @@ export class PrismaOrderJournalRepository
     try {
       const idList = Prisma.join(rows.map((row) => Prisma.sql`${row.id}::uuid`));
       const contactRows: any[] = await this.prisma.$queryRaw`
-        SELECT id, customer_phone, customer_address, customer_district, customer_carrier_hint
+        SELECT id, customer_phone, customer_address, customer_district, customer_carrier_hint,
+               delivery_mode, delivery_courier, delivery_branch_id, delivery_branch_name
           FROM orders_journal
          WHERE id IN (${idList})
       `;
@@ -160,6 +161,10 @@ export class PrismaOrderJournalRepository
           customerAddress: contact?.customer_address ?? null,
           customerDistrict: contact?.customer_district ?? null,
           customerCarrierHint: contact?.customer_carrier_hint ?? null,
+          deliveryMode: contact?.delivery_mode ?? null,
+          deliveryCourier: contact?.delivery_courier ?? null,
+          deliveryBranchId: contact?.delivery_branch_id ?? null,
+          deliveryBranchName: contact?.delivery_branch_name ?? null,
         };
       });
     } catch {
@@ -379,6 +384,40 @@ export class PrismaOrderJournalRepository
                quote_bulto = COALESCE(quote_bulto, NULLIF(${data.quoteBulto ?? null}, '')),
                quote_zona = COALESCE(quote_zona, NULLIF(${data.quoteZona ?? null}, '')),
                quote_tariff_pen = COALESCE(quote_tariff_pen, NULLIF(${data.quoteTariffPen ?? null}, ''))
+         WHERE id = ${created.id}::uuid
+      `;
+    }
+
+    // P2/P3 — elección de entrega del cliente (note_attributes > Address2):
+    // fila recién creada, asignación directa (sin COALESCE: el conflicto debe
+    // poder quedar en TRUE y los nulos sin señal quedan en NULL).
+    const deliveryFields = [
+      data.deliveryMode,
+      data.deliveryCourier,
+      data.deliveryBranchId,
+      data.deliveryBranchName,
+      data.deliveryBranchAddress,
+      data.deliveryBranchDepartment,
+      data.deliveryChoiceSource,
+      data.deliveryChoiceConflict,
+      data.deliveryBranchFound,
+      data.deliveryAddress2Raw,
+      data.customerCarrierHint,
+    ];
+    if (deliveryFields.some((value) => value !== undefined)) {
+      await this.prisma.$executeRaw`
+        UPDATE orders_journal
+           SET delivery_mode = ${data.deliveryMode ?? null},
+               delivery_courier = ${data.deliveryCourier ?? null},
+               delivery_branch_id = ${data.deliveryBranchId ?? null},
+               delivery_branch_name = ${data.deliveryBranchName ?? null},
+               delivery_branch_address = ${data.deliveryBranchAddress ?? null},
+               delivery_branch_department = ${data.deliveryBranchDepartment ?? null},
+               delivery_choice_source = ${data.deliveryChoiceSource ?? null},
+               delivery_choice_conflict = ${data.deliveryChoiceConflict ?? false},
+               delivery_branch_found = ${data.deliveryBranchFound ?? null},
+               delivery_address2_raw = ${data.deliveryAddress2Raw ?? null},
+               customer_carrier_hint = COALESCE(customer_carrier_hint, NULLIF(${data.customerCarrierHint ?? null}, ''))
          WHERE id = ${created.id}::uuid
       `;
     }

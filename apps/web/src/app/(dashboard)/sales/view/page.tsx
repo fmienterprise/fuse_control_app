@@ -261,6 +261,17 @@ interface OrderRecord {
   quoteTariffPen?: string | null;
   responsibleName?: string | null;
   responsibleAt?: string | null;
+  /** Petición P2/P3/P4 — elección de entrega del cliente (GET /api/sales/orders). */
+  deliveryMode?: string | null;
+  deliveryCourier?: string | null;
+  deliveryBranchId?: string | null;
+  deliveryBranchName?: string | null;
+  deliveryBranchAddress?: string | null;
+  deliveryBranchDepartment?: string | null;
+  deliveryChoiceSource?: string | null;
+  deliveryChoiceConflict?: boolean;
+  deliveryBranchFound?: boolean | null;
+  deliveryAddress2Raw?: string | null;
 }
 
 interface TimelineEvent {
@@ -318,6 +329,15 @@ interface ShipmentLite {
   shalomAgencyHint?: string | null;
   customerCarrierHint?: string | null;
   preferredCarrier?: 'shalom' | 'olva' | null;
+  /** Petición P2/P3/P4 — elección de entrega del cliente (precarga editable). */
+  deliveryMode?: string | null;
+  deliveryCourier?: 'shalom' | 'olva' | null;
+  deliveryBranchId?: string | null;
+  deliveryBranchName?: string | null;
+  deliveryBranchAddress?: string | null;
+  deliveryBranchDepartment?: string | null;
+  deliveryChoiceConflict?: boolean;
+  deliveryBranchFound?: boolean | null;
   status: string;
   statusLabel: string;
   /** T28 — ETA real; null = «pendiente de la courier». */
@@ -410,7 +430,9 @@ function quoteFreight(carrier: CarrierChoice, bulto: BultoId, zona: ZonaId): Quo
  * Preselección de courier derivada de:
  * 1) La preferencia resuelta en el servidor (hint persistido/método de Shopify).
  * 2) Los 3 métodos de envío de Shopify: Envío Provincia (454) → Shalom Pro, Envío Lima/Callao (453) → Olva Courier.
- * Address2 de Shopify es solo la línea 2 de la dirección: nunca indica courier.
+ * La elección del cliente (P2 atributos > P3 Address2 estricto) ya viene
+ * resuelta del servidor en `preferredCarrier`/`deliveryMode`; el texto libre
+ * de Address2 nunca indica courier.
  * Documento 49 → recojo en tienda. Es solo preselección: el usuario siempre puede cambiar el courier.
  */
 function preselectedCarrier(order: OrderRecord, shipment?: ShipmentLite | null): CarrierChoice {
@@ -4099,6 +4121,25 @@ export default function SalesViewPage() {
                       data-testid="shalom-agency-unconfirmed-badge"
                     >
                       Sede por confirmar · Selecciona la agencia exacta antes de emitir
+                    </span>
+                  ) : null}
+                  {/* Petición P2/P4 — avisos de la elección del cliente */}
+                  {shipment?.deliveryChoiceConflict || order.deliveryChoiceConflict ? (
+                    <span
+                      className="mt-1 inline-flex items-center gap-1 rounded-md border border-red-300 bg-red-50 px-1.5 py-0.5 text-[10px] font-semibold text-red-800 leading-tight"
+                      data-testid="delivery-choice-conflict-badge"
+                    >
+                      La elección difiere del checkout · revísala antes de emitir la guía
+                    </span>
+                  ) : null}
+                  {shipment?.deliveryBranchFound === false || order.deliveryBranchFound === false ? (
+                    <span
+                      className="mt-1 inline-flex items-center gap-1 rounded-md border border-amber-300 bg-amber-50 px-1.5 py-0.5 text-[10px] font-semibold text-amber-800 leading-tight"
+                      data-testid="delivery-branch-not-found-badge"
+                    >
+                      Agencia elegida(
+                      {shipment?.deliveryBranchName || order.deliveryBranchName || 'sin nombre'})
+                      ya no está en el catálogo
                     </span>
                   ) : null}
                   <p className="text-[11px] text-op-muted mt-0.5">

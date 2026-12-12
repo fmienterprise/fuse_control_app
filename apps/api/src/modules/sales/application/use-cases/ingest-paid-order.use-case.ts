@@ -1,6 +1,11 @@
 import { Inject, Injectable, Logger } from '@nestjs/common';
 import { BsaleDocumentType, ShippingServiceVariant } from '@fuse/shared-types';
 import { OrderObservationsService } from '../order-observations.service';
+import {
+  NoteAttributesInput,
+  deliveryChoiceCarrierHint,
+  resolveCustomerDeliveryChoice,
+} from '../../domain/customer-delivery-choice';
 
 export interface ShopifyOrderLineItem {
   shopifyVariantId: string;
@@ -31,6 +36,18 @@ export interface ShopifyOrderPayload {
    * SHIPPING = envío). En webhook REST no existe: viaja null.
    */
   deliveryMethodType?: string | null;
+  /**
+   * P2 — atributos del carrito de la pantalla intermedia pre-checkout del tema
+   * Shopify (`note_attributes` REST / `noteAttributes` GraphQL). Si traen
+   * `delivery_mode` válido mandan sobre la clasificación por shipping_lines.
+   */
+  noteAttributes?: NoteAttributesInput;
+  /**
+   * P3 — `shipping_address.address2` del checkout. Solo se interpreta el
+   * formato estricto acordado (p. ej. `SHALOM - AGENCIA 175 - PRO`); texto
+   * libre cualquiera se ignora y la orden sigue el flujo actual.
+   */
+  customerAddress2?: string | null;
   shippingPricePen: string;
   /** Fecha de compra real en Shopify (createdAt/processed_at). Null en registros legacy. */
   shopifyCreatedAt?: string | null;
@@ -164,16 +181,53 @@ export class IngestPaidOrderUseCase {
 
     const salesId = `SHOPIFY-${payload.shopifyOrderId}`;
 
+    // P2/P3 — Elección de entrega del cliente (pantalla intermedia del tema):
+    // atributos `note_attributes` > Address2 estricto > clasificación actual
+    // por shipping_lines. Sin ninguna señal, todo queda como siempre.
+    const resolvedChoice = resolveCustomerDeliveryChoice({
+      noteAttributes: payload.noteAttributes,
+      address2: payload.customerAddress2,
+    });
+    const choice = resolvedChoice.choice;
+
+    // 3. Clasificar modalidad de entrega y tipo de documento BSale (RES-003/P5)
+    const normShipping = normalizeTitle(payload.shippingTitle);
+    const normShippingWithCode = normalizeSignal(payload.shippingTitle, payload.shippingCode);
+    const isProvinciaSignal =
+      normShipping.includes('PROVINCIA') || normShippingWithCode.includes('PROVINCIA');
+    const shippingVariantId = isProvinciaSignal
+      ? ShippingServiceVariant.PROVINCIA // 454
+      : ShippingServiceVariant.LIMA_Y_CALLAO; // 453
+
+    let documentTypeId: number;
+    let shippingServiceVariantId: number | null = null;
+    if (choice) {
+      // P5.1: store_pickup → 49; home_delivery/courier_branch → 50.
+      documentTypeId =
+        choice.deliveryMode === 'store_pickup'
+          ? BsaleDocumentType.RECOJO_LIMA_NORTE // 49
+          : BsaleDocumentType.ENVIO; // 50
+      shippingServiceVariantId =
+        documentTypeId === BsaleDocumentType.ENVIO ? shippingVariantId : null;
+    } else if (isPickupSignal(payload)) {
+      documentTypeId = BsaleDocumentType.RECOJO_LIMA_NORTE; // 49 (Flete S/ 0)
+    } else {
+      documentTypeId = BsaleDocumentType.ENVIO; // 50
+      shippingServiceVariantId = shippingVariantId;
+    }
+
     // 2. Control estricto de Idempotencia previa
     const existing = await this.repo.findByShopifyOrderId(payload.shopifyOrderId);
     if (existing) {
       await this.persistShopifyNote(existing.id, payload.shopifyNote);
-      // Corrección de modalidad: si el webhook creó la fila como envío pero
-      // esta pasada trae la señal autoritativa de retiro (PICK_UP), se corrige
-      // a recojo SOLO si aún no tiene documento BSale (nunca tras emitir).
+      // Corrección de modalidad: si una primera pasada clasificó distinto de
+      // la modalidad objetivo (elección P2/P3 o señal PICK_UP autoritativa) y
+      // la fila aún no tiene documento BSale, se corrige antes de emitir.
+      // La clasificación por defecto (sin señal) NUNCA corrige una fila previa.
+      const correctionAuthoritative = choice !== null || isPickupSignal(payload);
       if (
-        isPickupSignal(payload) &&
-        Number(existing.documentTypeId) === BsaleDocumentType.ENVIO &&
+        correctionAuthoritative &&
+        Number(existing.documentTypeId) !== documentTypeId &&
         existing.bsaleDocumentId == null &&
         !existing.bsaleSerialNumber &&
         String(existing.state ?? '') !== 'FAILED' &&
@@ -181,11 +235,11 @@ export class IngestPaidOrderUseCase {
       ) {
         try {
           await this.repo.reclassifyDeliveryModality(existing.id, {
-            documentTypeId: BsaleDocumentType.RECOJO_LIMA_NORTE, // 49
-            shippingServiceVariantId: null,
+            documentTypeId,
+            shippingServiceVariantId,
           });
           this.logger.warn(
-            `[INGEST] Modalidad corregida a recojo (49) para la orden ${payload.orderNumber}: llegó como envío sin emitir.`,
+            `[INGEST] Modalidad corregida a ${documentTypeId} para la orden ${payload.orderNumber}: la fila previa (${existing.documentTypeId}) seguía sin emitir.`,
           );
         } catch (err: any) {
           this.logger.error(
@@ -199,23 +253,6 @@ export class IngestPaidOrderUseCase {
         salesId,
         orderJournalId: existing.id,
       };
-    }
-
-    // 3. Clasificar modalidad de entrega y tipo de documento BSale (RES-003)
-    const normShipping = normalizeTitle(payload.shippingTitle);
-    const normShippingWithCode = normalizeSignal(payload.shippingTitle, payload.shippingCode);
-    let documentTypeId: number;
-    let shippingServiceVariantId: number | null = null;
-
-    if (isPickupSignal(payload)) {
-      documentTypeId = BsaleDocumentType.RECOJO_LIMA_NORTE; // 49 (Flete S/ 0)
-    } else if (normShipping.includes('PROVINCIA') || normShippingWithCode.includes('PROVINCIA')) {
-      documentTypeId = BsaleDocumentType.ENVIO; // 50
-      shippingServiceVariantId = ShippingServiceVariant.PROVINCIA; // 454
-    } else {
-      // Envío Lima y Callao (Olva o Shalom)
-      documentTypeId = BsaleDocumentType.ENVIO; // 50
-      shippingServiceVariantId = ShippingServiceVariant.LIMA_Y_CALLAO; // 453
     }
 
     // 4. Crear orden atómica con sus líneas
@@ -239,6 +276,19 @@ export class IngestPaidOrderUseCase {
       quoteBulto: payload.quoteBulto ?? null,
       quoteZona: payload.quoteZona ?? null,
       quoteTariffPen: payload.quoteTariffPen ?? null,
+      // P2/P3: elección de entrega del cliente con campos propios (precarga en
+      // la bandeja; jamás texto libre reutilizado). Null sin ninguna señal.
+      deliveryMode: choice?.deliveryMode ?? null,
+      deliveryCourier: choice?.courier ?? null,
+      deliveryBranchId: choice?.branchId ?? null,
+      deliveryBranchName: choice?.branchName ?? null,
+      deliveryBranchAddress: choice?.branchAddress ?? null,
+      deliveryBranchDepartment: choice?.branchDepartment ?? null,
+      deliveryChoiceSource: choice?.source ?? null,
+      deliveryChoiceConflict: resolvedChoice.conflict,
+      deliveryBranchFound: resolvedChoice.branchFound,
+      deliveryAddress2Raw: resolvedChoice.rawAddress2,
+      customerCarrierHint: deliveryChoiceCarrierHint(choice),
       // Imagen real del producto por línea (null explícito cuando Shopify no tiene imagen)
       lines: payload.lineItems.map((l) => ({ ...l, imageUrl: l.imageUrl ?? null })),
     });

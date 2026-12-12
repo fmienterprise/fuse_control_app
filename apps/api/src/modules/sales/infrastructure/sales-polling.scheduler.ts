@@ -7,6 +7,7 @@ import {
   mapDiscountUpdates,
   sumGraphqlDiscountAllocations,
 } from '../domain/discount-allocations';
+import { resolveCustomerDeliveryChoice } from '../domain/customer-delivery-choice';
 
 @Injectable()
 export class SalesPollingScheduler {
@@ -74,11 +75,16 @@ export class SalesPollingScheduler {
                   amount
                 }
               }
+              noteAttributes {
+                name
+                value
+              }
               shippingAddress {
                 firstName
                 lastName
                 company
                 address1
+                address2
                 city
                 province
               }
@@ -176,10 +182,30 @@ export class SalesPollingScheduler {
           where: { shopifyOrderId: rawNumericId },
         });
 
-        // Ya registrada: se salta, SALVO que Shopify delate retiro y la fila
-        // siga como envío; en ese caso pasa por la ingesta para corregirla
-        // a recojo (solo si aún no tiene documento BSale).
-        if (existing && !(isPickupMethod && Number(existing.documentTypeId) === 50)) {
+        // P2/P3: la elección del cliente (atributos > Address2) define la
+        // modalidad objetivo; la señal PICK_UP también corrige a recojo.
+        const choiceResolution = resolveCustomerDeliveryChoice({
+          noteAttributes: order.noteAttributes,
+          address2: order.shippingAddress?.address2 ?? null,
+        });
+        const targetDocumentTypeId = choiceResolution.choice
+          ? choiceResolution.choice.deliveryMode === 'store_pickup'
+            ? 49
+            : 50
+          : isPickupMethod
+            ? 49
+            : null;
+
+        // Ya registrada: se salta, SALVO que la modalidad objetivo difiera de
+        // la fila y esta siga sin emitir; en ese caso pasa por la ingesta para
+        // corregirla (la corrección misma también se guarda en el caso de uso).
+        const needsModalityCorrection =
+          existing != null &&
+          targetDocumentTypeId !== null &&
+          Number(existing.documentTypeId) !== targetDocumentTypeId &&
+          existing.bsaleDocumentId == null &&
+          !existing.bsaleSerialNumber;
+        if (existing && !needsModalityCorrection) {
           continue;
         }
 
@@ -224,6 +250,8 @@ export class SalesPollingScheduler {
               .filter(Boolean)
               .join(' ') || null,
           deliveryMethodType,
+          noteAttributes: order.noteAttributes ?? null,
+          customerAddress2: order.shippingAddress?.address2 ?? null,
           shippingPricePen: shippingPrice,
           // Fecha de compra real de Shopify (campo createdAt del GraphQL)
           shopifyCreatedAt: order.createdAt || null,

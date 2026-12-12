@@ -599,6 +599,58 @@ export class ShipmentMapperService {
   }
 
   /**
+   * Petición P2/P3 — elección de entrega del cliente persistida en la ingesta
+   * (columnas delivery_* añadidas con SQL plano). Manda sobre el hint legado:
+   * precarga courier/agencia y marca conflicto o agencia no encontrada.
+   */
+  private async loadDeliveryChoices(): Promise<
+    Map<
+      string,
+      {
+        deliveryMode: string | null;
+        courier: 'shalom' | 'olva' | null;
+        branchId: string | null;
+        branchName: string | null;
+        branchAddress: string | null;
+        branchDepartment: string | null;
+        conflict: boolean;
+        branchFound: boolean | null;
+      }
+    >
+  > {
+    try {
+      const rows: any[] = await this.prisma.$queryRaw`
+        SELECT id, delivery_mode, delivery_courier, delivery_branch_id,
+               delivery_branch_name, delivery_branch_address,
+               delivery_branch_department, delivery_choice_conflict,
+               delivery_branch_found
+          FROM orders_journal
+         WHERE delivery_mode IS NOT NULL
+      `;
+      return new Map(
+        rows.map((r) => [
+          r.id,
+          {
+            deliveryMode: r.delivery_mode ?? null,
+            courier:
+              r.delivery_courier === 'shalom' || r.delivery_courier === 'olva'
+                ? r.delivery_courier
+                : null,
+            branchId: r.delivery_branch_id ?? null,
+            branchName: r.delivery_branch_name ?? null,
+            branchAddress: r.delivery_branch_address ?? null,
+            branchDepartment: r.delivery_branch_department ?? null,
+            conflict: r.delivery_choice_conflict === true,
+            branchFound: r.delivery_branch_found ?? null,
+          },
+        ]),
+      );
+    } catch {
+      return new Map();
+    }
+  }
+
+  /**
    * T28 — eventos de COURIER reales (audit_logs): la ÚNICA fuente del
    * timeline del listado. Sin emisión real → sin eventos (vacío honesto):
    * el timeline viejo era un guión de 6 pasos inventado («DNI Validado en
@@ -691,6 +743,8 @@ export class ShipmentMapperService {
     // HU-007 CA-5 — retención por contracargo (columna fraud_hold, SQL plano):
     // el listado muestra el estado RETENIDO real, no un estado local de UI.
     const fraudHolds = await this.loadFraudHolds();
+    // Petición P2/P3 — elección de entrega del cliente (atributos/Address2).
+    const deliveryChoices = await this.loadDeliveryChoices();
     // Contacto/dirección real persistida en BD como respaldo ante fallas de Shopify.
     const persistedContacts = await this.loadPersistedContacts();
     // T28 — eventos de courier REALES (audit_logs): único timeline posible
@@ -729,17 +783,17 @@ export class ShipmentMapperService {
         Number.isFinite(destinationInfo.latitude) &&
         Number.isFinite(destinationInfo.longitude);
 
-      // Address2 de Shopify es dirección normal (referencia), NO preferencia
-      // de courier: el hint solo viene de lo persistido (atributo AGENCIA BSale).
+      // Elección del cliente en la pantalla intermedia (P2 atributos >
+      // P3 Address2 estricto), persistida en la ingesta: manda sobre el hint
+      // legado. Sin elección → hint de siempre (AGENCIA BSale/texto libre).
+      const deliveryChoice = deliveryChoices.get(order.id) ?? null;
       const customerCarrierHint = persistedContact?.carrierHint || null;
-      const preferredCarrier = detectCarrierFromFreeText(
-        customerCarrierHint,
-        rawAddress,
-        bsaleDeliveryAddress,
-      );
+      const preferredCarrier =
+        deliveryChoice?.courier ??
+        detectCarrierFromFreeText(customerCarrierHint, rawAddress, bsaleDeliveryAddress);
 
-      // Asignación de Courier: la elegida en la cotización → hint persistido/texto libre ("Shalom, Olva")
-      // → método real de Shopify → variante 453/454. (Address2 NO participa: es dirección.)
+      // Asignación de Courier: la elegida en la cotización → elección del cliente/hint persistido
+      // → método real de Shopify → variante 453/454.
       const realGuide = realGuides.get(order.id);
       const hasRealGuide = Boolean(realGuide?.shipping_guide_number);
       const persistedCarrier = persistedCarriers.get(order.id) ?? null;
@@ -781,6 +835,22 @@ export class ShipmentMapperService {
                   province || null,
                 )
               : null;
+      }
+
+      // P2.3 — precarga de la agencia elegida por el cliente (Shalom): si el
+      // catálogo la resuelve, manda sobre la deducida por ciudad/coordenadas.
+      // Si no existe (branchFound=false) NO se pisa nada: la elección queda
+      // visible para el operador vía los campos delivery* del retorno.
+      if (
+        !isRecojo &&
+        carrier === 'shalom' &&
+        deliveryChoice?.deliveryMode === 'courier_branch' &&
+        deliveryChoice.branchId
+      ) {
+        const chosen = loadShalomAgencies().find(
+          (a) => String(a.id) === String(deliveryChoice.branchId),
+        );
+        if (chosen) realAgency = chosen;
       }
 
       const locationLine = [city, province && province !== city ? province : null]
@@ -933,6 +1003,15 @@ export class ShipmentMapperService {
         destinationProvince: province || null,
         customerCarrierHint,
         preferredCarrier,
+        // Petición P2/P3 — elección del cliente (precarga editable + avisos).
+        deliveryMode: deliveryChoice?.deliveryMode ?? null,
+        deliveryCourier: deliveryChoice?.courier ?? null,
+        deliveryBranchId: deliveryChoice?.branchId ?? null,
+        deliveryBranchName: deliveryChoice?.branchName ?? null,
+        deliveryBranchAddress: deliveryChoice?.branchAddress ?? null,
+        deliveryBranchDepartment: deliveryChoice?.branchDepartment ?? null,
+        deliveryChoiceConflict: deliveryChoice?.conflict ?? false,
+        deliveryBranchFound: deliveryChoice?.branchFound ?? null,
         shalomAgencyHint,
         // El id de agencia solo aplica a envíos SHALOM (entrega en agencia):
         // en Olva (domicilio) es 0, la ciudad real es el destino.

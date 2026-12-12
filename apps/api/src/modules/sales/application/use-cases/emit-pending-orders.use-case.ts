@@ -59,6 +59,15 @@ export interface EmissionOrder {
   customerPhone?: string | null;
   customerAddress?: string | null;
   customerDistrict?: string | null;
+  /**
+   * Petición P5.2 — elección de entrega del cliente (columnas delivery_*,
+   * SQL plano). Solo alimenta el atributo AGENCIA (92) de BSale cuando el
+   * cliente eligió agencia/domicilio de verdad; sin elección → ausente.
+   */
+  deliveryMode?: string | null;
+  deliveryCourier?: string | null;
+  deliveryBranchId?: string | null;
+  deliveryBranchName?: string | null;
   lines: EmissionLine[];
 }
 
@@ -248,8 +257,11 @@ function normalizeDistrict(value: string): string {
  * Códigos EXACTOS de `web_sale_attributes.py` (contrato §7.8):
  *   49 recojo → 106 NRO DE CELULAR · 107 DNI · 108 OBSERVACIONES
  *   50 envío  → 95 OBSERVACIONES · 96 CELULAR · 97 DIRECCION · 99 CIUDAD
- *      (92 AGENCIA · 93 CANAL DE VENTA · 94 USUARIO DE REDES se omiten: FUSE
- *       no tiene esos datos reales del pedido y jamás se inventan)
+ *      (93 CANAL DE VENTA · 94 USUARIO DE REDES se omiten: FUSE no tiene esos
+ *       datos reales del pedido y jamás se inventan. 92 AGENCIA solo viaja con
+ *       la elección REAL del cliente — petición P5.2: agencia elegida en la
+ *       pantalla intermedia (atributos P2 / Address2 estricto P3) —; el
+ *       backfill por operador en BSale queda como respaldo, no se pisa.)
  *
  * Regla de honestidad (directiva «cero datos fabricados»): un atributo SIN
  * dato real queda AUSENTE — no viaja con cadena vacía ni con un valor
@@ -265,12 +277,26 @@ export function buildBsaleDynamicAttributes(input: {
   customerDniRuc?: string | null;
   /** Observaciones del pedido YA compuestas y acotadas (comment de creación). */
   observationComment?: string | null;
+  /**
+   * Petición P5.2 — elección de entrega del cliente (pantalla intermedia):
+   * solo con modo/courier reales viaja el atributo 92 AGENCIA al doc 50.
+   */
+  deliveryMode?: string | null;
+  deliveryCourier?: string | null;
+  deliveryBranchId?: string | null;
+  deliveryBranchName?: string | null;
 }): Array<{ dynamicAttributeId: number; description: string }> {
   const phone = cleanAttributeText(input.customerPhone);
   const address = cleanAttributeText(input.customerAddress);
   const district = cleanAttributeText(input.customerDistrict);
   const dni = cleanAttributeText(input.customerDniRuc);
   const observations = cleanAttributeText(input.observationComment);
+  const deliveryMode = cleanAttributeText(input.deliveryMode).toLowerCase();
+  const deliveryCourierRaw = cleanAttributeText(input.deliveryCourier).toLowerCase();
+  const deliveryCourier =
+    deliveryCourierRaw === 'shalom' || deliveryCourierRaw === 'olva' ? deliveryCourierRaw : null;
+  const deliveryBranchId = cleanAttributeText(input.deliveryBranchId);
+  const deliveryBranchName = cleanAttributeText(input.deliveryBranchName);
 
   const entries: Array<[number, string]> = [];
   if (input.documentTypeId === BsaleDocumentType.RECOJO_LIMA_NORTE) {
@@ -278,6 +304,19 @@ export function buildBsaleDynamicAttributes(input: {
     if (DNI_RUC_PATTERN.test(dni)) entries.push([107, dni]);
     if (observations) entries.push([108, observations]);
   } else if (input.documentTypeId === BsaleDocumentType.ENVIO) {
+    // P5.2 — 92 AGENCIA con la elección del cliente: agencia elegida o
+    // domicilio del courier elegido. Sin elección real → ausente (jamás
+    // derivado del hint legado ni del método de shipping).
+    if (deliveryCourier && deliveryMode === 'courier_branch' && (deliveryBranchId || deliveryBranchName)) {
+      entries.push([
+        92,
+        `${deliveryCourier.toUpperCase()} - AGENCIA${deliveryBranchId ? ` ${deliveryBranchId}` : ''}${
+          deliveryBranchName ? ` - ${deliveryBranchName}` : ''
+        }`,
+      ]);
+    } else if (deliveryCourier && deliveryMode === 'home_delivery') {
+      entries.push([92, `${deliveryCourier.toUpperCase()} - DOMICILIO`]);
+    }
     if (observations) entries.push([95, observations]);
     if (phone) entries.push([96, phone]);
     if (address) entries.push([97, address]);
@@ -634,6 +673,10 @@ export class EmitPendingOrdersUseCase {
         customerDistrict: order.customerDistrict,
         customerDniRuc: order.customerDniRuc,
         observationComment: comment,
+        deliveryMode: order.deliveryMode,
+        deliveryCourier: order.deliveryCourier,
+        deliveryBranchId: order.deliveryBranchId,
+        deliveryBranchName: order.deliveryBranchName,
       });
       payload = {
         // Clasificación FUSE 49/50 → id real descubierto en la instancia

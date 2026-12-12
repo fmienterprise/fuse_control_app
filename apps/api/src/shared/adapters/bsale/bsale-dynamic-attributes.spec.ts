@@ -341,6 +341,40 @@ describe('buildBsaleDynamicAttributes — casos límite del §7.8', () => {
     ).toEqual([{ dynamicAttributeId: 99, description: 'San Martín de Porres' }]);
   });
 
+  it('P5.2 — agencia elegida por el cliente viaja como 92 AGENCIA (doc 50)', () => {
+    expect(
+      buildBsaleDynamicAttributes({
+        documentTypeId: 50,
+        deliveryMode: 'courier_branch',
+        deliveryCourier: 'shalom',
+        deliveryBranchId: '175',
+        deliveryBranchName: 'LOS OLIVOS (PRO)',
+      }),
+    ).toEqual([{ dynamicAttributeId: 92, description: 'SHALOM - AGENCIA 175 - LOS OLIVOS (PRO)' }]);
+    expect(
+      buildBsaleDynamicAttributes({
+        documentTypeId: 50,
+        deliveryMode: 'home_delivery',
+        deliveryCourier: 'olva',
+      }),
+    ).toEqual([{ dynamicAttributeId: 92, description: 'OLVA - DOMICILIO' }]);
+  });
+
+  it('P5.2 — sin elección real del cliente el 92 queda AUSENTE (nunca derivado)', () => {
+    expect(buildBsaleDynamicAttributes({ documentTypeId: 50, customerPhone: '999888777' })).toEqual([
+      { dynamicAttributeId: 96, description: '999888777' },
+    ]);
+    // Recojo (49) jamás lleva AGENCIA, aunque viniera una elección de envío.
+    expect(
+      buildBsaleDynamicAttributes({
+        documentTypeId: 49,
+        deliveryMode: 'courier_branch',
+        deliveryCourier: 'shalom',
+        deliveryBranchId: '175',
+      }),
+    ).toEqual([]);
+  });
+
   it('campos en blanco ("   ") no producen atributos', () => {
     expect(
       buildBsaleDynamicAttributes({

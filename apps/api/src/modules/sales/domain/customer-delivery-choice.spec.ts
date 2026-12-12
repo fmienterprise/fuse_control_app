@@ -1,0 +1,197 @@
+import {
+  parseAddress2Choice,
+  parseNoteAttributes,
+  resolveCustomerDeliveryChoice,
+} from './customer-delivery-choice';
+
+describe('P3 — parser estricto de Address2', () => {
+  it('cada formato de la tabla deriva modo/courier/agencia', () => {
+    expect(parseAddress2Choice('RECOJO EN TIENDA - LOS OLIVOS')).toMatchObject({
+      deliveryMode: 'store_pickup',
+      courier: null,
+      branchId: null,
+    });
+    expect(parseAddress2Choice('OLVA - DOMICILIO')).toMatchObject({
+      deliveryMode: 'home_delivery',
+      courier: 'olva',
+    });
+    expect(parseAddress2Choice('SHALOM - DOMICILIO')).toMatchObject({
+      deliveryMode: 'home_delivery',
+      courier: 'shalom',
+    });
+    expect(parseAddress2Choice('OLVA - AGENCIA 86 - ACOBAMBA (HCV)')).toMatchObject({
+      deliveryMode: 'courier_branch',
+      courier: 'olva',
+      branchId: '86',
+    });
+    expect(parseAddress2Choice('SHALOM - AGENCIA 175 - PRO')).toMatchObject({
+      deliveryMode: 'courier_branch',
+      courier: 'shalom',
+      branchId: '175',
+      branchName: 'PRO',
+    });
+  });
+
+  it('tolera minúsculas, acentos y espacios irregulares', () => {
+    expect(parseAddress2Choice('  olva  -  domicilio ')).toMatchObject({
+      deliveryMode: 'home_delivery',
+      courier: 'olva',
+    });
+    expect(parseAddress2Choice('Shalom - Agencia 175 - Pró')).toMatchObject({
+      courier: 'shalom',
+      branchId: '175',
+    });
+  });
+
+  it('texto libre cualquiera NO se interpreta (hint vacío, sin error)', () => {
+    for (const raw of [
+      '',
+      '   ',
+      null,
+      undefined,
+      'Casa con reja negra',
+      'Referencia: frente al parque',
+      'Quiero Shalom porfa', // texto libre: no es el formato P3
+      'OLVA', // sin modo: no es el formato P3
+      'AGENCIA 175 - PRO', // sin courier: no es el formato P3
+    ] as const) {
+      expect(parseAddress2Choice(raw as any)).toBeNull();
+    }
+  });
+});
+
+describe('P2 — parser de note_attributes', () => {
+  it('lee las claves del contrato en arreglo [{name,value}]', () => {
+    expect(
+      parseNoteAttributes([
+        { name: 'delivery_mode', value: 'courier_branch' },
+        { name: 'courier', value: 'shalom' },
+        { name: 'branch_id', value: '175' },
+        { name: 'branch_name', value: 'PRO' },
+        { name: 'branch_address', value: 'AV. LOS PROCERES 21' },
+        { name: 'branch_department', value: 'LIMA' },
+      ]),
+    ).toMatchObject({
+      deliveryMode: 'courier_branch',
+      courier: 'shalom',
+      branchId: '175',
+      branchName: 'PRO',
+      branchAddress: 'AV. LOS PROCERES 21',
+      branchDepartment: 'LIMA',
+      source: 'NOTE_ATTRIBUTES',
+    });
+  });
+
+  it('acepta objeto plano y claves en otra capitalización', () => {
+    expect(
+      parseNoteAttributes({ Delivery_Mode: 'store_pickup' }),
+    ).toMatchObject({ deliveryMode: 'store_pickup', courier: null });
+    expect(
+      parseNoteAttributes([{ name: 'delivery_mode', value: 'HOME_DELIVERY' }, { name: 'courier', value: 'OLVA' }]),
+    ).toMatchObject({ deliveryMode: 'home_delivery', courier: 'olva' });
+  });
+
+  it('sin delivery_mode válido no hay elección (regresión cero)', () => {
+    expect(parseNoteAttributes(null)).toBeNull();
+    expect(parseNoteAttributes([])).toBeNull();
+    expect(parseNoteAttributes([{ name: 'courier', value: 'olva' }])).toBeNull();
+    expect(
+      parseNoteAttributes([{ name: 'delivery_mode', value: 'teleport' }]),
+    ).toBeNull();
+  });
+});
+
+describe('P2/P3 — resolución con precedencia y marca de conflicto', () => {
+  it('los atributos P2 mandan sobre Address2 y no hay conflicto si coinciden', () => {
+    const resolved = resolveCustomerDeliveryChoice({
+      noteAttributes: [
+        { name: 'delivery_mode', value: 'courier_branch' },
+        { name: 'courier', value: 'shalom' },
+        { name: 'branch_id', value: '175' },
+      ],
+      address2: 'SHALOM - AGENCIA 175 - PRO',
+    });
+    expect(resolved.choice).toMatchObject({
+      deliveryMode: 'courier_branch',
+      courier: 'shalom',
+      branchId: '175',
+      source: 'NOTE_ATTRIBUTES',
+    });
+    expect(resolved.conflict).toBe(false);
+  });
+
+  it('P2 manda y marca conflicto cuando Address2 contradice (courier distinto)', () => {
+    const resolved = resolveCustomerDeliveryChoice({
+      noteAttributes: [
+        { name: 'delivery_mode', value: 'home_delivery' },
+        { name: 'courier', value: 'olva' },
+      ],
+      address2: 'SHALOM - DOMICILIO',
+    });
+    expect(resolved.choice).toMatchObject({ courier: 'olva' });
+    expect(resolved.conflict).toBe(true);
+  });
+
+  it('recojo P2 vs envío en Address2 también es conflicto', () => {
+    const resolved = resolveCustomerDeliveryChoice({
+      noteAttributes: [{ name: 'delivery_mode', value: 'store_pickup' }],
+      address2: 'OLVA - DOMICILIO',
+    });
+    expect(resolved.choice).toMatchObject({ deliveryMode: 'store_pickup' });
+    expect(resolved.conflict).toBe(true);
+  });
+
+  it('sin atributos P2 manda Address2 (P3.2)', () => {
+    const resolved = resolveCustomerDeliveryChoice({
+      noteAttributes: null,
+      address2: 'SHALOM - AGENCIA 175 - PRO',
+    });
+    expect(resolved.choice).toMatchObject({
+      deliveryMode: 'courier_branch',
+      courier: 'shalom',
+      branchId: '175',
+      source: 'ADDRESS2',
+    });
+    expect(resolved.conflict).toBe(false);
+  });
+
+  it('sin ninguna señal la elección es null (comportamiento actual intacto)', () => {
+    const resolved = resolveCustomerDeliveryChoice({
+      noteAttributes: null,
+      address2: 'Casa con reja negra',
+    });
+    expect(resolved.choice).toBeNull();
+    expect(resolved.conflict).toBe(false);
+  });
+
+  it('branch_id inexistente: conserva la elección y branchFound=false (P4.3)', () => {
+    const resolved = resolveCustomerDeliveryChoice({
+      noteAttributes: [
+        { name: 'delivery_mode', value: 'courier_branch' },
+        { name: 'courier', value: 'shalom' },
+        { name: 'branch_id', value: '999999' },
+        { name: 'branch_name', value: 'AGENCIA FANTASMA' },
+      ],
+      address2: null,
+    });
+    expect(resolved.choice).toMatchObject({
+      branchId: '999999',
+      branchName: 'AGENCIA FANTASMA',
+    });
+    expect(resolved.branchFound).toBe(false);
+  });
+
+  it('branch_id del catálogo vigente: branchFound=true y rellena datos faltantes', () => {
+    const resolved = resolveCustomerDeliveryChoice({
+      noteAttributes: [
+        { name: 'delivery_mode', value: 'courier_branch' },
+        { name: 'courier', value: 'shalom' },
+        { name: 'branch_id', value: '175' },
+      ],
+      address2: null,
+    });
+    expect(resolved.branchFound).toBe(true);
+    expect(resolved.choice?.branchName).toBeTruthy();
+    expect(resolved.choice?.branchDepartment).toBe('LIMA');
+  });
+});

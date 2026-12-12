@@ -92,6 +92,17 @@ export interface ShippingShipment {
    *  backend, auditada); null/false = sin retención. */
   fraudHold?: boolean;
   fraudHoldReason?: string | null;
+  /** Petición P2/P3 — elección de entrega del cliente (precarga editable).
+   *  `deliveryBranchFound === false` = la agencia elegida ya no está en el
+   *  catálogo vigente: se conserva el texto para revisión del operador. */
+  deliveryMode?: string | null;
+  deliveryCourier?: 'shalom' | 'olva' | null;
+  deliveryBranchId?: string | null;
+  deliveryBranchName?: string | null;
+  deliveryBranchAddress?: string | null;
+  deliveryBranchDepartment?: string | null;
+  deliveryChoiceConflict?: boolean;
+  deliveryBranchFound?: boolean | null;
   currentStep: number; // 1 a 6
   timeline: TimelineEvent[];
   weightKg: number;

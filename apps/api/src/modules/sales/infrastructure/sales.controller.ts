@@ -284,7 +284,10 @@ export class SalesController {
                fraud_hold, fraud_hold_reason,
                customer_address, customer_carrier_hint,
                customer_phone, customer_address as customer_address_full, customer_district, customer_province,
-               sales_channel, seller_name
+               sales_channel, seller_name,
+               delivery_mode, delivery_courier, delivery_branch_id, delivery_branch_name,
+               delivery_branch_address, delivery_branch_department, delivery_choice_source,
+               delivery_choice_conflict, delivery_branch_found, delivery_address2_raw
           FROM orders_journal
       `;
     } catch {
@@ -398,6 +401,16 @@ export class SalesController {
         salesChannel: f.sales_channel ?? null,
         sellerName: f.seller_name ?? null,
         customerCarrierHint: f.customer_carrier_hint ?? null,
+        deliveryMode: f.delivery_mode ?? null,
+        deliveryCourier: f.delivery_courier ?? null,
+        deliveryBranchId: f.delivery_branch_id ?? null,
+        deliveryBranchName: f.delivery_branch_name ?? null,
+        deliveryBranchAddress: f.delivery_branch_address ?? null,
+        deliveryBranchDepartment: f.delivery_branch_department ?? null,
+        deliveryChoiceSource: f.delivery_choice_source ?? null,
+        deliveryChoiceConflict: f.delivery_choice_conflict === true,
+        deliveryBranchFound: f.delivery_branch_found ?? null,
+        deliveryAddress2Raw: f.delivery_address2_raw ?? null,
       };
     });
 
@@ -573,7 +586,10 @@ export class SalesController {
                  fraud_hold, fraud_hold_reason,
                  customer_address, customer_carrier_hint,
                  customer_phone, customer_district, customer_province,
-                 sales_channel, seller_name
+                 sales_channel, seller_name,
+                 delivery_mode, delivery_courier, delivery_branch_id, delivery_branch_name,
+                 delivery_branch_address, delivery_branch_department, delivery_choice_source,
+                 delivery_choice_conflict, delivery_branch_found, delivery_address2_raw
             FROM orders_journal
            WHERE id = ${order.id}::uuid
            LIMIT 1
@@ -681,6 +697,16 @@ export class SalesController {
       salesChannel: flowRow.sales_channel ?? null,
       sellerName: flowRow.seller_name ?? null,
       customerCarrierHint: flowRow.customer_carrier_hint ?? null,
+      deliveryMode: flowRow.delivery_mode ?? null,
+      deliveryCourier: flowRow.delivery_courier ?? null,
+      deliveryBranchId: flowRow.delivery_branch_id ?? null,
+      deliveryBranchName: flowRow.delivery_branch_name ?? null,
+      deliveryBranchAddress: flowRow.delivery_branch_address ?? null,
+      deliveryBranchDepartment: flowRow.delivery_branch_department ?? null,
+      deliveryChoiceSource: flowRow.delivery_choice_source ?? null,
+      deliveryChoiceConflict: flowRow.delivery_choice_conflict === true,
+      deliveryBranchFound: flowRow.delivery_branch_found ?? null,
+      deliveryAddress2Raw: flowRow.delivery_address2_raw ?? null,
     };
   }
 

@@ -73,9 +73,10 @@ export class WebhooksController {
       .join(' ');
 
     const shippingLine = payload.shipping_lines?.[0];
-    // Address2 es la línea 2 de la dirección (referencia del cliente: casa,
-    // apartamento…): NUNCA se interpreta como modalidad/courier. La modalidad
-    // sale solo del título real del método de envío de Shopify.
+    // Address2 (P3): el tema registra ahí el courier exacto con el formato
+    // estricto acordado (`SHALOM - AGENCIA 175 - PRO`, `OLVA - DOMICILIO`…).
+    // Solo ese formato se interpreta; cualquier otro texto es línea 2 normal
+    // de la dirección y se ignora (nunca alimenta detección por texto libre).
     const rawShippingTitle = String(shippingLine?.title || '').trim();
     // Card «Retiro» del checkout: el título puede ser la dirección de la
     // sucursal; el código de la línea conserva la señal de retiro.
@@ -92,6 +93,8 @@ export class WebhooksController {
     const shippingAddr = payload.shipping_address || payload.billing_address;
     const customerPhone = shippingAddr?.phone?.trim() || null;
     const customerAddress = shippingAddr?.address1?.trim() || null;
+    const customerAddress2 =
+      typeof shippingAddr?.address2 === 'string' ? shippingAddr.address2 : null;
     const customerDistrict = shippingAddr?.city?.trim() || null;
     const customerProvince = shippingAddr?.province?.trim() || null;
 
@@ -108,6 +111,11 @@ export class WebhooksController {
       customerName,
       shippingTitle: resolvedShippingTitle,
       shippingCode,
+      // P2: atributos del carrito de la pantalla intermedia del tema.
+      noteAttributes: Array.isArray(payload.note_attributes)
+        ? payload.note_attributes
+        : null,
+      customerAddress2,
       shippingPricePen: shippingPriceStr,
       // Fecha de compra real del webhook de Shopify (created_at; processed_at como respaldo)
       shopifyCreatedAt: payload.created_at || payload.processed_at || null,

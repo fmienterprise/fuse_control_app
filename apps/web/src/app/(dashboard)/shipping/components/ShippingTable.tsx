@@ -312,6 +312,22 @@ export const ShippingTable: React.FC<ShippingTableProps> = ({
                       </td>
                       <td className="py-2 px-3 text-neutral-700 font-medium">
                         {s.destination}
+                        {/* Petición P2/P3/P4 — elección del cliente y sus avisos */}
+                        {s.deliveryChoiceConflict ? (
+                          <span className="mt-0.5 block w-fit rounded bg-red-100 px-1.5 py-0.5 text-[9px] font-bold text-red-800">
+                            Elección difiere del checkout
+                          </span>
+                        ) : null}
+                        {s.deliveryBranchFound === false ? (
+                          <span className="mt-0.5 block w-fit rounded bg-amber-100 px-1.5 py-0.5 text-[9px] font-bold text-amber-800">
+                            Agencia elegida no encontrada
+                            {s.deliveryBranchName ? ` · ${s.deliveryBranchName}` : ''}
+                          </span>
+                        ) : s.deliveryMode === 'courier_branch' && s.deliveryBranchFound ? (
+                          <span className="mt-0.5 block w-fit rounded bg-sky-100 px-1.5 py-0.5 text-[9px] font-bold text-sky-800">
+                            Agencia elegida: {s.deliveryBranchName || s.deliveryBranchId}
+                          </span>
+                        ) : null}
                       </td>
                       <td className="py-2 px-3 font-mono">
                         {s.guideNumber ? (
