@@ -53,6 +53,8 @@ export interface CreateOrderWithLinesInput {
   deliveryChoiceConflict?: boolean | null;
   deliveryBranchFound?: boolean | null;
   deliveryAddress2Raw?: string | null;
+  deliveryLatitude?: number | null;
+  deliveryLongitude?: number | null;
   salesChannel?: string | null;
   sellerName?: string | null;
   lines?: CreateOrderLineInput[];

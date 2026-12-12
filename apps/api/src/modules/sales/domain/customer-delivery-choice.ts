@@ -41,6 +41,13 @@ export interface ResolvedCustomerDeliveryChoice {
   /** true/false si hubo branch_id validado contra el catálogo; null si no aplica. */
   branchFound: boolean | null;
   rawAddress2: string | null;
+  /**
+   * Coordenadas del pin del mapa (solo domicilio): sufijo `| lat,lng` de
+   * Address2. Null sin pin, con sufijo inválido o si el modo efectivo no es
+   * domicilio.
+   */
+  deliveryLatitude: number | null;
+  deliveryLongitude: number | null;
 }
 
 export type NoteAttributesInput =
@@ -178,6 +185,35 @@ export function parseAddress2Choice(
   return null;
 }
 
+/**
+ * Pin de domicilio (tema vivo): Address2 puede traer el sufijo
+ * `OLVA - DOMICILIO | -12.059938219964755,-77.0519256591797` cuando el
+ * cliente dejó el pin en el mapa. Se parte por ` | `: el tramo 1 es el
+ * formato P3 estricto y el tramo 2 son coordenadas decimales `lat,lng`
+ * (precisión completa). El sufijo SOLO vale en domicilio; cualquier otra
+ * cosa devuelve null sin error (dirección escrita a mano).
+ */
+function parseAddress2PinCoordinates(
+  raw: string | null | undefined,
+): { latitude: number; longitude: number } | null {
+  const value = cleanText(raw);
+  if (!value || !value.includes('|')) return null;
+  const segments = value.split('|').map((s) => s.trim());
+  if (segments.length !== 2) return null;
+  const [modePart, coordsPart] = segments;
+  if (parseAddress2Choice(modePart)?.deliveryMode !== 'home_delivery') return null;
+  const match = /^([+-]?\d+(?:\.\d+)?),([+-]?\d+(?:\.\d+)?)$/.exec(
+    coordsPart.replace(/\s+/g, ''),
+  );
+  if (!match) return null;
+  const latitude = Number(match[1]);
+  const longitude = Number(match[2]);
+  if (!Number.isFinite(latitude) || !Number.isFinite(longitude)) return null;
+  if (latitude < -90 || latitude > 90 || longitude < -180 || longitude > 180) return null;
+  if (latitude === 0 && longitude === 0) return null;
+  return { latitude, longitude };
+}
+
 function contradicts(
   fromNotes: CustomerDeliveryChoice,
   fromAddress2: CustomerDeliveryChoice,
@@ -225,7 +261,14 @@ export function resolveCustomerDeliveryChoice(input: {
       : false;
 
   if (!base) {
-    return { choice: null, conflict, branchFound: null, rawAddress2 };
+    return {
+      choice: null,
+      conflict,
+      branchFound: null,
+      rawAddress2,
+      deliveryLatitude: null,
+      deliveryLongitude: null,
+    };
   }
 
   let choice = base;
@@ -249,7 +292,22 @@ export function resolveCustomerDeliveryChoice(input: {
     }
   }
 
-  return { choice, conflict, branchFound, rawAddress2 };
+  // Pin del mapa: coordenadas solo si Address2 dice domicilio Y el modo
+  // efectivo (el que manda) también es domicilio.
+  const pin =
+    choice.deliveryMode === 'home_delivery' &&
+    fromAddress2?.deliveryMode === 'home_delivery'
+      ? parseAddress2PinCoordinates(input.address2)
+      : null;
+
+  return {
+    choice,
+    conflict,
+    branchFound,
+    rawAddress2,
+    deliveryLatitude: pin?.latitude ?? null,
+    deliveryLongitude: pin?.longitude ?? null,
+  };
 }
 
 /**

@@ -461,6 +461,56 @@ describe('IngestPaidOrderUseCase (TDD Suite — Ingesta Idempotente / HU-003)', 
       );
     });
 
+    it('Pin de domicilio: el sufijo | lat,lng de Address2 se persiste como coordenadas', async () => {
+      mockRepo.findByShopifyOrderId.mockResolvedValueOnce(null);
+      mockRepo.createOrderWithLines.mockResolvedValueOnce({ id: 'journal-pin' });
+
+      await useCase.execute({
+        ...samplePaidOrder,
+        shippingTitle: 'LIMA Y CALLAO',
+        noteAttributes: [
+          { name: 'delivery_mode', value: 'home_delivery' },
+          { name: 'courier', value: 'olva' },
+        ],
+        customerAddress2: 'OLVA - DOMICILIO | -12.059938219964755,-77.0519256591797',
+      });
+
+      expect(mockRepo.createOrderWithLines).toHaveBeenCalledWith(
+        expect.objectContaining({
+          documentTypeId: 50,
+          deliveryMode: 'home_delivery',
+          deliveryCourier: 'olva',
+          deliveryLatitude: -12.059938219964755,
+          deliveryLongitude: -77.0519256591797,
+          deliveryChoiceConflict: false,
+        }),
+      );
+    });
+
+    it('Domicilio sin pin: coordenadas null en la persistencia', async () => {
+      mockRepo.findByShopifyOrderId.mockResolvedValueOnce(null);
+      mockRepo.createOrderWithLines.mockResolvedValueOnce({ id: 'journal-sinpin' });
+
+      await useCase.execute({
+        ...samplePaidOrder,
+        shippingTitle: 'LIMA Y CALLAO',
+        noteAttributes: [
+          { name: 'delivery_mode', value: 'home_delivery' },
+          { name: 'courier', value: 'olva' },
+        ],
+        customerAddress2: 'OLVA - DOMICILIO',
+      });
+
+      expect(mockRepo.createOrderWithLines).toHaveBeenCalledWith(
+        expect.objectContaining({
+          deliveryMode: 'home_delivery',
+          deliveryCourier: 'olva',
+          deliveryLatitude: null,
+          deliveryLongitude: null,
+        }),
+      );
+    });
+
     it('P3: Address2 estricto manda cuando no hay atributos P2', async () => {
       mockRepo.findByShopifyOrderId.mockResolvedValueOnce(null);
       mockRepo.createOrderWithLines.mockResolvedValueOnce({ id: 'journal-p3' });

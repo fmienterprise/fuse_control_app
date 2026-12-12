@@ -195,3 +195,101 @@ describe('P2/P3 — resolución con precedencia y marca de conflicto', () => {
     expect(resolved.choice?.branchDepartment).toBe('LIMA');
   });
 });
+
+describe('Pin de domicilio — sufijo de coordenadas en Address2 (tema vivo)', () => {
+  const NOTAS_DOMICILIO_OLVA = [
+    { name: 'delivery_mode', value: 'home_delivery' },
+    { name: 'courier', value: 'olva' },
+  ];
+
+  it('ejemplo real del tema: persiste lat/lng del pin con precisión completa', () => {
+    const resolved = resolveCustomerDeliveryChoice({
+      noteAttributes: NOTAS_DOMICILIO_OLVA,
+      address2: 'OLVA - DOMICILIO | -12.059938219964755,-77.0519256591797',
+    });
+    expect(resolved.choice).toMatchObject({
+      deliveryMode: 'home_delivery',
+      courier: 'olva',
+    });
+    expect(resolved.deliveryLatitude).toBe(-12.059938219964755);
+    expect(resolved.deliveryLongitude).toBe(-77.0519256591797);
+    expect(resolved.conflict).toBe(false);
+  });
+
+  it('domicilio sin pin (Address2 pelado): coordenadas null, sin error', () => {
+    const resolved = resolveCustomerDeliveryChoice({
+      noteAttributes: NOTAS_DOMICILIO_OLVA,
+      address2: 'OLVA - DOMICILIO',
+    });
+    expect(resolved.choice?.deliveryMode).toBe('home_delivery');
+    expect(resolved.deliveryLatitude).toBeNull();
+    expect(resolved.deliveryLongitude).toBeNull();
+  });
+
+  it('sin atributos P2 el pin manda igual (fuente ADDRESS2)', () => {
+    const resolved = resolveCustomerDeliveryChoice({
+      noteAttributes: null,
+      address2: 'SHALOM - DOMICILIO | -12.1000001,-77.2000002',
+    });
+    expect(resolved.choice).toMatchObject({
+      deliveryMode: 'home_delivery',
+      courier: 'shalom',
+      source: 'ADDRESS2',
+    });
+    expect(resolved.deliveryLatitude).toBe(-12.1000001);
+    expect(resolved.deliveryLongitude).toBe(-77.2000002);
+  });
+
+  it('sufijo inválido: tramo 1 sigue mandando y coordenadas quedan null', () => {
+    for (const address2 of [
+      'OLVA - DOMICILIO | -999,0',
+      'OLVA - DOMICILIO | abc',
+      'OLVA - DOMICILIO | 0,0',
+      'OLVA - DOMICILIO | -12.5',
+    ]) {
+      const resolved = resolveCustomerDeliveryChoice({
+        noteAttributes: NOTAS_DOMICILIO_OLVA,
+        address2,
+      });
+      expect(resolved.choice?.deliveryMode).toBe('home_delivery');
+      expect(resolved.deliveryLatitude).toBeNull();
+      expect(resolved.deliveryLongitude).toBeNull();
+    }
+  });
+
+  it('el sufijo solo vale en domicilio: recojo y sucursal lo ignoran', () => {
+    const recojo = resolveCustomerDeliveryChoice({
+      noteAttributes: [{ name: 'delivery_mode', value: 'store_pickup' }],
+      address2: 'RECOJO EN TIENDA - LOS OLIVOS | -12.0599,-77.0519',
+    });
+    expect(recojo.choice?.deliveryMode).toBe('store_pickup');
+    expect(recojo.deliveryLatitude).toBeNull();
+    expect(recojo.deliveryLongitude).toBeNull();
+
+    const sucursal = resolveCustomerDeliveryChoice({
+      noteAttributes: null,
+      address2: 'SHALOM - AGENCIA 175 - PRO | -12.0599,-77.0519',
+    });
+    expect(sucursal.choice).toMatchObject({
+      deliveryMode: 'courier_branch',
+      branchId: '175',
+    });
+    expect(sucursal.deliveryLatitude).toBeNull();
+    expect(sucursal.deliveryLongitude).toBeNull();
+  });
+
+  it('P2 sucursal vs Address2 domicilio con pin: conflicto y sin coordenadas (manda P2)', () => {
+    const resolved = resolveCustomerDeliveryChoice({
+      noteAttributes: [
+        { name: 'delivery_mode', value: 'courier_branch' },
+        { name: 'courier', value: 'shalom' },
+        { name: 'branch_id', value: '175' },
+      ],
+      address2: 'OLVA - DOMICILIO | -12.0599,-77.0519',
+    });
+    expect(resolved.choice?.deliveryMode).toBe('courier_branch');
+    expect(resolved.conflict).toBe(true);
+    expect(resolved.deliveryLatitude).toBeNull();
+    expect(resolved.deliveryLongitude).toBeNull();
+  });
+});
