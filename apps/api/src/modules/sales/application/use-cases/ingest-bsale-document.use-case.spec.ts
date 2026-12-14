@@ -473,6 +473,7 @@ describe('IngestBsaleDocumentUseCase (T9b — S5 multi-canal)', () => {
       expect.objectContaining({
         salesChannel: 'INSTAGRAM',
         sellerName: 'yessxfs',
+        customerInstagram: '@yessxfs',
       }),
     );
   });
@@ -527,6 +528,16 @@ describe('IngestBsaleDocumentUseCase (T9b — S5 multi-canal)', () => {
         { name: 'CANAL DE VENTA', value: '7402', details: [] },
       ]),
     ).toEqual({ salesChannel: null, sellerName: null });
+  });
+
+  it('deriveCustomerInstagram: solo canal INSTAGRAM con handle válido', async () => {
+    const { deriveCustomerInstagram } = await import('./ingest-bsale-document.use-case');
+    expect(deriveCustomerInstagram('INSTAGRAM', 'yessxfs')).toBe('@yessxfs');
+    expect(deriveCustomerInstagram('INSTAGRAM', '@yessxfs')).toBe('@yessxfs');
+    expect(deriveCustomerInstagram('WHATSAPP', 'samir')).toBeNull();
+    expect(deriveCustomerInstagram('INSTAGRAM', 'con espacios')).toBeNull();
+    expect(deriveCustomerInstagram(null, 'yessxfs')).toBeNull();
+    expect(deriveCustomerInstagram('INSTAGRAM', null)).toBeNull();
   });
 
   it('resolveChannel aplica fallbacks por tipo cuando el sellerId no es 7, 8 ni 10', () => {

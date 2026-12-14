@@ -271,6 +271,20 @@ export function extractSalesChannelAttributes(attributes: any[] = []): {
   };
 }
 
+/**
+ * Instagram del cliente en venta web BSale: solo cuando el canal normalizado
+ * es INSTAGRAM y `USUARIO DE REDES` es un handle válido. Persiste en
+ * `customer_instagram` igual que la vía Shopify (Address2 tramo 3).
+ */
+export function deriveCustomerInstagram(
+  salesChannel: string | null,
+  sellerName: string | null,
+): string | null {
+  if (salesChannel !== 'INSTAGRAM') return null;
+  const handle = String(sellerName ?? '').trim().replace(/^@/, '');
+  return /^[A-Za-z0-9._]{1,30}$/.test(handle) ? `@${handle}` : null;
+}
+
 export function extractOrderLines(doc: BsaleDocumentRaw): {
   lines: CreateOrderLineInput[];
   shippingServiceVariantId: number | null;
@@ -563,6 +577,7 @@ export class IngestBsaleDocumentUseCase {
       customerCarrierHint,
     } = extractClientInfo(doc, attrs);
     const { salesChannel, sellerName } = extractSalesChannelAttributes(attrs);
+    const customerInstagram = deriveCustomerInstagram(salesChannel, sellerName);
     const { lines, shippingServiceVariantId } = extractOrderLines(doc);
     const paidAt = extractPaidAt(doc);
     const paymentsCount = unwrapCollection(doc.payments).length;
@@ -589,6 +604,7 @@ export class IngestBsaleDocumentUseCase {
         shopifyCreatedAt: null,
         ...(salesChannel ? { salesChannel } : {}),
         ...(sellerName ? { sellerName } : {}),
+        ...(customerInstagram ? { customerInstagram } : {}),
         lines,
       });
     } catch (err: any) {
