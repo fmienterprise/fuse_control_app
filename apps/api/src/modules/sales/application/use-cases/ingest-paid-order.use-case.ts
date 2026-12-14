@@ -193,8 +193,20 @@ export class IngestPaidOrderUseCase {
     // 3. Clasificar modalidad de entrega y tipo de documento BSale (RES-003/P5)
     const normShipping = normalizeTitle(payload.shippingTitle);
     const normShippingWithCode = normalizeSignal(payload.shippingTitle, payload.shippingCode);
+    // «PAGAR EN AGENCIA» (S/ 0.00) existe como opción en AMBOS perfiles de
+    // Shopify (Lima/Callao S/ 12 y Provincia S/ 17) y su título no trae la
+    // zona: ahí la región del cliente decide la variante (fuera de
+    // Lima/Callao = perfil Provincia). Sin región registrada se conserva el
+    // comportamiento actual (LIMA_Y_CALLAO).
+    const customerRegion = normalizeSignal(payload.customerProvince);
+    const isPayAtAgencySignal = normShippingWithCode.includes('PAGAR EN AGENCIA');
     const isProvinciaSignal =
-      normShipping.includes('PROVINCIA') || normShippingWithCode.includes('PROVINCIA');
+      normShipping.includes('PROVINCIA') ||
+      normShippingWithCode.includes('PROVINCIA') ||
+      (isPayAtAgencySignal &&
+        customerRegion !== '' &&
+        customerRegion !== 'LIMA' &&
+        customerRegion !== 'CALLAO');
     const shippingVariantId = isProvinciaSignal
       ? ShippingServiceVariant.PROVINCIA // 454
       : ShippingServiceVariant.LIMA_Y_CALLAO; // 453

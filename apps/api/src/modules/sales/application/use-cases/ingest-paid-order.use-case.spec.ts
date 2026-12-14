@@ -461,6 +461,63 @@ describe('IngestPaidOrderUseCase (TDD Suite — Ingesta Idempotente / HU-003)', 
       );
     });
 
+    it('PAGAR EN AGENCIA en provincia clasifica envío 50 con variante PROVINCIA 454', async () => {
+      mockRepo.findByShopifyOrderId.mockResolvedValueOnce(null);
+      mockRepo.createOrderWithLines.mockResolvedValueOnce({ id: 'journal-pagar-prov' });
+
+      await useCase.execute({
+        ...samplePaidOrder,
+        shippingTitle: 'PAGAR EN AGENCIA',
+        shippingPricePen: '0.00',
+        customerProvince: 'Arequipa',
+      });
+
+      expect(mockRepo.createOrderWithLines).toHaveBeenCalledWith(
+        expect.objectContaining({
+          documentTypeId: 50,
+          shippingServiceVariantId: 454,
+          deliveryMode: null,
+        }),
+      );
+    });
+
+    it('PAGAR EN AGENCIA en Lima clasifica envío 50 con variante LIMA_Y_CALLAO 453', async () => {
+      mockRepo.findByShopifyOrderId.mockResolvedValueOnce(null);
+      mockRepo.createOrderWithLines.mockResolvedValueOnce({ id: 'journal-pagar-lima' });
+
+      await useCase.execute({
+        ...samplePaidOrder,
+        shippingTitle: 'PAGAR EN AGENCIA',
+        shippingPricePen: '0.00',
+        customerProvince: 'Lima',
+      });
+
+      expect(mockRepo.createOrderWithLines).toHaveBeenCalledWith(
+        expect.objectContaining({
+          documentTypeId: 50,
+          shippingServiceVariantId: 453,
+        }),
+      );
+    });
+
+    it('PAGAR EN AGENCIA sin región registrada conserva la variante 453 actual', async () => {
+      mockRepo.findByShopifyOrderId.mockResolvedValueOnce(null);
+      mockRepo.createOrderWithLines.mockResolvedValueOnce({ id: 'journal-pagar-sin-region' });
+
+      await useCase.execute({
+        ...samplePaidOrder,
+        shippingTitle: 'PAGAR EN AGENCIA',
+        shippingPricePen: '0.00',
+      });
+
+      expect(mockRepo.createOrderWithLines).toHaveBeenCalledWith(
+        expect.objectContaining({
+          documentTypeId: 50,
+          shippingServiceVariantId: 453,
+        }),
+      );
+    });
+
     it('Pin de domicilio: el sufijo | lat,lng de Address2 se persiste como coordenadas', async () => {
       mockRepo.findByShopifyOrderId.mockResolvedValueOnce(null);
       mockRepo.createOrderWithLines.mockResolvedValueOnce({ id: 'journal-pin' });
