@@ -407,6 +407,7 @@ export class PrismaOrderJournalRepository
       data.deliveryAddress2Raw,
       data.deliveryLatitude,
       data.deliveryLongitude,
+      data.customerInstagram,
       data.customerCarrierHint,
     ];
     if (deliveryFields.some((value) => value !== undefined)) {
@@ -424,6 +425,7 @@ export class PrismaOrderJournalRepository
                delivery_address2_raw = ${data.deliveryAddress2Raw ?? null},
                delivery_latitude = ${data.deliveryLatitude ?? null},
                delivery_longitude = ${data.deliveryLongitude ?? null},
+               customer_instagram = ${data.customerInstagram ?? null},
                customer_carrier_hint = COALESCE(customer_carrier_hint, NULLIF(${data.customerCarrierHint ?? null}, ''))
          WHERE id = ${created.id}::uuid
       `;

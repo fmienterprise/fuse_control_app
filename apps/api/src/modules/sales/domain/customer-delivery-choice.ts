@@ -48,6 +48,12 @@ export interface ResolvedCustomerDeliveryChoice {
    */
   deliveryLatitude: number | null;
   deliveryLongitude: number | null;
+  /**
+   * Instagram del cliente para coordinar la entrega (solo domicilio):
+   * tercer tramo opcional de Address2 (`| @handle`) o, como respaldo, el
+   * atributo `instagram_user` del pedido. Null si no lo dejó.
+   */
+  customerInstagram: string | null;
 }
 
 export type NoteAttributesInput =
@@ -190,7 +196,8 @@ export function parseAddress2Choice(
  * `OLVA - DOMICILIO | -12.059938219964755,-77.0519256591797` cuando el
  * cliente dejó el pin en el mapa. Se parte por ` | `: el tramo 1 es el
  * formato P3 estricto y el tramo 2 son coordenadas decimales `lat,lng`
- * (precisión completa). El sufijo SOLO vale en domicilio; cualquier otra
+ * (precisión completa); un tercer tramo opcional (Instagram, ver abajo)
+ * se ignora aquí. El sufijo SOLO vale en domicilio; cualquier otra
  * cosa devuelve null sin error (dirección escrita a mano).
  */
 function parseAddress2PinCoordinates(
@@ -199,7 +206,7 @@ function parseAddress2PinCoordinates(
   const value = cleanText(raw);
   if (!value || !value.includes('|')) return null;
   const segments = value.split('|').map((s) => s.trim());
-  if (segments.length !== 2) return null;
+  if (segments.length < 2 || segments.length > 3) return null;
   const [modePart, coordsPart] = segments;
   if (parseAddress2Choice(modePart)?.deliveryMode !== 'home_delivery') return null;
   const match = /^([+-]?\d+(?:\.\d+)?),([+-]?\d+(?:\.\d+)?)$/.exec(
@@ -212,6 +219,26 @@ function parseAddress2PinCoordinates(
   if (latitude < -90 || latitude > 90 || longitude < -180 || longitude > 180) return null;
   if (latitude === 0 && longitude === 0) return null;
   return { latitude, longitude };
+}
+
+/**
+ * Instagram del cliente — tercer tramo opcional de Address2 en domicilio:
+ * `OLVA - DOMICILIO | lat,lng | @handle`. Sin tercer tramo → null, sin error.
+ * El campo completo nunca supera los 255 caracteres del checkout.
+ */
+function parseAddress2Instagram(raw: string | null | undefined): string | null {
+  const value = cleanText(raw);
+  if (!value || value.length > 255 || !value.includes('|')) return null;
+  const segments = value.split('|').map((s) => s.trim());
+  if (segments.length !== 3) return null;
+  const match = /^@([A-Za-z0-9._]{1,30})$/.exec(segments[2]);
+  return match ? `@${match[1]}` : null;
+}
+
+/** Respaldo: atributo `instagram_user` del pedido (mismo valor que el tramo 3). */
+function parseInstagramAttribute(attrs: NoteAttributesInput): string | null {
+  const handle = cleanText(attributesToMap(attrs).get('instagram_user')).replace(/^@/, '');
+  return /^[A-Za-z0-9._]{1,30}$/.test(handle) ? `@${handle}` : null;
 }
 
 function contradicts(
@@ -268,6 +295,7 @@ export function resolveCustomerDeliveryChoice(input: {
       rawAddress2,
       deliveryLatitude: null,
       deliveryLongitude: null,
+      customerInstagram: null,
     };
   }
 
@@ -300,6 +328,15 @@ export function resolveCustomerDeliveryChoice(input: {
       ? parseAddress2PinCoordinates(input.address2)
       : null;
 
+  // Instagram: tramo 3 de Address2 (solo si Address2 también dice domicilio)
+  // con respaldo en el atributo `instagram_user`. Solo domicilio efectivo.
+  const customerInstagram =
+    choice.deliveryMode === 'home_delivery'
+      ? ((fromAddress2?.deliveryMode === 'home_delivery'
+          ? parseAddress2Instagram(input.address2)
+          : null) ?? parseInstagramAttribute(input.noteAttributes))
+      : null;
+
   return {
     choice,
     conflict,
@@ -307,6 +344,7 @@ export function resolveCustomerDeliveryChoice(input: {
     rawAddress2,
     deliveryLatitude: pin?.latitude ?? null,
     deliveryLongitude: pin?.longitude ?? null,
+    customerInstagram,
   };
 }
 

@@ -287,7 +287,7 @@ export class SalesController {
                sales_channel, seller_name,
                delivery_mode, delivery_courier, delivery_branch_id, delivery_branch_name,
                delivery_branch_address, delivery_branch_department, delivery_choice_source,
-               delivery_choice_conflict, delivery_branch_found, delivery_address2_raw, delivery_latitude, delivery_longitude
+               delivery_choice_conflict, delivery_branch_found, delivery_address2_raw, delivery_latitude, delivery_longitude, customer_instagram
           FROM orders_journal
       `;
     } catch {
@@ -413,6 +413,7 @@ export class SalesController {
         deliveryAddress2Raw: f.delivery_address2_raw ?? null,
         deliveryLatitude: f.delivery_latitude ?? null,
         deliveryLongitude: f.delivery_longitude ?? null,
+        customerInstagram: f.customer_instagram ?? null,
       };
     });
 
@@ -591,7 +592,7 @@ export class SalesController {
                  sales_channel, seller_name,
                  delivery_mode, delivery_courier, delivery_branch_id, delivery_branch_name,
                  delivery_branch_address, delivery_branch_department, delivery_choice_source,
-                 delivery_choice_conflict, delivery_branch_found, delivery_address2_raw, delivery_latitude, delivery_longitude
+                 delivery_choice_conflict, delivery_branch_found, delivery_address2_raw, delivery_latitude, delivery_longitude, customer_instagram
             FROM orders_journal
            WHERE id = ${order.id}::uuid
            LIMIT 1
@@ -711,6 +712,7 @@ export class SalesController {
       deliveryAddress2Raw: flowRow.delivery_address2_raw ?? null,
       deliveryLatitude: flowRow.delivery_latitude ?? null,
       deliveryLongitude: flowRow.delivery_longitude ?? null,
+      customerInstagram: flowRow.customer_instagram ?? null,
     };
   }
 

@@ -293,3 +293,72 @@ describe('Pin de domicilio — sufijo de coordenadas en Address2 (tema vivo)', (
     expect(resolved.deliveryLongitude).toBeNull();
   });
 });
+
+describe('Instagram en domicilio — tercer tramo opcional de Address2', () => {
+  const NOTAS_DOMICILIO_OLVA = [
+    { name: 'delivery_mode', value: 'home_delivery' },
+    { name: 'courier', value: 'olva' },
+  ];
+
+  it('ejemplo del tema: coords tramo 2 + IG tramo 3 persisten ambos', () => {
+    const resolved = resolveCustomerDeliveryChoice({
+      noteAttributes: NOTAS_DOMICILIO_OLVA,
+      address2: 'OLVA - DOMICILIO | -12.039792735463074,-77.0793914794922 | @fuseprueba1',
+    });
+    expect(resolved.deliveryLatitude).toBe(-12.039792735463074);
+    expect(resolved.deliveryLongitude).toBe(-77.0793914794922);
+    expect(resolved.customerInstagram).toBe('@fuseprueba1');
+  });
+
+  it('sin tramo 3 → customerInstagram null, sin error (coords intactas)', () => {
+    const resolved = resolveCustomerDeliveryChoice({
+      noteAttributes: NOTAS_DOMICILIO_OLVA,
+      address2: 'OLVA - DOMICILIO | -12.059938219964755,-77.0519256591797',
+    });
+    expect(resolved.deliveryLatitude).toBe(-12.059938219964755);
+    expect(resolved.customerInstagram).toBeNull();
+  });
+
+  it('respaldo: atributo instagram_user cuando Address2 no trae tramo 3', () => {
+    const resolved = resolveCustomerDeliveryChoice({
+      noteAttributes: [
+        ...NOTAS_DOMICILIO_OLVA,
+        { name: 'instagram_user', value: '@fuseprueba1' },
+      ],
+      address2: 'OLVA - DOMICILIO | -12.059938219964755,-77.0519256591797',
+    });
+    expect(resolved.customerInstagram).toBe('@fuseprueba1');
+  });
+
+  it('respaldo: instagram_user sin @ se normaliza con @', () => {
+    const resolved = resolveCustomerDeliveryChoice({
+      noteAttributes: [
+        ...NOTAS_DOMICILIO_OLVA,
+        { name: 'instagram_user', value: 'fuseprueba1' },
+      ],
+      address2: 'OLVA - DOMICILIO',
+    });
+    expect(resolved.customerInstagram).toBe('@fuseprueba1');
+  });
+
+  it('el IG solo vale en domicilio: recojo lo ignora', () => {
+    const resolved = resolveCustomerDeliveryChoice({
+      noteAttributes: [{ name: 'delivery_mode', value: 'store_pickup' }],
+      address2: 'RECOJO EN TIENDA - LOS OLIVOS | -12.0599,-77.0519 | @fuseprueba1',
+    });
+    expect(resolved.choice?.deliveryMode).toBe('store_pickup');
+    expect(resolved.customerInstagram).toBeNull();
+  });
+
+  it('tramo 3 inválido → IG null pero las coordenadas persisten', () => {
+    for (const ig of ['fuseprueba1', '@con espacios', '@']) {
+      const resolved = resolveCustomerDeliveryChoice({
+        noteAttributes: NOTAS_DOMICILIO_OLVA,
+        address2: `OLVA - DOMICILIO | -12.5,-77.5 | ${ig}`,
+      });
+      expect(resolved.deliveryLatitude).toBe(-12.5);
+      expect(resolved.deliveryLongitude).toBe(-77.5);
+      expect(resolved.customerInstagram).toBeNull();
+    }
+  });
+});

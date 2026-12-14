@@ -55,6 +55,7 @@ export interface CreateOrderWithLinesInput {
   deliveryAddress2Raw?: string | null;
   deliveryLatitude?: number | null;
   deliveryLongitude?: number | null;
+  customerInstagram?: string | null;
   salesChannel?: string | null;
   sellerName?: string | null;
   lines?: CreateOrderLineInput[];

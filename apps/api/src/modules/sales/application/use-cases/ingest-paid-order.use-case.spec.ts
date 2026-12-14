@@ -529,7 +529,8 @@ describe('IngestPaidOrderUseCase (TDD Suite — Ingesta Idempotente / HU-003)', 
           { name: 'delivery_mode', value: 'home_delivery' },
           { name: 'courier', value: 'olva' },
         ],
-        customerAddress2: 'OLVA - DOMICILIO | -12.059938219964755,-77.0519256591797',
+        customerAddress2:
+          'OLVA - DOMICILIO | -12.059938219964755,-77.0519256591797 | @fuseprueba1',
       });
 
       expect(mockRepo.createOrderWithLines).toHaveBeenCalledWith(
@@ -539,6 +540,7 @@ describe('IngestPaidOrderUseCase (TDD Suite — Ingesta Idempotente / HU-003)', 
           deliveryCourier: 'olva',
           deliveryLatitude: -12.059938219964755,
           deliveryLongitude: -77.0519256591797,
+          customerInstagram: '@fuseprueba1',
           deliveryChoiceConflict: false,
         }),
       );
