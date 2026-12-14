@@ -246,6 +246,37 @@ export function resolveUbigeoFromCatalog(
 
   const entries = (catalog ?? []).filter((e) => normUbigeoText(e.district));
 
+  // Región derivable SOLO desde `city` cuando la provincia no viene declarada:
+  // un alias de distrito de Lima/Callao fija ese departamento; si no, los
+  // departamentos de las entradas que coinciden EXACTO con city en
+  // departamento/provincia/distrito. Sin derivación → null: la rama
+  // addressCard jamás busca a nivel nacional, porque una calle llamada
+  // «El Pedregal» en SJL empataría con el distrito El Pedregal de Caylloma
+  // (Arequipa) y el mapa mandaría el envío a otra región.
+  const poolFromCity = (text: string): OlvaUbigeoEntry[] | null => {
+    if (!text) return null;
+    for (const [alias] of LIMA_DISTRICT_ALIASES) {
+      if (containsWholePhrase(text, alias)) {
+        return entries.filter((e) => {
+          const dep = normUbigeoText(e.department);
+          return dep === 'LIMA' || dep === 'CALLAO';
+        });
+      }
+    }
+    const departments = new Set(
+      entries
+        .filter(
+          (e) =>
+            normUbigeoText(e.department) === text ||
+            normUbigeoText(e.province) === text ||
+            normUbigeoText(e.district) === text,
+        )
+        .map((e) => normUbigeoText(e.department)),
+    );
+    if (departments.size === 0) return null;
+    return entries.filter((e) => departments.has(normUbigeoText(e.department)));
+  };
+
   // A full address is more specific than a possibly generic district field
   // (production #1746: customer_district=Lima, address contains Puente Piedra).
   // Resolve only an unambiguous official district in the stated region; a tie
@@ -257,7 +288,9 @@ export function resolveUbigeoFromCatalog(
             normUbigeoText(e.province) === province ||
             normUbigeoText(e.department) === province,
         )
-      : entries;
+      : city
+        ? (poolFromCity(city) ?? [])
+        : entries;
     // Strip only a trailing segment that merely repeats the stated region.
     // A substantive final segment (as in production #1746) is address evidence
     // and must remain; a one-segment address is never reduced to empty.
@@ -308,11 +341,18 @@ export function resolveUbigeoFromCatalog(
     const pool = province ? entries.filter(matchesRegion) : entries;
     if (pool.length === 0) return null;
 
-    // 5a) Alias inequívoco de distrito (solo en Lima/Callao cuando la región coincide)
-    if (province === 'LIMA' || province === 'CALLAO') {
+    // 5a) Alias inequívoco de distrito (solo en Lima/Callao; sin provincia
+    // declarada, el propio alias fija la región Lima/Callao)
+    if (!province || province === 'LIMA' || province === 'CALLAO') {
+      const aliasPool = province
+        ? pool
+        : pool.filter((e) => {
+            const dep = normUbigeoText(e.department);
+            return dep === 'LIMA' || dep === 'CALLAO';
+          });
       for (const [alias, canonical] of LIMA_DISTRICT_ALIASES) {
         if (containsWholePhrase(city, alias)) {
-          const hit = only(pool.filter(matchesDistrict(canonical)));
+          const hit = only(aliasPool.filter(matchesDistrict(canonical)));
           if (hit) return hit;
         }
       }

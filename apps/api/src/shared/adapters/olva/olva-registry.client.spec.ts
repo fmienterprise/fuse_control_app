@@ -154,6 +154,36 @@ describe('resolveUbigeoFromCatalog — ubigeo REAL del catálogo de Olva (nunca 
     expect(hit?.district).toBe('LIMA');
     expect(hit?.ubigeo_code).toBe('150101');
   });
+
+  it('calle «El Pedregal» en SJL resuelve a San Juan de Lurigancho, jamás al distrito El Pedregal de Caylloma', () => {
+    const catalog = [
+      ...REAL_CATALOG,
+      { ubigeo_code: '040520', department: 'AREQUIPA', province: 'CAYLLOMA', district: 'EL PEDREGAL', ubigeo_id: '9991' },
+      { ubigeo_code: '150132', department: 'LIMA', province: 'LIMA', district: 'SAN JUAN DE LURIGANCHO', ubigeo_id: '9992' },
+    ];
+
+    const hit = resolveUbigeoFromCatalog(catalog, {
+      addressCard: 'Jiron El Pedregal 459 Estacion Sancarlos, SJL',
+      city: 'SJL',
+    });
+
+    expect(hit?.district).toBe('SAN JUAN DE LURIGANCHO');
+    expect(hit?.ubigeo_code).toBe('150132');
+  });
+
+  it('city ambigua sin provincia + calle homónima a un distrito → null (jamás búsqueda nacional por la calle)', () => {
+    const catalog = [
+      ...REAL_CATALOG,
+      { ubigeo_code: '040520', department: 'AREQUIPA', province: 'CAYLLOMA', district: 'EL PEDREGAL', ubigeo_id: '9991' },
+    ];
+
+    expect(
+      resolveUbigeoFromCatalog(catalog, {
+        addressCard: 'Jiron El Pedregal 459',
+        city: 'SAN ANTONIO',
+      }),
+    ).toBeNull();
+  });
 });
 
 describe('OlvaRegistryClient.quoteViaRegistry — parámetros reales de cotización', () => {
