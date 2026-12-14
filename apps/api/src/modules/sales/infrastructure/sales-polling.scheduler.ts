@@ -252,6 +252,8 @@ export class SalesPollingScheduler {
           deliveryMethodType,
           noteAttributes: order.noteAttributes ?? null,
           customerAddress2: order.shippingAddress?.address2 ?? null,
+          customerDistrict: order.shippingAddress?.city ?? null,
+          customerProvince: order.shippingAddress?.province ?? null,
           shippingPricePen: shippingPrice,
           // Fecha de compra real de Shopify (campo createdAt del GraphQL)
           shopifyCreatedAt: order.createdAt || null,

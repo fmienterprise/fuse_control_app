@@ -192,4 +192,22 @@ describe('SalesPollingScheduler (HU-004 — descuentos reales en el poller)', ()
       (orderNode as any).closedAt = null;
     }
   });
+
+  it('pasa la provincia y el distrito de shippingAddress como customerProvince/customerDistrict', async () => {
+    orderNode.shippingAddress.city = 'Cerro Colorado';
+    orderNode.shippingAddress.province = 'Arequipa';
+    try {
+      await scheduler.pollRecentOrders();
+
+      expect(ingest.execute).toHaveBeenCalledWith(
+        expect.objectContaining({
+          customerProvince: 'Arequipa',
+          customerDistrict: 'Cerro Colorado',
+        }),
+      );
+    } finally {
+      orderNode.shippingAddress.city = '';
+      orderNode.shippingAddress.province = '';
+    }
+  });
 });
