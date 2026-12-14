@@ -797,16 +797,27 @@ function historyActor(who: string): string {
   return HISTORY_ACTOR_LABELS[who] || who;
 }
 
-function modalidadLabel(order: OrderRecord): string {
+function modalidadLabel(order: OrderRecord, destinationProvince?: string | null): string {
   if (isPickupDocumentType(order.documentTypeId)) return 'Recojo en Tienda (S/ 0)';
   // Misma etiqueta que en Shopify: fuera de Lima/Callao es "Envío a Provincia"
   // (variante 454 o provincia del cliente), no "a Lima". El carrier NO manda:
   // se persiste ('shalom'/'olva') al emitir la guía, así que una venta BSale
   // a provincia con guía salía "Envío a Lima" si el carrier decidía.
-  const province = order.customerProvince?.trim() ?? '';
+  // La provincia del cliente puede venir vacía (ventas BSale sin provincia
+  // registrada, variante null): ahí manda el departamento destino confirmado
+  // en el flujo de envío (agencia asignada), si no una venta a Arequipa con
+  // guía Shalom salía "Envío a Lima" en esta misma vista.
+  const provinceCandidates = [
+    order.customerProvince,
+    order.deliveryBranchDepartment,
+    destinationProvince,
+  ];
   const isProvincia =
     order.shippingServiceVariantId === 454 ||
-    (province !== '' && province.toLowerCase() !== 'lima' && province.toLowerCase() !== 'callao');
+    provinceCandidates.some((p) => {
+      const v = (p ?? '').trim().toLowerCase();
+      return v !== '' && v !== 'lima' && v !== 'callao';
+    });
   return isProvincia ? 'Envío a Provincia' : 'Envío a Lima';
 }
 
@@ -4143,7 +4154,17 @@ export default function SalesViewPage() {
                     </span>
                   ) : null}
                   <p className="text-[11px] text-op-muted mt-0.5">
-                    {isDirectStore ? 'Sin flujo de envío' : modalidadLabel(order)}
+                    {isDirectStore
+                      ? 'Sin flujo de envío'
+                      : modalidadLabel(
+                          order,
+                          shipment?.destinationProvince ||
+                            shipment?.deliveryBranchDepartment ||
+                            (shipment?.destinationAgencyId
+                              ? SHALOM_DEST_AGENCIES.find((a) => a.id === shipment.destinationAgencyId)
+                                  ?.department ?? null
+                              : null),
+                        )}
                   </p>
                 </div>
                 {!isDirectStore && !isRecojo ? (

@@ -60,6 +60,9 @@ export interface OrderRecord extends Omit<SalesOrderStatusInput, 'shopifyOrderId
   customerCarrierHint?: string | null;
   /** Provincia del cliente devuelta por GET /api/sales/orders. */
   customerProvince?: string | null;
+  customerDistrict?: string | null;
+  /** Departamento de la agencia elegida (P2) devuelto por GET /api/sales/orders. */
+  deliveryBranchDepartment?: string | null;
   sellerId?: number | null;
   /** T16 — canal de venta (WEB/REDES/TIENDA). */
   salesChannel?: string | null;
@@ -871,12 +874,21 @@ function renderModalityBadge(order: OrderRecord, compact = false) {
   // variante. El carrier NO manda: se persiste ('shalom'/'olva') al emitir la
   // guía, así que una venta BSale a provincia con guía salía "Envío a Lima".
   // Misma regla que modalidadLabel en el detalle (/sales/view).
-  const province = order.customerProvince?.trim() ?? '';
+  const district = order.customerDistrict?.trim() ?? '';
+  const provinceCandidates = [
+    order.customerProvince,
+    order.deliveryBranchDepartment,
+    // Ventas BSale sin provincia grabada: el distrito guarda la ruta compuesta
+    // "Departamento / Provincia / Distrito / ..." (la misma que resuelve el
+    // mapper de envíos); el primer segmento es el departamento destino.
+    district.includes(' / ') ? district.split(' / ')[0] : '',
+  ];
   const isProvincia =
     order.shippingServiceVariantId === 454 ||
-    (province !== '' &&
-      province.toLowerCase() !== 'lima' &&
-      province.toLowerCase() !== 'callao');
+    provinceCandidates.some((p) => {
+      const v = (p ?? '').trim().toLowerCase();
+      return v !== '' && v !== 'lima' && v !== 'callao';
+    });
   const label = compact
     ? isProvincia
       ? 'Envío Provincia'
