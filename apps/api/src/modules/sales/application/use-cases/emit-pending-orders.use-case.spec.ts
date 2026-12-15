@@ -153,6 +153,40 @@ describe('EmitPendingOrdersUseCase (TDD Suite — HU-004 emisión automática BS
     );
   });
 
+  it('línea de flete sintética en el journal: emite un solo flete 453 y totaliza S/ 171 igual que sin ella', async () => {
+    orders = [
+      {
+        ...baseOrder(),
+        lines: [
+          ...baseOrder().lines,
+          {
+            id: 'line-uuid-ship',
+            shopifyVariantId: 'shipping-453',
+            bsaleVariantId: 453,
+            quantity: 1,
+            shopifyUnitPricePen: '12.00',
+            allocatedDiscountPen: '0.00',
+            isShippingService: true,
+          },
+        ],
+      },
+    ];
+    wireInMemoryRepo();
+
+    const result = await useCase.execute(actor);
+
+    expect(result.emitted).toBe(1);
+    expect(mockErp.emitSalesDocument).toHaveBeenCalledTimes(1);
+    const doc = (mockErp.emitSalesDocument as jest.Mock).mock.calls[0][0];
+    expect(doc.totalAmountPen).toBe(171);
+    expect(doc.details.filter((d: any) => d.variantId === 453)).toHaveLength(1);
+    expect(doc.details).toHaveLength(2);
+    const computedIds = (mockRepo.persistComputedLines as jest.Mock).mock.calls.flatMap(
+      (c: any) => c[1].map((v: any) => v.lineId),
+    );
+    expect(computedIds).not.toContain('line-uuid-ship');
+  });
+
   it('emite el documento vía IErpPort y completa la orden con el bsaleDocumentId devuelto', async () => {
     const result = await useCase.execute(actor);
 

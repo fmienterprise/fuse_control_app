@@ -29,6 +29,8 @@ export interface EmissionLine {
   /** Prisma Decimal | string | number */
   shopifyUnitPricePen: any;
   allocatedDiscountPen: any;
+  /** Línea sintética de flete (ingesta Shopify): la emisión la salta; el flete se agrega desde shippingServiceVariantId. */
+  isShippingService?: boolean;
 }
 
 export interface EmissionOrder {
@@ -1157,7 +1159,8 @@ export class EmitPendingOrdersUseCase {
     // Resolución por SKU a través de la capa de mapeo: si algo falta, se
     // refresca el catálogo desde la instancia configurada y se reintenta UNA
     // vez; si sigue faltando → revisión honesta (nunca se inventa un id).
-    const unresolved = (line: EmissionLine) => !(Number(mapping?.[line.shopifyVariantId]) > 0);
+    const unresolved = (line: EmissionLine) =>
+      !line.isShippingService && !(Number(mapping?.[line.shopifyVariantId]) > 0);
     if (order.lines.some(unresolved) && this.catalogDiscovery) {
       try {
         await this.catalogDiscovery.refreshVariantMappings();
@@ -1181,6 +1184,10 @@ export class EmitPendingOrdersUseCase {
     let totalCents = 0;
 
     for (const line of order.lines) {
+      // Línea sintética de flete: no es producto (sin mapping usable) y su
+      // monto ya viene en grossTotalPen; el flete se agrega una sola vez
+      // desde shippingServiceVariantId (abajo), no desde el journal.
+      if (line.isShippingService) continue;
       const bsaleVariantId =
         Number(mapping?.[line.shopifyVariantId]) > 0
           ? Number(mapping[line.shopifyVariantId])

@@ -307,7 +307,27 @@ export class IngestPaidOrderUseCase {
       deliveryRegion: resolvedChoice.deliveryRegion,
       customerCarrierHint: deliveryChoiceCarrierHint(choice),
       // Imagen real del producto por línea (null explícito cuando Shopify no tiene imagen)
-      lines: payload.lineItems.map((l) => ({ ...l, imageUrl: l.imageUrl ?? null })),
+      lines: [
+        ...payload.lineItems.map((l) => ({ ...l, imageUrl: l.imageUrl ?? null })),
+        // Flete explícito: la vista jamás infiere el pago del total, así que
+        // sin esta línea el pedido se ve "Envío no pagado" aunque Shopify sí
+        // cobró el flete. S/ 0.00 = envío gratis (gratis desde S/ 500).
+        // La emisión la salta y agrega el flete una sola vez desde
+        // shippingServiceVariantId: sin doble cargo.
+        ...(documentTypeId === BsaleDocumentType.ENVIO && shippingServiceVariantId != null
+          ? [
+              {
+                shopifyVariantId: `shipping-${shippingServiceVariantId}`,
+                bsaleVariantId: shippingServiceVariantId,
+                quantity: 1,
+                unitPricePen: payload.shippingPricePen || '0.00',
+                discountPen: '0.00',
+                isShippingService: true,
+                imageUrl: null,
+              },
+            ]
+          : []),
+      ],
     });
 
     await this.persistShopifyNote(created.id, payload.shopifyNote);

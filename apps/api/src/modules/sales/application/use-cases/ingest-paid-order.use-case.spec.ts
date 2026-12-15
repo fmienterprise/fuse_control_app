@@ -135,6 +135,11 @@ describe('IngestPaidOrderUseCase (TDD Suite — Ingesta Idempotente / HU-003)', 
             shopifyVariantId: '49085196468325',
             imageUrl: null,
           }),
+          // Línea sintética de flete (orden envío): no es línea de producto.
+          expect.objectContaining({
+            shopifyVariantId: 'shipping-453',
+            isShippingService: true,
+          }),
         ],
       }),
     );
@@ -624,6 +629,80 @@ describe('IngestPaidOrderUseCase (TDD Suite — Ingesta Idempotente / HU-003)', 
           deliveryLongitude: null,
         }),
       );
+    });
+
+    it('envío pagado: la ingesta agrega la línea sintética de flete con el precio de Shopify', async () => {
+      mockRepo.findByShopifyOrderId.mockResolvedValueOnce(null);
+      mockRepo.createOrderWithLines.mockResolvedValueOnce({ id: 'journal-flete' });
+
+      await useCase.execute({ ...samplePaidOrder });
+
+      const lines = (mockRepo.createOrderWithLines.mock.calls[0][0] as any).lines;
+      expect(lines).toHaveLength(2);
+      expect(lines).toContainEqual(
+        expect.objectContaining({
+          isShippingService: true,
+          bsaleVariantId: 453,
+          quantity: 1,
+          unitPricePen: '12.00',
+        }),
+      );
+      expect(lines[0]).toMatchObject({ shopifyVariantId: '49085196468324' });
+      expect(lines[0].isShippingService).not.toBe(true);
+    });
+
+    it('envío gratis: línea de flete presente en S/ 0.00 (la UI no debe decir "no pagado")', async () => {
+      mockRepo.findByShopifyOrderId.mockResolvedValueOnce(null);
+      mockRepo.createOrderWithLines.mockResolvedValueOnce({ id: 'journal-flete-gratis' });
+
+      await useCase.execute({
+        ...samplePaidOrder,
+        totalPricePen: '159.00',
+        shippingPricePen: '0.00',
+      });
+
+      const lines = (mockRepo.createOrderWithLines.mock.calls[0][0] as any).lines;
+      expect(lines).toContainEqual(
+        expect.objectContaining({
+          isShippingService: true,
+          bsaleVariantId: 453,
+          unitPricePen: '0.00',
+        }),
+      );
+    });
+
+    it('provincia: la línea de flete usa variante 454 y el precio de provincia', async () => {
+      mockRepo.findByShopifyOrderId.mockResolvedValueOnce(null);
+      mockRepo.createOrderWithLines.mockResolvedValueOnce({ id: 'journal-flete-prov' });
+
+      await useCase.execute({
+        ...samplePaidOrder,
+        shippingTitle: 'ENVIO PROVINCIA',
+        shippingPricePen: '17.00',
+        totalPricePen: '176.00',
+      });
+
+      const lines = (mockRepo.createOrderWithLines.mock.calls[0][0] as any).lines;
+      expect(lines).toContainEqual(
+        expect.objectContaining({
+          isShippingService: true,
+          bsaleVariantId: 454,
+          unitPricePen: '17.00',
+        }),
+      );
+    });
+
+    it('recojo 49: sin línea de flete aunque el payload traiga precio de envío', async () => {
+      mockRepo.findByShopifyOrderId.mockResolvedValueOnce(null);
+      mockRepo.createOrderWithLines.mockResolvedValueOnce({ id: 'journal-recojo-sin-flete' });
+
+      await useCase.execute({
+        ...samplePaidOrder,
+        noteAttributes: [{ name: 'delivery_mode', value: 'store_pickup' }],
+      });
+
+      const lines = (mockRepo.createOrderWithLines.mock.calls[0][0] as any).lines;
+      expect(lines.some((l: any) => l.isShippingService === true)).toBe(false);
     });
 
     it('P3: Address2 estricto manda cuando no hay atributos P2', async () => {
