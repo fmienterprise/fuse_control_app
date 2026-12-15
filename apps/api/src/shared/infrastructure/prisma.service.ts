@@ -49,6 +49,8 @@ export const ADD_ONLY_SCHEMA_DDL: readonly string[] = [
      ADD COLUMN IF NOT EXISTS delivery_latitude DOUBLE PRECISION,
      ADD COLUMN IF NOT EXISTS delivery_longitude DOUBLE PRECISION,
      ADD COLUMN IF NOT EXISTS customer_instagram TEXT,
+     ADD COLUMN IF NOT EXISTS delivery_zip TEXT,
+     ADD COLUMN IF NOT EXISTS delivery_region TEXT,
      ADD COLUMN IF NOT EXISTS "responsibleName" TEXT,
      ADD COLUMN IF NOT EXISTS "responsibleAt" TIMESTAMP(3)`,
   `ALTER TABLE inventory_snapshots

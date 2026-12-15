@@ -546,6 +546,62 @@ describe('IngestPaidOrderUseCase (TDD Suite — Ingesta Idempotente / HU-003)', 
       );
     });
 
+    it('Claves limpias del tema: customer_instagram, delivery_zip y delivery_region se persisten', async () => {
+      mockRepo.findByShopifyOrderId.mockResolvedValueOnce(null);
+      mockRepo.createOrderWithLines.mockResolvedValueOnce({ id: 'journal-claves' });
+
+      await useCase.execute({
+        ...samplePaidOrder,
+        shippingTitle: 'LIMA Y CALLAO',
+        noteAttributes: [
+          { name: 'delivery_mode', value: 'home_delivery' },
+          { name: 'courier', value: 'olva' },
+          { name: 'delivery_address2_exact', value: 'OLVA - DOMICILIO' },
+          { name: 'delivery_district', value: 'Surquillo' },
+          { name: 'customer_instagram', value: '@mery.ig' },
+          { name: 'delivery_zip', value: '000000' },
+          { name: 'delivery_region', value: 'PE-LMA' },
+        ],
+        customerAddress2: 'OLVA - DOMICILIO',
+      });
+
+      expect(mockRepo.createOrderWithLines).toHaveBeenCalledWith(
+        expect.objectContaining({
+          deliveryMode: 'home_delivery',
+          customerInstagram: '@mery.ig',
+          deliveryZip: '000000',
+          deliveryRegion: 'PE-LMA',
+        }),
+      );
+    });
+
+    it('Claves limpias vacías: se persisten como null, sin error', async () => {
+      mockRepo.findByShopifyOrderId.mockResolvedValueOnce(null);
+      mockRepo.createOrderWithLines.mockResolvedValueOnce({ id: 'journal-claves-vacias' });
+
+      await useCase.execute({
+        ...samplePaidOrder,
+        shippingTitle: 'LIMA Y CALLAO',
+        noteAttributes: [
+          { name: 'delivery_mode', value: 'home_delivery' },
+          { name: 'courier', value: 'olva' },
+          { name: 'customer_instagram', value: '' },
+          { name: 'delivery_zip', value: '' },
+          { name: 'delivery_region', value: '' },
+        ],
+        customerAddress2: 'OLVA - DOMICILIO',
+      });
+
+      expect(mockRepo.createOrderWithLines).toHaveBeenCalledWith(
+        expect.objectContaining({
+          deliveryMode: 'home_delivery',
+          customerInstagram: null,
+          deliveryZip: null,
+          deliveryRegion: null,
+        }),
+      );
+    });
+
     it('Domicilio sin pin: coordenadas null en la persistencia', async () => {
       mockRepo.findByShopifyOrderId.mockResolvedValueOnce(null);
       mockRepo.createOrderWithLines.mockResolvedValueOnce({ id: 'journal-sinpin' });

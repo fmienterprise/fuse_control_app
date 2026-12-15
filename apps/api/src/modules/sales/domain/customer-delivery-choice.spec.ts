@@ -362,3 +362,121 @@ describe('Instagram en domicilio — tercer tramo opcional de Address2', () => {
     }
   });
 });
+
+describe('Claves limpias del tema — customer_instagram / delivery_zip / delivery_region', () => {
+  it('domicilio: las tres claves viajan junto a delivery_mode/district y se resuelven', () => {
+    const resolved = resolveCustomerDeliveryChoice({
+      noteAttributes: [
+        { name: 'delivery_mode', value: 'home_delivery' },
+        { name: 'courier', value: 'olva' },
+        { name: 'delivery_address2_exact', value: 'OLVA - DOMICILIO' },
+        { name: 'delivery_district', value: 'Surquillo' },
+        { name: 'customer_instagram', value: '@mery.ig' },
+        { name: 'delivery_zip', value: '000000' },
+        { name: 'delivery_region', value: 'PE-LMA' },
+      ],
+      address2: 'OLVA - DOMICILIO',
+    });
+    expect(resolved.choice?.deliveryMode).toBe('home_delivery');
+    expect(resolved.customerInstagram).toBe('@mery.ig');
+    expect(resolved.deliveryZip).toBe('000000');
+    expect(resolved.deliveryRegion).toBe('PE-LMA');
+    expect(resolved.deliveryLatitude).toBeNull();
+  });
+
+  it('customer_instagram manda sobre el tramo 3 de Address2 y sobre instagram_user', () => {
+    const resolved = resolveCustomerDeliveryChoice({
+      noteAttributes: [
+        { name: 'delivery_mode', value: 'home_delivery' },
+        { name: 'courier', value: 'olva' },
+        { name: 'customer_instagram', value: '@limpia' },
+        { name: 'instagram_user', value: '@respaldo' },
+      ],
+      address2: 'OLVA - DOMICILIO | -12.5,-77.5 | @deladdress2',
+    });
+    expect(resolved.customerInstagram).toBe('@limpia');
+  });
+
+  it('customer_instagram inválido se ignora y cae al respaldo instagram_user', () => {
+    const resolved = resolveCustomerDeliveryChoice({
+      noteAttributes: [
+        { name: 'delivery_mode', value: 'home_delivery' },
+        { name: 'courier', value: 'olva' },
+        { name: 'customer_instagram', value: '@con espacios' },
+        { name: 'instagram_user', value: '@respaldo' },
+      ],
+      address2: 'OLVA - DOMICILIO',
+    });
+    expect(resolved.customerInstagram).toBe('@respaldo');
+  });
+
+  it('claves vacías → null, sin error', () => {
+    const resolved = resolveCustomerDeliveryChoice({
+      noteAttributes: [
+        { name: 'delivery_mode', value: 'home_delivery' },
+        { name: 'courier', value: 'olva' },
+        { name: 'customer_instagram', value: '' },
+        { name: 'delivery_zip', value: '' },
+        { name: 'delivery_region', value: '' },
+      ],
+      address2: 'OLVA - DOMICILIO',
+    });
+    expect(resolved.customerInstagram).toBeNull();
+    expect(resolved.deliveryZip).toBeNull();
+    expect(resolved.deliveryRegion).toBeNull();
+  });
+
+  it('agencia: CP real de la agencia y su región se persisten', () => {
+    const resolved = resolveCustomerDeliveryChoice({
+      noteAttributes: [
+        { name: 'delivery_mode', value: 'courier_branch' },
+        { name: 'courier', value: 'shalom' },
+        { name: 'branch_id', value: '175' },
+        { name: 'delivery_zip', value: '04001' },
+        { name: 'delivery_region', value: 'PE-ARE' },
+      ],
+      address2: null,
+    });
+    expect(resolved.choice?.deliveryMode).toBe('courier_branch');
+    expect(resolved.deliveryZip).toBe('04001');
+    expect(resolved.deliveryRegion).toBe('PE-ARE');
+  });
+
+  it('retiro: zip vacío → null; región PE-LMA se persiste', () => {
+    const resolved = resolveCustomerDeliveryChoice({
+      noteAttributes: [
+        { name: 'delivery_mode', value: 'store_pickup' },
+        { name: 'delivery_zip', value: '' },
+        { name: 'delivery_region', value: 'PE-LMA' },
+      ],
+      address2: 'RECOJO EN TIENDA - LOS OLIVOS',
+    });
+    expect(resolved.choice?.deliveryMode).toBe('store_pickup');
+    expect(resolved.deliveryZip).toBeNull();
+    expect(resolved.deliveryRegion).toBe('PE-LMA');
+  });
+
+  it('customer_instagram aplica en cualquier modo (clave limpia del tema)', () => {
+    const resolved = resolveCustomerDeliveryChoice({
+      noteAttributes: [
+        { name: 'delivery_mode', value: 'store_pickup' },
+        { name: 'customer_instagram', value: '@para.recojo' },
+      ],
+      address2: 'RECOJO EN TIENDA - LOS OLIVOS',
+    });
+    expect(resolved.customerInstagram).toBe('@para.recojo');
+  });
+
+  it('regresión: sin claves nuevas, zip/región null y el IG sigue saliendo del tramo 3', () => {
+    const resolved = resolveCustomerDeliveryChoice({
+      noteAttributes: [
+        { name: 'delivery_mode', value: 'home_delivery' },
+        { name: 'courier', value: 'olva' },
+      ],
+      address2: 'OLVA - DOMICILIO | -12.5,-77.5 | @fuseprueba1',
+    });
+    expect(resolved.customerInstagram).toBe('@fuseprueba1');
+    expect(resolved.deliveryZip).toBeNull();
+    expect(resolved.deliveryRegion).toBeNull();
+  });
+});

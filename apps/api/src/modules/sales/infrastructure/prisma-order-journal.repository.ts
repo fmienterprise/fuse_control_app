@@ -149,7 +149,8 @@ export class PrismaOrderJournalRepository
       const contactRows: any[] = await this.prisma.$queryRaw`
         SELECT id, customer_phone, customer_address, customer_district, customer_carrier_hint,
                delivery_mode, delivery_courier, delivery_branch_id, delivery_branch_name,
-               delivery_latitude, delivery_longitude
+               delivery_latitude, delivery_longitude, customer_instagram,
+               delivery_zip, delivery_region
           FROM orders_journal
          WHERE id IN (${idList})
       `;
@@ -168,6 +169,9 @@ export class PrismaOrderJournalRepository
           deliveryBranchName: contact?.delivery_branch_name ?? null,
           deliveryLatitude: contact?.delivery_latitude ?? null,
           deliveryLongitude: contact?.delivery_longitude ?? null,
+          customerInstagram: contact?.customer_instagram ?? null,
+          deliveryZip: contact?.delivery_zip ?? null,
+          deliveryRegion: contact?.delivery_region ?? null,
         };
       });
     } catch {
@@ -408,6 +412,8 @@ export class PrismaOrderJournalRepository
       data.deliveryLatitude,
       data.deliveryLongitude,
       data.customerInstagram,
+      data.deliveryZip,
+      data.deliveryRegion,
       data.customerCarrierHint,
     ];
     if (deliveryFields.some((value) => value !== undefined)) {
@@ -426,6 +432,8 @@ export class PrismaOrderJournalRepository
                delivery_latitude = ${data.deliveryLatitude ?? null},
                delivery_longitude = ${data.deliveryLongitude ?? null},
                customer_instagram = ${data.customerInstagram ?? null},
+               delivery_zip = ${data.deliveryZip ?? null},
+               delivery_region = ${data.deliveryRegion ?? null},
                customer_carrier_hint = COALESCE(customer_carrier_hint, NULLIF(${data.customerCarrierHint ?? null}, ''))
          WHERE id = ${created.id}::uuid
       `;

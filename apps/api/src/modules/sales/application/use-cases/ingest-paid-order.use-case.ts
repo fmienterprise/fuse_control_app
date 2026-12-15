@@ -303,6 +303,8 @@ export class IngestPaidOrderUseCase {
       deliveryLatitude: resolvedChoice.deliveryLatitude,
       deliveryLongitude: resolvedChoice.deliveryLongitude,
       customerInstagram: resolvedChoice.customerInstagram,
+      deliveryZip: resolvedChoice.deliveryZip,
+      deliveryRegion: resolvedChoice.deliveryRegion,
       customerCarrierHint: deliveryChoiceCarrierHint(choice),
       // Imagen real del producto por línea (null explícito cuando Shopify no tiene imagen)
       lines: payload.lineItems.map((l) => ({ ...l, imageUrl: l.imageUrl ?? null })),

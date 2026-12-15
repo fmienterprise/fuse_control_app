@@ -49,11 +49,23 @@ export interface ResolvedCustomerDeliveryChoice {
   deliveryLatitude: number | null;
   deliveryLongitude: number | null;
   /**
-   * Instagram del cliente para coordinar la entrega (solo domicilio):
-   * tercer tramo opcional de Address2 (`| @handle`) o, como respaldo, el
-   * atributo `instagram_user` del pedido. Null si no lo dejó.
+   * Instagram del cliente para coordinar la entrega. Precedencia: atributo
+   * limpio `customer_instagram` del tema (cualquier modo) > tercer tramo de
+   * Address2 (`| @handle`, solo domicilio) > respaldo `instagram_user`
+   * (solo domicilio). Null si no lo dejó.
    */
   customerInstagram: string | null;
+  /**
+   * CP de envío del tema (`delivery_zip`): domicilio `000000`, agencia el CP
+   * real o vacío, retiro vacío. Vacío → null, sin error.
+   */
+  deliveryZip: string | null;
+  /**
+   * Región de entrega del tema (`delivery_region`, código `PE-xxx`):
+   * domicilio la elegida, agencia la de la agencia, retiro `PE-LMA`.
+   * Vacío → null, sin error.
+   */
+  deliveryRegion: string | null;
 }
 
 export type NoteAttributesInput =
@@ -235,10 +247,19 @@ function parseAddress2Instagram(raw: string | null | undefined): string | null {
   return match ? `@${match[1]}` : null;
 }
 
+function cleanInstagramHandle(raw: string | undefined): string | null {
+  const handle = cleanText(raw).replace(/^@/, '');
+  return /^[A-Za-z0-9._]{1,30}$/.test(handle) ? `@${handle}` : null;
+}
+
 /** Respaldo: atributo `instagram_user` del pedido (mismo valor que el tramo 3). */
 function parseInstagramAttribute(attrs: NoteAttributesInput): string | null {
-  const handle = cleanText(attributesToMap(attrs).get('instagram_user')).replace(/^@/, '');
-  return /^[A-Za-z0-9._]{1,30}$/.test(handle) ? `@${handle}` : null;
+  return cleanInstagramHandle(attributesToMap(attrs).get('instagram_user'));
+}
+
+/** Clave limpia del tema: atributo `customer_instagram` (con @ o vacío). */
+function parseCustomerInstagramAttribute(attrs: NoteAttributesInput): string | null {
+  return cleanInstagramHandle(attributesToMap(attrs).get('customer_instagram'));
 }
 
 function contradicts(
@@ -287,6 +308,13 @@ export function resolveCustomerDeliveryChoice(input: {
       ? contradicts(fromNotes, fromAddress2)
       : false;
 
+  // Claves limpias del tema (aditivas): se leen directo de los atributos,
+  // con o sin elección P2/P3. Vacío → null, sin error.
+  const customerInstagramAttr = parseCustomerInstagramAttribute(input.noteAttributes);
+  const attrMap = attributesToMap(input.noteAttributes);
+  const deliveryZip = cleanText(attrMap.get('delivery_zip')) || null;
+  const deliveryRegion = cleanText(attrMap.get('delivery_region')) || null;
+
   if (!base) {
     return {
       choice: null,
@@ -295,7 +323,9 @@ export function resolveCustomerDeliveryChoice(input: {
       rawAddress2,
       deliveryLatitude: null,
       deliveryLongitude: null,
-      customerInstagram: null,
+      customerInstagram: customerInstagramAttr,
+      deliveryZip,
+      deliveryRegion,
     };
   }
 
@@ -328,14 +358,16 @@ export function resolveCustomerDeliveryChoice(input: {
       ? parseAddress2PinCoordinates(input.address2)
       : null;
 
-  // Instagram: tramo 3 de Address2 (solo si Address2 también dice domicilio)
-  // con respaldo en el atributo `instagram_user`. Solo domicilio efectivo.
+  // Instagram: la clave limpia `customer_instagram` (cualquier modo) manda;
+  // si no viene, tramo 3 de Address2 (solo si Address2 también dice
+  // domicilio) con respaldo en `instagram_user`. Esos dos, solo domicilio.
   const customerInstagram =
-    choice.deliveryMode === 'home_delivery'
+    customerInstagramAttr ??
+    (choice.deliveryMode === 'home_delivery'
       ? ((fromAddress2?.deliveryMode === 'home_delivery'
           ? parseAddress2Instagram(input.address2)
           : null) ?? parseInstagramAttribute(input.noteAttributes))
-      : null;
+      : null);
 
   return {
     choice,
@@ -345,6 +377,8 @@ export function resolveCustomerDeliveryChoice(input: {
     deliveryLatitude: pin?.latitude ?? null,
     deliveryLongitude: pin?.longitude ?? null,
     customerInstagram,
+    deliveryZip,
+    deliveryRegion,
   };
 }
 

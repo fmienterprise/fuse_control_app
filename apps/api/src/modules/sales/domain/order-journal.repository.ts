@@ -56,6 +56,8 @@ export interface CreateOrderWithLinesInput {
   deliveryLatitude?: number | null;
   deliveryLongitude?: number | null;
   customerInstagram?: string | null;
+  deliveryZip?: string | null;
+  deliveryRegion?: string | null;
   salesChannel?: string | null;
   sellerName?: string | null;
   lines?: CreateOrderLineInput[];
