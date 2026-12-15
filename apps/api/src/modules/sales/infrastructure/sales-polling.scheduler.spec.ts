@@ -210,4 +210,49 @@ describe('SalesPollingScheduler (HU-004 — descuentos reales en el poller)', ()
       orderNode.shippingAddress.province = '';
     }
   });
+
+  it('sin noteAttributes en GraphQL: lee los atributos por REST solo para la orden nueva', async () => {
+    global.fetch = jest.fn(async (url: any) => {
+      const u = String(url);
+      if (u.includes('/admin/oauth/access_token')) {
+        return { ok: true, json: async () => ({ access_token: 'tok-1', expires_in: 3600 }) } as any;
+      }
+      if (u.includes('graphql.json')) {
+        return {
+          ok: true,
+          json: async () => ({ data: { orders: { nodes: [orderNode] } } }),
+        } as any;
+      }
+      if (u.includes('/admin/api/2026-10/orders/6190482190.json')) {
+        return {
+          ok: true,
+          json: async () => ({
+            order: {
+              note_attributes: [
+                { name: 'delivery_mode', value: 'home_delivery' },
+                { name: 'courier', value: 'olva' },
+              ],
+            },
+          }),
+        } as any;
+      }
+      throw new Error(`Fetch inesperado en el test: ${u}`);
+    }) as any;
+
+    await scheduler.pollRecentOrders();
+
+    expect(ingest.execute).toHaveBeenCalledWith(
+      expect.objectContaining({
+        noteAttributes: expect.arrayContaining([
+          expect.objectContaining({ name: 'delivery_mode', value: 'home_delivery' }),
+          expect.objectContaining({ name: 'courier', value: 'olva' }),
+        ]),
+      }),
+    );
+
+    const gqlCall = (global.fetch as jest.Mock).mock.calls.find((call) =>
+      String(call[0]).includes('graphql.json'),
+    );
+    expect(String(gqlCall![1].body)).not.toContain('noteAttributes');
+  });
 });

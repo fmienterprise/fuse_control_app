@@ -42,6 +42,41 @@ export class SalesPollingScheduler {
     });
   }
 
+  /**
+   * Atributos de carrito (`note_attributes`: delivery_mode, courier,
+   * instagram_user…) vía REST Admin. La GraphQL 2026-10 eliminó
+   * `Order.noteAttributes`: con ese campo la query del ciclo devolvía
+   * `errors` y cero órdenes en silencio (ninguna orden Shopify se ingesta
+   * desde el deploy que lo introdujo; verificado en vivo 2026-12-15).
+   * Solo se llama para órdenes que van a ingerirse.
+   */
+  private async fetchNoteAttributes(
+    shop: string,
+    token: string,
+    numericOrderId: string,
+  ): Promise<Array<{ name: string; value: string }> | null> {
+    try {
+      const res = await fetch(
+        `https://${shop}/admin/api/2026-10/orders/${numericOrderId}.json`,
+        { headers: { 'X-Shopify-Access-Token': token } },
+      );
+      if (!res.ok) return null;
+      const body: any = await res.json();
+      const attrs = Array.isArray(body?.order?.note_attributes)
+        ? body.order.note_attributes
+        : [];
+      const mapped = attrs
+        .map((a: any) => ({
+          name: String(a?.name ?? '').trim(),
+          value: String(a?.value ?? ''),
+        }))
+        .filter((a: { name: string }) => a.name.length > 0);
+      return mapped.length > 0 ? mapped : null;
+    } catch {
+      return null;
+    }
+  }
+
   // Polling de órdenes pagadas recientes
   async pollRecentOrders(): Promise<{ totalFetched: number; newOrdersIngested: number }> {
     if (this.isPolling) {
@@ -74,10 +109,6 @@ export class SalesPollingScheduler {
                 shopMoney {
                   amount
                 }
-              }
-              noteAttributes {
-                name
-                value
               }
               shippingAddress {
                 firstName
@@ -235,6 +266,14 @@ export class SalesPollingScheduler {
           imageUrl: li.image?.url || null,
         }));
 
+        // Atributos de carrito (P2/P3/IG): ya no vienen en la query GraphQL.
+        // Solo se piden por REST cuando la orden va a ingerirse (nueva o
+        // corrección de modalidad); los duplicados ya salieron arriba.
+        let noteAttributes = (order as any).noteAttributes ?? null;
+        if (!noteAttributes && (!existing || needsModalityCorrection)) {
+          noteAttributes = await this.fetchNoteAttributes(shop, token, rawNumericId);
+        }
+
         const result = await this.ingestUseCase.execute({
           shopifyOrderId: rawNumericId,
           orderNumber: order.name,
@@ -250,7 +289,7 @@ export class SalesPollingScheduler {
               .filter(Boolean)
               .join(' ') || null,
           deliveryMethodType,
-          noteAttributes: order.noteAttributes ?? null,
+          noteAttributes,
           customerAddress2: order.shippingAddress?.address2 ?? null,
           customerDistrict: order.shippingAddress?.city ?? null,
           customerProvince: order.shippingAddress?.province ?? null,
