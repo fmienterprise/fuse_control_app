@@ -7,6 +7,21 @@ import { sanitizeBsaleErrorDetail } from '../bsale/bsale-error-detail';
 
 const DNI_LOOKUP_TIMEOUT_MS = 8000;
 
+/**
+ * APISPERU responde 200 con `success:false` cuando el DNI no está en el
+ * registro ("No se encontraron resultados."). Esa no es una falla del
+ * servicio: es el veredicto terminal de menor de edad / DNI inexistente y
+ * debe cachearse para no gastar cuota ni reconsultar.
+ */
+function isRegistryNotFoundMessage(message: unknown): boolean {
+  if (typeof message !== 'string') return false;
+  const flat = message
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .toLowerCase();
+  return /no se (encontraron|encuentra)|no existe|sin resultados|not found/.test(flat);
+}
+
 export interface OfficialDniValidatorOptions {
   /** Plantilla de URL; si se omite se lee `DNI_LOOKUP_API_URL` en cada llamada. */
   baseUrl?: string;
@@ -103,9 +118,17 @@ export class OfficialDniValidator implements DniValidatorPort {
       payload = null;
     }
 
-    // Error del proveedor dentro de un 200 (p.ej. token inválido): NO dice
-    // nada sobre el DNI, así que no se cachea como veredicto.
+    // 200 con success:false puede significar dos cosas muy distintas:
+    //  - "No se encontraron resultados." → el DNI no existe en el registro
+    //    (menor de edad): veredicto terminal, se cachea como NOT_FOUND.
+    //  - token inválido u otro rechazo del proveedor → no dice nada sobre el
+    //    DNI: error reintentable, NO se cachea.
     if (payload && typeof payload === 'object' && payload.success === false) {
+      if (isRegistryNotFoundMessage(payload.message)) {
+        const verdict = this.notFoundVerdict(normalized, baseUrl);
+        await cache?.save(verdict);
+        return verdict;
+      }
       throw new Error(
         `CLIENT_DNI_UNVERIFIED: El servicio RENIEC rechazó la consulta del DNI «${dni}» (${sanitizeBsaleErrorDetail(payload.message)}). Completa o corrige los datos del cliente en FUSE Control para emitir en BSale.`,
       );

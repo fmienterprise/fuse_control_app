@@ -76,6 +76,24 @@ describe('OfficialDniValidator (RENIEC/APISPERU + caché de cuota)', () => {
     expect(store.get(DNI)?.status).toBe('NOT_FOUND');
   });
 
+  it('S2: 200 con success:false y "No se encontraron resultados." → NOT_FOUND cacheado (forma real de APISPERU)', async () => {
+    process.env.DNI_LOOKUP_API_URL = 'https://dniruc.apisperu.com/api/v1/dni/{dni}?token={token}';
+    process.env.DNI_LOOKUP_API_TOKEN = 'tok-123';
+    const fetchSpy = jest.spyOn(global, 'fetch').mockResolvedValue(
+      okResponse({ success: false, message: 'No se encontraron resultados.' }),
+    );
+    const { cache, store } = cacheStub();
+    const validator = new OfficialDniValidator({ cache });
+
+    const first = await validator.validate('61906826');
+    const second = await validator.validate('61906826');
+
+    expect(first.status).toBe('NOT_FOUND');
+    expect(second.status).toBe('NOT_FOUND');
+    expect(fetchSpy).toHaveBeenCalledTimes(1);
+    expect(store.get('61906826')?.status).toBe('NOT_FOUND');
+  });
+
   it('S3: un veredicto cacheado NO vuelve a consultar al proveedor (cuesta de la cuota)', async () => {
     process.env.DNI_LOOKUP_API_URL = 'https://dniruc.apisperu.com/api/v1/dni/{dni}?token={token}';
     process.env.DNI_LOOKUP_API_TOKEN = 'tok-123';
