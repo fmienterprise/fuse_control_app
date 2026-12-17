@@ -22,6 +22,29 @@ function isRegistryNotFoundMessage(message: unknown): boolean {
   return /no se (encontraron|encuentra)|no existe|sin resultados|not found/.test(flat);
 }
 
+/** El valor exacto del secreto nunca viaja en un mensaje de error propagado. */
+function redactSecretValue(message: unknown, secret: string): unknown {
+  if (typeof message !== 'string' || !secret) return message;
+  return message.split(secret).join('REDACTED');
+}
+
+/**
+ * Un 200 solo es un veredicto VALID si trae un registro de persona con
+ * nombre. Se acepta la misma tolerancia de forma que `parseReniecPersonName`
+ * del adaptador de BSale (plana o envuelta en `data`, con los mismos alias),
+ * sin duplicar su lógica de apellidos. Una respuesta malformada (p. ej. tras
+ * un cambio de esquema del proveedor) es un error de servicio reintentable:
+ * NO se cachea.
+ */
+function isRegistryPersonPayload(payload: unknown): boolean {
+  if (!payload || typeof payload !== 'object') return false;
+  const p = payload as Record<string, unknown>;
+  const record =
+    p.data && typeof p.data === 'object' ? (p.data as Record<string, unknown>) : p;
+  const nombres = record.nombres ?? record.first_name ?? record.firstName;
+  return typeof nombres === 'string' && nombres.trim() !== '';
+}
+
 export interface OfficialDniValidatorOptions {
   /** Plantilla de URL; si se omite se lee `DNI_LOOKUP_API_URL` en cada llamada. */
   baseUrl?: string;
@@ -130,7 +153,15 @@ export class OfficialDniValidator implements DniValidatorPort {
         return verdict;
       }
       throw new Error(
-        `CLIENT_DNI_UNVERIFIED: El servicio RENIEC rechazó la consulta del DNI «${dni}» (${sanitizeBsaleErrorDetail(payload.message)}). Completa o corrige los datos del cliente en FUSE Control para emitir en BSale.`,
+        `CLIENT_DNI_UNVERIFIED: El servicio RENIEC rechazó la consulta del DNI «${dni}» (${sanitizeBsaleErrorDetail(redactSecretValue(payload.message, token))}). Completa o corrige los datos del cliente en FUSE Control para emitir en BSale.`,
+      );
+    }
+
+    // Un 200 sin los campos del registro no es una persona válida: es un
+    // error de servicio reintentable y jamás se cachea como veredicto.
+    if (!isRegistryPersonPayload(payload)) {
+      throw new Error(
+        `CLIENT_DNI_UNVERIFIED: El servicio RENIEC respondió una respuesta inesperada para el DNI «${dni}». Inténtalo de nuevo más tarde o completa o corrige los datos del cliente en FUSE Control para emitir en BSale.`,
       );
     }
 
