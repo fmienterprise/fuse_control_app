@@ -46,7 +46,9 @@ import { AuthModule } from '../auth/auth.module';
       provide: SHOPIFY_PORT,
       useFactory: () =>
         new ShopifyGraphqlAdapter(
-          new DefaultShopifyGraphqlClient(),
+          // 2026-10: changeFromQuantity obligatorio en inventorySetQuantities
+          // (compareQuantity/ignoreCompareQuantity eliminados desde 2026-04).
+          new DefaultShopifyGraphqlClient({ apiVersion: '2026-10' }),
           process.env.SHOPIFY_LOCATION_ID || 'gid://shopify/Location/86252781668',
         ),
     },

@@ -344,12 +344,17 @@ export class ShopifyGraphqlAdapter implements IShopifyPort {
       return { success: true, updatedCount: 0 };
     }
 
+    // API 2026-04+: compareQuantity/ignoreCompareQuantity fueron eliminados.
+    // changeFromQuantity es obligatorio y null opta por fuera del chequeo de
+    // origen: sigue siendo un set absoluto de `quantity` (cycle count), el
+    // mismo comportamiento del viejo ignoreCompareQuantity: true.
     const quantitiesInput = deltas.map((d) => ({
       inventoryItemId: d.inventoryItemId.startsWith('gid://')
         ? d.inventoryItemId
         : `gid://shopify/InventoryItem/${d.inventoryItemId}`,
       locationId: this.locationId,
       quantity: d.quantity,
+      changeFromQuantity: null,
     }));
 
     const response = await this.client.graphql<{
@@ -361,7 +366,6 @@ export class ShopifyGraphqlAdapter implements IShopifyPort {
       input: {
         name: 'available',
         reason: 'cycle_count_available',
-        ignoreCompareQuantity: true,
         quantities: quantitiesInput,
       },
     });

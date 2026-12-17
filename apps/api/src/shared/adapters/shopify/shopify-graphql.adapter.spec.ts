@@ -64,7 +64,13 @@ describe('ShopifyGraphqlAdapter (TDD Suite — Mutación Batch inventorySetQuant
       inventoryItemId: 'gid://shopify/InventoryItem/49085196468324',
       locationId: FUSE_LOCATION_ID,
       quantity: 3,
+      // API 2026-04+: compareQuantity/ignoreCompareQuantity eliminados;
+      // changeFromQuantity es obligatorio (null = sin chequeo de origen).
+      changeFromQuantity: null,
     });
+    // El campo obsoleto jamás debe volver al payload (deadline Shopify 1 ene).
+    expect(JSON.stringify(variables)).not.toContain('ignoreCompareQuantity');
+    expect(JSON.stringify(variables)).not.toContain('compareQuantity');
   });
 
   it('debe lanzar error detallado si Shopify retorna userErrors en la mutación', async () => {
