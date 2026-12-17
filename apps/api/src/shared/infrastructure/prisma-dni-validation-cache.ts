@@ -45,7 +45,7 @@ export class PrismaDniValidationCache implements DniValidationCachePort {
         : JSON.stringify(verdict.payload);
     await this.prisma.$executeRaw`
       INSERT INTO dni_validation_cache (dni, verdict, payload, source, checked_at)
-      VALUES (${verdict.dni}, ${verdict.status}, CAST(${payload} AS jsonb), ${verdict.source}, ${verdict.checkedAt})
+      VALUES (${verdict.dni}, ${verdict.status}, CAST(${payload} AS jsonb), ${verdict.source}, CAST(${verdict.checkedAt} AS TIMESTAMP(3)))
       ON CONFLICT (dni) DO UPDATE SET
         verdict = EXCLUDED.verdict,
         payload = EXCLUDED.payload,

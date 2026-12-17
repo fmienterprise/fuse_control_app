@@ -57,4 +57,21 @@ describe('PrismaDniValidationCache (caché de veredictos por DNI)', () => {
       '2026-12-16T00:00:00.000Z',
     ]);
   });
+
+  it('castea checked_at a TIMESTAMP: el ISO string llega a Postgres como text', async () => {
+    const $executeRaw = jest.fn().mockResolvedValue(1);
+    const cache = new PrismaDniValidationCache({ $executeRaw } as any);
+
+    await cache.save({
+      dni: '42918336',
+      status: 'VALID',
+      payload: { nombres: 'MERY RICSI' },
+      source: 'dniruc.apisperu.com',
+      checkedAt: '2026-12-17T15:00:00.000Z',
+    });
+
+    const [strings] = $executeRaw.mock.calls[0];
+    const sql = Array.isArray(strings) ? strings.join('?') : String(strings);
+    expect(sql).toMatch(/CAST\(\?\s+AS\s+TIMESTAMP/i);
+  });
 });
