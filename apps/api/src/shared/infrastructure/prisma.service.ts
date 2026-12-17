@@ -71,6 +71,13 @@ export const ADD_ONLY_SCHEMA_DDL: readonly string[] = [
      imported_at TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP,
      last_used_at TIMESTAMP(3)
    )`,
+  `CREATE TABLE IF NOT EXISTS dni_validation_cache (
+     dni TEXT PRIMARY KEY,
+     verdict TEXT NOT NULL,
+     payload JSONB,
+     source TEXT,
+     checked_at TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP
+   )`,
 ];
 
 @Injectable()

@@ -38,6 +38,8 @@ import { ERP_PORT } from '../../shared/ports/erp.port';
 import { BsaleErpAdapter } from '../../shared/adapters/bsale/bsale-erp.adapter';
 import { DefaultBsaleHttpClient } from '../../shared/adapters/bsale/bsale-http.client';
 import { BsaleInstanceMetadataService } from '../../shared/adapters/bsale/bsale-instance-metadata.service';
+import { OfficialDniValidator } from '../../shared/adapters/dni/official-dni.validator';
+import { PrismaDniValidationCache } from '../../shared/infrastructure/prisma-dni-validation-cache';
 import { CatalogMappingModule } from '../catalog-mapping/catalog-mapping.module';
 import { BsaleDispatchSyncScheduler } from './infrastructure/bsale-dispatch-sync.scheduler';
 import { SyncBsaleDispatchesUseCase } from './application/use-cases/sync-bsale-dispatches.use-case';
@@ -108,9 +110,16 @@ import { BsaleShippingReader } from '../../shared/adapters/bsale/bsale-shipping.
     },
     {
       provide: ERP_PORT,
-      useFactory: (metadata: BsaleInstanceMetadataService) =>
-        new BsaleErpAdapter(new DefaultBsaleHttpClient(), metadata),
-      inject: [BsaleInstanceMetadataService],
+      useFactory: (metadata: BsaleInstanceMetadataService, prisma: PrismaService) =>
+        new BsaleErpAdapter(
+          new DefaultBsaleHttpClient(),
+          metadata,
+          // Verificador oficial de DNI con caché por DNI: el veredicto se
+          // persiste (cuota mensual acotada de 1000 consultas en APIsPERU) y
+          // un DNI menor/inexistente no se vuelve a consultar.
+          new OfficialDniValidator({ cache: new PrismaDniValidationCache(prisma) }),
+        ),
+      inject: [BsaleInstanceMetadataService, PrismaService],
     },
     {
       provide: BsaleErpAdapter,

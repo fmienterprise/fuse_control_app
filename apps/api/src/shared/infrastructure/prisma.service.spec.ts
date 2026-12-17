@@ -26,5 +26,6 @@ describe('PrismaService.ensureAddOnlySchema', () => {
     expect(joined).toContain('ADD COLUMN IF NOT EXISTS "responsibleName" TEXT');
     expect(joined).toContain('ALTER TABLE inventory_snapshots');
     expect(joined).toContain('CREATE TABLE IF NOT EXISTS courier_sessions');
+    expect(joined).toContain('CREATE TABLE IF NOT EXISTS dni_validation_cache');
   });
 });

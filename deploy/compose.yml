@@ -69,6 +69,12 @@ services:
       BSALE_DOC_TYPE_ENVIO: ${BSALE_DOC_TYPE_ENVIO:-}
       BSALE_TAX_ID: ${BSALE_TAX_ID:-}
 
+      # --- Validación oficial de DNI (RENIEC vía APIsPERU) ---
+      # Plantilla de URL con {dni} y {token}. VACÍO = no se valida y solo
+      # pasan los clientes que ya existen en BSale (regla S1).
+      DNI_LOOKUP_API_URL: ${DNI_LOOKUP_API_URL:-}
+      DNI_LOOKUP_API_TOKEN: ${DNI_LOOKUP_API_TOKEN:-}
+
       # --- Emisión automática de ventas ---
       # Fase 1 (ingesta): "off". Solo el valor exacto "on" habilita la emisión
       # (el validador compara contra 'on'; cualquier otro valor la apaga).

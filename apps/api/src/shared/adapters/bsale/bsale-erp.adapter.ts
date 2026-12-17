@@ -23,6 +23,9 @@ import {
   loadBsaleEmissionProfile,
   requireCompleteProfile,
 } from './bsale-emission-profile';
+import { sanitizeBsaleErrorDetail } from './bsale-error-detail';
+import { OfficialDniValidator } from '../dni/official-dni.validator';
+import { DniValidatorPort } from '../../ports/dni-validation.port';
 
 /** Fuente de ids: perfil descubierto (resolutor) o perfil dado (tests). */
 export type BsaleProfileSource = BsaleEmissionProfile | BsaleEmissionProfileResolver;
@@ -70,7 +73,6 @@ const DNI_8_REGEX = /^\d{8}$/;
  * documento valido: se rechaza antes de tocar BSale (fail-closed).
  */
 const ALL_ZERO_CODE_REGEX = /^0+$/;
-const DNI_LOOKUP_TIMEOUT_MS = 8000;
 
 function isPlaceholderOrEmptyClientName(name: string): boolean {
   const trimmed = (name || '').trim();
@@ -215,21 +217,8 @@ function asExpandedObject(raw: unknown): Record<string, any> {
  * TRUNCADA: nunca se devuelve una coleccion parcial como si fuera completa.
  */
 export const MAX_SEARCH_PAGES = 400;
-/** Patrones de secretos que NUNCA deben viajar en un mensaje de error propagado. */
-const SECRET_IN_ERROR_REGEX =
-  /((?:access[_-]?token|token|api[_-]?key|apikey|secret|password|authorization)\s*[=:]\s*)([^\s&"',;)]+)/gi;
-/** Longitud maxima del detalle de un error propagado. */
-const MAX_ERROR_DETAIL_LENGTH = 300;
-
 /** Redacta secretos y acota el detalle de un error de BSale. */
-export function sanitizeBsaleErrorDetail(detail: unknown): string {
-  const raw = String(detail ?? '').trim();
-  if (!raw) return '(sin detalle)';
-  const redacted = raw.replace(SECRET_IN_ERROR_REGEX, '$1REDACTED');
-  return redacted.length > MAX_ERROR_DETAIL_LENGTH
-    ? `${redacted.slice(0, MAX_ERROR_DETAIL_LENGTH)}…`
-    : redacted;
-}
+export { sanitizeBsaleErrorDetail };
 
 /** Construye el mensaje fail-closed de una lectura fallida (con request-id). */
 export function buildBsaleReadFailedMessage(path: string, err: any): string {
@@ -616,6 +605,12 @@ export class BsaleErpAdapter implements IErpPort {
     private readonly http: BsaleHttpClient,
     /** Perfil descubierto de la instancia (o estático en pruebas). */
     private readonly profileSource?: BsaleProfileSource,
+    /**
+     * Verificador oficial de DNI (RENIEC/APISPERU). Por defecto lee
+     * `DNI_LOOKUP_API_URL` del entorno; la inyección permite cablear la caché
+     * de veredictos (cuota mensual acotada) sin cambiar el comportamiento.
+     */
+    private readonly dniValidator: DniValidatorPort = new OfficialDniValidator(),
   ) {}
 
   /**
@@ -1196,9 +1191,20 @@ export class BsaleErpAdapter implements IErpPort {
 
     let resolvedName: { firstName: string; lastName: string } | null = null;
     let validatedByReniec = false;
-    const dniLookupBaseUrl = (process.env.DNI_LOOKUP_API_URL || '').trim();
-    if (dniLookupBaseUrl && DNI_8_REGEX.test(code) && input.skipDniLookup !== true) {
-      resolvedName = await this.lookupDniInReniec(code, dniLookupBaseUrl);
+    // Verificador oficial (RENIEC/APISPERU): solo para DNI de 8 dígitos que
+    // aún no existen como clientes en BSale. El veredicto va cacheado por DNI
+    // (cuota mensual acotada): un DNI ya consultado no se vuelve a consultar
+    // mientras el pedido no cambie de documento. Veredicto NOT_FOUND → el
+    // pedido queda en revisión (menor de edad o DNI inexistente).
+    if (this.dniValidator.isConfigured() && DNI_8_REGEX.test(code) && input.skipDniLookup !== true) {
+      const verdict = await this.dniValidator.validate(code);
+      const parsed = verdict.status === 'VALID' ? parseReniecPersonName(verdict.payload) : null;
+      if (!parsed) {
+        throw new Error(
+          `CLIENT_DNI_UNVERIFIED: El DNI «${code}» no fue encontrado en RENIEC. Completa o corrige los datos del cliente en FUSE Control para emitir en BSale.`,
+        );
+      }
+      resolvedName = parsed;
       validatedByReniec = true;
     }
 
@@ -1241,67 +1247,6 @@ export class BsaleErpAdapter implements IErpPort {
     } catch (err: any) {
       throw new Error(`CLIENT_CREATION_FAILED: ${err.message}`);
     }
-  }
-
-  private async lookupDniInReniec(
-    dni: string,
-    baseUrl: string,
-  ): Promise<{ firstName: string; lastName: string }> {
-    const url = baseUrl.includes('{dni}')
-      ? baseUrl.replace(/\{dni\}/g, encodeURIComponent(dni))
-      : `${baseUrl}${encodeURIComponent(dni)}`;
-    const token = (process.env.DNI_LOOKUP_API_TOKEN || '').trim();
-    const headers: Record<string, string> = {
-      Accept: 'application/json',
-    };
-    if (token) {
-      headers.Authorization = `Bearer ${token}`;
-    }
-
-    const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), DNI_LOOKUP_TIMEOUT_MS);
-    let response: Response;
-    try {
-      response = await fetch(url, {
-        method: 'GET',
-        headers,
-        signal: controller.signal,
-      });
-    } catch (err: any) {
-      throw new Error(
-        `CLIENT_DNI_UNVERIFIED: No se pudo validar el DNI «${dni}» en RENIEC (${sanitizeBsaleErrorDetail(err?.message || err)}). Completa o corrige los datos del cliente en FUSE Control para emitir en BSale.`,
-      );
-    } finally {
-      clearTimeout(timer);
-    }
-
-    if (response.status === 404 || response.status === 400 || response.status === 422) {
-      throw new Error(
-        `CLIENT_DNI_UNVERIFIED: El DNI «${dni}» no fue encontrado en RENIEC. Completa o corrige los datos del cliente en FUSE Control para emitir en BSale.`,
-      );
-    }
-
-    if (!response.ok) {
-      throw new Error(
-        `CLIENT_DNI_UNVERIFIED: El servicio RENIEC respondió HTTP ${response.status} para el DNI «${dni}». Completa o corrige los datos del cliente en FUSE Control para emitir en BSale.`,
-      );
-    }
-
-    let payload: any;
-    try {
-      payload = await response.json();
-    } catch {
-      payload = null;
-    }
-
-    const parsed = parseReniecPersonName(payload);
-    if (!parsed) {
-      throw new Error(
-        `CLIENT_DNI_UNVERIFIED: El DNI «${dni}» no fue encontrado en RENIEC. Completa o corrige los datos del cliente en FUSE Control para emitir en BSale.`,
-      );
-    }
-
-    return parsed;
   }
 
   /**

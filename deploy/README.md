@@ -241,6 +241,40 @@ atajos por logica de codigo.
   contratar. `SHALOM_API_KEY` (ruta corporativa `POST /instances`) queda
   vacia por la misma decision.
 
+## Validación oficial de DNI (RENIEC vía APIsPERU)
+
+Un pedido cuyo cliente **todavía no existe en BSale** no se emite a ciegas: el
+API valida el DNI contra el registro oficial y solo crea el cliente y el
+comprobante si el DNI existe ahí.
+
+- `DNI_LOOKUP_API_URL`: plantilla de URL con `{dni}` y, opcionalmente,
+  `{token}`. **Vacía = validación apagada**: todo cliente nuevo cae en
+  `REVIEW_REQUIRED` (comportamiento anterior).
+- `DNI_LOOKUP_API_TOKEN`: token del proveedor. APIsPERU lo exige en el query
+  string, por eso la URL debe llevar `?token={token}`; el adapter lo envía
+  además como `Authorization: Bearer`.
+
+Ejemplo (APISPERU: 1000 consultas/mes en el plan gratuito):
+
+```
+DNI_LOOKUP_API_URL=https://dniruc.apisperu.com/api/v1/dni/{dni}?token={token}
+DNI_LOOKUP_API_TOKEN=tu-token-apisperu
+```
+
+Comportamiento:
+
+| Resultado del registro | Qué hace el API |
+| --- | --- |
+| El DNI existe | Crea el cliente en BSale con el nombre oficial y emite el comprobante. |
+| El DNI no existe (404/400/422) | El pedido queda en `REVIEW_REQUIRED` (menor de edad o DNI inexistente). |
+| Error del proveedor (5xx, token inválido) | No emite y **no** cachea: se puede reintentar. |
+
+El veredicto se cachea por DNI en la tabla `dni_validation_cache` (DDL de
+arranque, add-only), así que un DNI ya consultado no vuelve a gastar cuota
+mientras el pedido no cambie de documento. Si el dato se corrige a mano en
+FUSE Control (`POST /api/v1/sales/orders/:id/update-customer-and-emit`), la
+emisión ignora el verificador y registra la validación manual.
+
 ## Rollback
 
 Automático, dentro de `deploy.sh`: si el healthcheck falla, vuelve al

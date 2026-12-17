@@ -4,6 +4,7 @@ import {
   BSALE_READ_MIN_INTERVAL_MS,
 } from './bsale-erp.adapter';
 import { BsaleEmissionProfile } from './bsale-emission-profile';
+import { DniValidatorPort } from '../../ports/dni-validation.port';
 
 // Perfil de instancia para las pruebas (los ids los decide el descubrimiento;
 // aquí se inyecta el perfil de un mundo donde ya se emitió con éxito).
@@ -530,6 +531,98 @@ describe('BsaleErpAdapter (TDD Suite — Paginación limit=50 & Oficina 3)', () 
         fetchSpy.mockRestore();
         if (prevUrl === undefined) delete process.env.DNI_LOOKUP_API_URL;
         else process.env.DNI_LOOKUP_API_URL = prevUrl;
+      }
+    });
+
+    it('S1: con verificador oficial configurado y veredicto VALID, crea el cliente en BSale con el nombre oficial', async () => {
+      const validator: DniValidatorPort = {
+        isConfigured: () => true,
+        validate: jest.fn(async () => ({
+          dni: '42918336',
+          status: 'VALID' as const,
+          payload: {
+            nombres: 'MERY RICSI',
+            apellidoPaterno: 'CRUZ',
+            apellidoMaterno: 'ESPINOZA',
+          },
+          source: 'test',
+          checkedAt: '2026-12-16T00:00:00.000Z',
+        })),
+      };
+      const adapterWithValidator = new BsaleErpAdapter(mockHttpClient, undefined, validator);
+      mockHttpClient.get.mockResolvedValueOnce({ items: [] });
+      mockHttpClient.post.mockResolvedValueOnce({ id: 9911 });
+
+      const clientId = await adapterWithValidator.resolveOrCreateClient({
+        code: '42918336',
+        name: 'mery shopper',
+      });
+
+      expect(clientId).toBe(9911);
+      expect(mockHttpClient.post).toHaveBeenCalledWith(
+        '/clients.json',
+        expect.objectContaining({
+          code: '42918336',
+          firstName: 'MERY RICSI',
+          lastName: 'CRUZ ESPINOZA',
+          state: 0,
+        }),
+      );
+    });
+
+    it('S2: veredicto NOT_FOUND (menor de edad o DNI inexistente) → CLIENT_DNI_UNVERIFIED y NO crea cliente', async () => {
+      const validator: DniValidatorPort = {
+        isConfigured: () => true,
+        validate: jest.fn(async () => ({
+          dni: '61906826',
+          status: 'NOT_FOUND' as const,
+          payload: null,
+          source: 'test',
+          checkedAt: '2026-12-16T00:00:00.000Z',
+        })),
+      };
+      const adapterWithValidator = new BsaleErpAdapter(mockHttpClient, undefined, validator);
+      mockHttpClient.get.mockResolvedValueOnce({ items: [] });
+
+      await expect(
+        adapterWithValidator.resolveOrCreateClient({ code: '61906826', name: 'Dilan Contreras' }),
+      ).rejects.toThrow('CLIENT_DNI_UNVERIFIED');
+      expect(mockHttpClient.post).not.toHaveBeenCalled();
+    });
+
+    it('S3: un veredicto cacheado se reutiliza sin volver a consultar al registro oficial', async () => {
+      const validator: DniValidatorPort = {
+        isConfigured: () => true,
+        validate: jest.fn(async () => ({
+          dni: '42918336',
+          status: 'VALID' as const,
+          payload: {
+            nombres: 'MERY RICSI',
+            apellidoPaterno: 'CRUZ',
+            apellidoMaterno: 'ESPINOZA',
+          },
+          source: 'cache',
+          checkedAt: '2026-12-16T00:00:00.000Z',
+        })),
+      };
+      const fetchSpy = jest.spyOn(global, 'fetch');
+      const adapterWithValidator = new BsaleErpAdapter(mockHttpClient, undefined, validator);
+      mockHttpClient.get.mockResolvedValueOnce({ items: [] });
+      mockHttpClient.post.mockResolvedValueOnce({ id: 9912 });
+
+      try {
+        await adapterWithValidator.resolveOrCreateClient({
+          code: '42918336',
+          name: 'mery shopper',
+        });
+
+        expect(fetchSpy).not.toHaveBeenCalled();
+        expect(mockHttpClient.post).toHaveBeenCalledWith(
+          '/clients.json',
+          expect.objectContaining({ firstName: 'MERY RICSI', lastName: 'CRUZ ESPINOZA' }),
+        );
+      } finally {
+        fetchSpy.mockRestore();
       }
     });
 
