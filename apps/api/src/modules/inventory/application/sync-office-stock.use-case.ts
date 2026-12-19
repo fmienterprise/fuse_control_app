@@ -34,19 +34,27 @@ export interface SyncStockRepositories {
 export const SYNC_STOCK_REPOSITORIES = Symbol('SyncStockRepositories');
 
 /**
- * Provisional launch stock (2026-12-18) for all 20 new launch products (60 variants:
- * 13 polos/long-sleeve + 5 pants + 2 jorts) pending physical stock load in BSale.
- * Applies ONLY while BSale reports <= 0 for that variant; as soon as real stock is
- * loaded in BSale (> 0), this fallback stops applying automatically per variant.
+ * Provisional launch stock (2026-12-18) ONLY for the 5 pants + 2 jorts (21 variants)
+ * pending physical stock load in BSale. Polos and long sleeves ALWAYS read real BSale
+ * stock (including intentional 0-stock sizes on single-size processed-color polos).
+ * Applies ONLY while BSale reports <= 0 for that variant; auto-disables once BSale > 0.
  * Remove once physical inventory is regularized.
  */
 export const LAUNCH_PROVISIONAL_BSALE_STOCK: ReadonlyMap<number, number> = new Map<number, number>([
-  // Polos / Long Sleeve (#916-#927, #934) + Pants (#928-#930, #933) + Jorts (#931-#932): 8 provisional while BSale <= 0
-  ...Array.from({ length: 1831 - 1775 + 1 }, (_, i): [number, number] => [1775 + i, 8]),
+  // #928 PANT WASHED PITCH (S, M, L)
+  [1811, 8], [1812, 8], [1813, 8],
+  // #929 PANT DEEPWOOD CAMO (S, M, L)
+  [1814, 8], [1815, 8], [1816, 8],
+  // #930 PANT GHOST CAMO (S, M, L)
+  [1817, 8], [1818, 8], [1819, 8],
+  // #931 JORT GHOST CAMO (S, M, L)
+  [1820, 8], [1821, 8], [1822, 8],
+  // #932 JORT WOODLANDS OUTLINE (S, M, L)
+  [1823, 8], [1824, 8], [1825, 8],
+  // #933 PANT DUSTWORN BLUE (S, M, L)
+  [1826, 8], [1827, 8], [1828, 8],
   // #935 PANT ROGUE CAMO (7S, 6M, 5L)
-  [1832, 7],
-  [1833, 6],
-  [1834, 5],
+  [1832, 7], [1833, 6], [1834, 5],
 ]);
 
 export interface SyncStockOptions {
