@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import { Injectable } from '@nestjs/common';
 import {
   IShopifyPort,
@@ -11,8 +12,8 @@ export interface ShopifyGraphqlClient {
 }
 
 const SET_INVENTORY_MUTATION = `
-  mutation SetInventoryQuantities($input: InventorySetQuantitiesInput!) {
-    inventorySetQuantities(input: $input) {
+  mutation SetInventoryQuantities($input: InventorySetQuantitiesInput!, $idempotencyKey: String!) {
+    inventorySetQuantities(input: $input) @idempotent(key: $idempotencyKey) {
       userErrors {
         field
         message
@@ -363,6 +364,7 @@ export class ShopifyGraphqlAdapter implements IShopifyPort {
         inventoryAdjustmentGroup: { id: string; reason: string } | null;
       };
     }>(SET_INVENTORY_MUTATION, {
+      idempotencyKey: randomUUID(),
       input: {
         name: 'available',
         reason: 'cycle_count_available',

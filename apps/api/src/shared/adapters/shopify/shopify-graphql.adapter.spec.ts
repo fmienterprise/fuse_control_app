@@ -55,8 +55,13 @@ describe('ShopifyGraphqlAdapter (TDD Suite — Mutación Batch inventorySetQuant
     const query = callArgs[0];
     const variables = callArgs[1];
 
-    expect(query).toContain('mutation SetInventoryQuantities');
-    expect(query).not.toContain('@idempotent');
+    expect(query).toContain(
+      'mutation SetInventoryQuantities($input: InventorySetQuantitiesInput!, $idempotencyKey: String!)',
+    );
+    expect(query).toContain('inventorySetQuantities(input: $input) @idempotent(key: $idempotencyKey)');
+    expect(variables.idempotencyKey).toMatch(
+      /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i,
+    );
     expect(variables.input.name).toBe('available');
     expect(variables.input.reason).toBe('cycle_count_available');
     expect(variables.input.quantities).toHaveLength(3);
