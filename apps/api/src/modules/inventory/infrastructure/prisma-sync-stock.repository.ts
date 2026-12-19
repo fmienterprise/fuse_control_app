@@ -32,26 +32,59 @@ export class PrismaSyncStockRepository implements SyncStockRepositories {
   }
 
   async getUnfulfilledPaidReservations(): Promise<Map<number, number>> {
-    // Consulta órdenes en curso que aún no tienen dispatch físico en almacén
+    // Paid orders not yet emitted in BSale (once COMPLETED, BSale already deducts
+    // stock on emission). Includes REVIEW_REQUIRED paused due to INSUFFICIENT_BSALE_STOCK
+    // so provisional/simulated launch stock still decrements accurately.
     const activeOrders = await this.prisma.orderJournal.findMany({
       where: {
-        state: { in: ['RECEIVED', 'VALIDATED', 'MAY_WRITE', 'COMPLETED'] },
-        createdAt: { gte: new Date(Date.now() - 48 * 60 * 60 * 1000) }, // Últimas 48 horas
+        createdAt: { gte: new Date(Date.now() - 48 * 60 * 60 * 1000) },
+        OR: [
+          { state: { in: ['RECEIVED', 'VALIDATED', 'MAY_WRITE'] } },
+          { state: 'REVIEW_REQUIRED', errorCode: 'INSUFFICIENT_BSALE_STOCK' },
+        ],
       },
       include: {
         lines: true,
       },
     });
 
+    // Shopify order lines often persist bsaleVariantId = 0 until emission; resolve
+    // via variantMapping using shopifyVariantId so paid reservations are never dropped.
+    const unresolvedShopifyIds = new Set<string>();
+    for (const order of activeOrders) {
+      for (const line of order.lines) {
+        if (line.isShippingService) continue;
+        if ((!Number.isFinite(line.bsaleVariantId) || line.bsaleVariantId <= 0) && line.shopifyVariantId) {
+          unresolvedShopifyIds.add(line.shopifyVariantId);
+        }
+      }
+    }
+
+    const bsaleIdByShopifyVariant = new Map<string, number>();
+    if (unresolvedShopifyIds.size > 0) {
+      const mappings = await this.prisma.variantMapping.findMany({
+        where: { shopifyVariantId: { in: Array.from(unresolvedShopifyIds) } },
+        select: { shopifyVariantId: true, bsaleVariantId: true },
+      });
+      for (const m of mappings) {
+        if (Number.isFinite(m.bsaleVariantId) && m.bsaleVariantId > 0) {
+          bsaleIdByShopifyVariant.set(m.shopifyVariantId, m.bsaleVariantId);
+        }
+      }
+    }
+
     const reservations = new Map<number, number>();
     for (const order of activeOrders) {
       for (const line of order.lines) {
         if (line.isShippingService) continue;
-        // bsaleVariantId <= 0 es centinela "sin mapear a BSale"; agrupar por 0
-        // multiplicaría esas unidades sobre todas las variantes sin homologar.
-        if (!Number.isFinite(line.bsaleVariantId) || line.bsaleVariantId <= 0) continue;
-        const current = reservations.get(line.bsaleVariantId) || 0;
-        reservations.set(line.bsaleVariantId, current + line.quantity);
+        const resolvedBsaleId =
+          Number.isFinite(line.bsaleVariantId) && line.bsaleVariantId > 0
+            ? line.bsaleVariantId
+            : (line.shopifyVariantId ? (bsaleIdByShopifyVariant.get(line.shopifyVariantId) ?? 0) : 0);
+        // bsaleVariantId <= 0 is the sentinel for unmapped variants; never aggregate under 0.
+        if (!Number.isFinite(resolvedBsaleId) || resolvedBsaleId <= 0) continue;
+        const current = reservations.get(resolvedBsaleId) || 0;
+        reservations.set(resolvedBsaleId, current + line.quantity);
       }
     }
 
