@@ -1,5 +1,6 @@
 import { Injectable } from '@nestjs/common';
 import { PrismaService } from '../../../shared/infrastructure/prisma.service';
+import { COMMERCIAL_STOCK_CAP } from '../domain/effective-stock-policy';
 import {
   SyncStockRepositories,
   MappingItem,
@@ -23,9 +24,9 @@ export class PrismaSyncStockRepository implements SyncStockRepositories {
       sharedGroup: r.sharedGroup
         ? {
             groupId: r.sharedGroup.id,
-            totalPhysicalAvailable: 0, // Se calcula dinámicamente con el stock de BSale
+            totalPhysicalAvailable: 0,
             totalSharedMembers: r.sharedGroup.memberCount,
-            allocatedCap: 1, // Estrategia por defecto de reparto equitativo
+            allocatedCap: COMMERCIAL_STOCK_CAP,
           }
         : null,
     }));

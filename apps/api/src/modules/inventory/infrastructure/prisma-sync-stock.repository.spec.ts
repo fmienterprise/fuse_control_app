@@ -48,4 +48,24 @@ describe('PrismaSyncStockRepository.getUnfulfilledPaidReservations', () => {
     expect(result.has(0)).toBe(false);
     expect(result.has(453)).toBe(false);
   });
+
+  it('uses COMMERCIAL_STOCK_CAP (3) as allocatedCap for shared stock groups instead of clamping to 1', async () => {
+    const prismaMock = {
+      variantMapping: {
+        findMany: jest.fn().mockResolvedValueOnce([
+          {
+            shopifyVariantId: 'v-individual',
+            shopifyInventoryItemId: 'inv-1',
+            bsaleVariantId: 1340,
+            sharedGroup: { id: 'grp-1', memberCount: 2 },
+          },
+        ]),
+      },
+    };
+
+    const repo = new PrismaSyncStockRepository(prismaMock as any);
+    const mappings = await repo.getMappingsWithGroups();
+
+    expect(mappings[0].sharedGroup?.allocatedCap).toBe(3);
+  });
 });
