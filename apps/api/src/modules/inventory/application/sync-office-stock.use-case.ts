@@ -33,6 +33,30 @@ export interface SyncStockRepositories {
 
 export const SYNC_STOCK_REPOSITORIES = Symbol('SyncStockRepositories');
 
+/**
+ * Temporary drop stock override (2026-12-20) while Samir finishes loading real
+ * pants and jorts inventory in BSale:
+ * - PANT ROGUE CAMO S (1832): forced to 0 (sold out).
+ * - Remaining 20 pants/jorts variants (1811-1828, 1833, 1834): forced to 3 in Shopify.
+ * Remove once Samir confirms all pants/jorts stock is loaded in BSale.
+ */
+export const LAUNCH_SHOPIFY_STOCK_OVERRIDE: ReadonlyMap<number, number> = new Map<number, number>([
+  // #928 PANT WASHED PITCH (S, M, L)
+  [1811, 3], [1812, 3], [1813, 3],
+  // #929 PANT DEEPWOOD CAMO (S, M, L)
+  [1814, 3], [1815, 3], [1816, 3],
+  // #930 PANT GHOST CAMO (S, M, L)
+  [1817, 3], [1818, 3], [1819, 3],
+  // #931 JORT GHOST CAMO (S, M, L)
+  [1820, 3], [1821, 3], [1822, 3],
+  // #932 JORT WOODLANDS OUTLINE (S, M, L)
+  [1823, 3], [1824, 3], [1825, 3],
+  // #933 PANT DUSTWORN BLUE (S, M, L)
+  [1826, 3], [1827, 3], [1828, 3],
+  // #935 PANT ROGUE CAMO (S sold out = 0; M & L = 3)
+  [1832, 0], [1833, 3], [1834, 3],
+]);
+
 export interface SyncStockOptions {
   mode: 'shadow' | 'live';
   officeId?: number; // default: 3 (Lima Norte)
@@ -144,10 +168,14 @@ export class SyncOfficeStockUseCase {
         sharedGroup: mapping.sharedGroup ?? undefined,
       });
 
+      const overrideTarget = LAUNCH_SHOPIFY_STOCK_OVERRIDE.get(bsaleVariantId);
+      const targetShopifyStock =
+        overrideTarget !== undefined ? overrideTarget : policyResult.targetShopifyStock;
+
       comparisons.push({
         shopifyVariantId: mapping.shopifyVariantId,
         bsaleVariantId: mapping.bsaleVariantId,
-        targetShopifyStock: policyResult.targetShopifyStock,
+        targetShopifyStock,
         lastPublishedStock,
       });
 
@@ -155,7 +183,7 @@ export class SyncOfficeStockUseCase {
         shopifyVariantId: mapping.shopifyVariantId,
         bsaleAvailable,
         reservedPending,
-        effectiveTarget: policyResult.targetShopifyStock,
+        effectiveTarget: targetShopifyStock,
         shopifyPublished: lastPublishedStock,
       });
     }

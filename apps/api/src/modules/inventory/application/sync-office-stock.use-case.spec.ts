@@ -233,4 +233,44 @@ describe('SyncOfficeStockUseCase (TDD Suite — línea base publicada en Shopify
       },
     ]);
   });
+
+  it('aplica override temporal de drop: PANT ROGUE CAMO S (1832) en 0 y resto de pants/jorts en 3', async () => {
+    mockErpPort.fetchOfficeStocks.mockResolvedValueOnce([
+      { variantId: 1832, quantity: 1, quantityReserved: 0, quantityAvailable: 1 },
+      { variantId: 1826, quantity: 0, quantityReserved: 0, quantityAvailable: 0 },
+    ]);
+    mockRepos.getMappingsWithGroups.mockResolvedValueOnce([
+      {
+        shopifyVariantId: '69640932163684',
+        shopifyInventoryItemId: 'inv-rogue-s',
+        bsaleVariantId: 1832,
+        sharedGroup: null,
+      },
+      {
+        shopifyVariantId: '69595859222628',
+        shopifyInventoryItemId: 'inv-dustworn-s',
+        bsaleVariantId: 1826,
+        sharedGroup: null,
+      },
+    ]);
+    mockRepos.getUnfulfilledPaidReservations.mockResolvedValueOnce(new Map());
+    mockShopifyPort.fetchInventoryQuantities.mockResolvedValueOnce(
+      new Map([
+        ['inv-rogue-s', 1],
+        ['inv-dustworn-s', 0],
+      ]),
+    );
+    mockShopifyPort.setInventoryQuantities.mockResolvedValueOnce({
+      success: true,
+      updatedCount: 2,
+    });
+
+    const summary = await useCase.execute({ mode: 'live' });
+
+    expect(summary.liveWritesExecuted).toBe(2);
+    expect(mockShopifyPort.setInventoryQuantities).toHaveBeenCalledWith([
+      { inventoryItemId: 'inv-rogue-s', quantity: 0 },
+      { inventoryItemId: 'inv-dustworn-s', quantity: 3 },
+    ]);
+  });
 });
