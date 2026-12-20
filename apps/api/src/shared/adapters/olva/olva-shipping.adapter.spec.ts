@@ -7,6 +7,7 @@ import {
   normalizeOlvaTracking,
   parseRemitoAnio,
   resolveOlvaOriginDisplayLabel,
+  sanitizeOlvaReference,
 } from './olva-shipping.adapter';
 import { CreateShipmentInput } from '../../ports/shipping.port';
 import { OlvaRegistryPort } from './olva-registry.client';
@@ -1004,5 +1005,29 @@ describe('OlvaShippingAdapter — seguimiento REAL (T19: jamás eventos inventad
 
     await expect(adapter.trackShipment('3287402-26')).rejects.toThrow(OlvaWafBlockedError);
     expect(fetchMock).toHaveBeenCalledTimes(2);
+  });
+});
+
+describe('sanitizeOlvaReference', () => {
+  it('extrae solo coordenadas cuando address2 trae ruido de checkout (OLVA - DOMICILIO | coords | @usuario)', () => {
+    expect(
+      sanitizeOlvaReference(
+        'OLVA - DOMICILIO | -12.10266898477465,-77.00157458099646 | @roro_srw San borja',
+        'San Borja',
+      ),
+    ).toBe('-12.10266898477465,-77.00157458099646');
+  });
+
+  it('limpia prefijo OLVA y @usuario cuando no hay coordenadas, o cae al distrito', () => {
+    expect(sanitizeOlvaReference('OLVA - DOMICILIO | @cliente', 'San Borja')).toBe('San Borja');
+    expect(
+      sanitizeOlvaReference('OLVA - DOMICILIO | Frente al parque central | @cliente', 'Miraflores'),
+    ).toBe('Frente al parque central');
+  });
+
+  it('conserva intacta una referencia normal escrita por el cliente', () => {
+    expect(sanitizeOlvaReference('Condominio Floresta Sur Edif E Dpto 507', 'Surco')).toBe(
+      'Condominio Floresta Sur Edif E Dpto 507',
+    );
   });
 });

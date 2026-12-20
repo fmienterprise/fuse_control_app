@@ -1581,14 +1581,16 @@ export default function SalesViewPage() {
         Number(l.unitPricePen ?? l.shopifyUnitPricePen ?? 0) * Number(l.quantity ?? 1) -
           Number((l as { allocatedDiscountPen?: number | string | null }).allocatedDiscountPen ?? 0),
       );
-    if (shipLines.length > 0) {
-      // Línea de envío presente: pagada (> 0) o gratis a S/ 0.00 (Shopify:
-      // gratis desde S/ 500.00 en LIMA Y CALLAO y ENVIO PROVINCIA). En ambos
-      // casos la tienda lo absorbe — nunca se cobra en destino/agencia.
+    const paidAmt = shipLines.reduce((acc, l) => acc + lineNet(l), 0);
+    const orderGrossPen = Number(order.grossTotalPen ?? 0);
+    const qualifiesFreeShipping = shipLines.length > 0 && paidAmt === 0 && orderGrossPen >= 500;
+    if (paidAmt > 0 || qualifiesFreeShipping) {
+      // Línea de envío pagada (> 0) o envío gratis real (S/ 0.00 con pedido >= S/ 500.00):
+      // la tienda absorbe el flete; nunca se cobra en destino/agencia.
       setShippingPaymentMode('PREPAID');
     } else {
-      // Sin línea de pago de envío explícita, el flete NO está pagado:
-      // lo paga el destinatario en destino/agencia. Nunca inferirlo de
+      // Sin línea de pago de envío o S/ 0.00 en pedido < S/ 500.00 (p. ej. PAGAR EN AGENCIA):
+      // el flete lo paga el destinatario en destino/agencia. Nunca inferirlo de
       // grossTotal - productos (esa diferencia no es pago de flete).
       setShippingPaymentMode('DESTINATION');
     }
@@ -3073,9 +3075,12 @@ export default function SalesViewPage() {
     shippingLines.length > 0 ? paidShippingLinesAmountPen : 0;
   const hasShippingPaymentInfo = shippingLines.length > 0;
   const isShippingAlreadyPaid = hasShippingPaymentInfo && effectivePaidShippingAmountPen > 0;
-  // Línea de envío presente a S/ 0.00 = envío gratis (gratis desde S/ 500.00
-  // en Shopify): lo absorbe la tienda, no es "no pagado" del destinatario.
-  const isFreeShipping = hasShippingPaymentInfo && effectivePaidShippingAmountPen === 0;
+  // Línea de envío presente a S/ 0.00 solo es envío gratis cuando el pedido
+  // califica (>= S/ 500.00 en Shopify). Por debajo de S/ 500.00, una línea a
+  // S/ 0.00 corresponde a "PAGAR EN AGENCIA" (pago en destino, no envío gratis).
+  const orderGrossTotalPen = Number(order?.grossTotalPen ?? 0);
+  const isFreeShipping =
+    hasShippingPaymentInfo && effectivePaidShippingAmountPen === 0 && orderGrossTotalPen >= 500;
   const effectiveShippingPaymentMode: 'PREPAID' | 'DESTINATION' = isShippingAlreadyPaid || isFreeShipping
     ? 'PREPAID'
     : shippingPaymentMode;

@@ -796,11 +796,13 @@ export class OlvaShippingAdapter {
           'OLVA_DESTINATION_REQUIRED: falta la dirección real del destinatario para entrega a domicilio.',
         );
       }
-      if ((destination.reference || '').trim().length < 3) {
+      const cleanReference = sanitizeOlvaReference(destination.reference, destination.city);
+      if (cleanReference.length < 3) {
         throw new Error(
           'OLVA_REFERENCE_REQUIRED: la entrega a domicilio requiere una referencia de al menos tres caracteres (dirección2 o distrito reales de la orden).',
         );
       }
+      destination = { ...destination, reference: cleanReference };
       if (!destination.ubigeoId) {
         const resolved = await this.registry.resolveDestination(
           destination.street,
@@ -1327,4 +1329,46 @@ export class OlvaShippingAdapter {
       },
     ];
   }
+}
+
+/**
+ * Sanitizes Shopify address2 strings before printing them in Olva's REFERENCIA
+ * label field. When checkout metadata is present (e.g.
+ * "OLVA - DOMICILIO | -12.102668,-77.001574 | @user San borja"), keeps only the
+ * clean coordinates; otherwise strips carrier prefixes and social handles and
+ * falls back to the city/district when fewer than 3 characters remain.
+ */
+export function sanitizeOlvaReference(
+  rawReference?: string | null,
+  fallbackCity?: string | null,
+): string {
+  const raw = String(rawReference || '').trim();
+  const city = String(fallbackCity || '').trim();
+  if (!raw) return city;
+
+  const coordMatch = raw.match(/(-?\d{1,2}\.\d+)\s*,\s*(-?\d{1,3}\.\d+)/);
+  const hasCheckoutNoise = /\bOLVA\b|\bSHALOM\b|\||@\w+/i.test(raw);
+  if (coordMatch && hasCheckoutNoise) {
+    return `${coordMatch[1]},${coordMatch[2]}`;
+  }
+
+  if (hasCheckoutNoise) {
+    const cleaned = raw
+      .split('|')
+      .map((part) =>
+        part
+          .replace(/^\s*(?:OLVA|SHALOM)\s*[-:]\s*(?:DOMICILIO|AGENCIA|OFICINA)?\s*/i, '')
+          .replace(/@[\w.]+/g, '')
+          .replace(/\s+/g, ' ')
+          .trim(),
+      )
+      .filter((part) => part.length >= 3)
+      .join(' ')
+      .trim();
+
+    if (cleaned.length >= 3) return cleaned;
+    return city;
+  }
+
+  return raw;
 }
