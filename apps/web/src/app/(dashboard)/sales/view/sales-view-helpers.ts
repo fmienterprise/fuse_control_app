@@ -13,8 +13,16 @@ export interface ShalomClaveValidationResult {
   error: string | null;
 }
 
+import {
+  CustomerDocumentType,
+  validateCustomerDocument,
+  normalizeCustomerDocumentNumber,
+  normalizeCustomerDocumentType,
+} from '@fuse/shared-types';
+
 export interface CustomerEditFormValues {
   customerName: string;
+  customerDocumentType?: CustomerDocumentType | '';
   customerDniRuc: string;
   customerPhone: string;
   customerAddress: string;
@@ -620,9 +628,11 @@ export function deriveOrderPaymentStatus(input: {
 export function validateCustomerEditForm(
   form: CustomerEditFormValues,
 ): CustomerEditValidationResult {
+  const normalizedDocType = normalizeCustomerDocumentType(form.customerDocumentType) ?? '';
   const normalized: CustomerEditFormValues = {
     customerName: String(form.customerName ?? '').trim().replace(/\s+/g, ' '),
-    customerDniRuc: String(form.customerDniRuc ?? '').replace(/\D/g, ''),
+    customerDocumentType: normalizedDocType,
+    customerDniRuc: normalizeCustomerDocumentNumber(form.customerDniRuc).replace(/[^A-Z0-9]/g, ''),
     customerPhone: String(form.customerPhone ?? '').trim(),
     customerAddress: String(form.customerAddress ?? '').trim(),
     customerDistrict: String(form.customerDistrict ?? '').trim(),
@@ -640,12 +650,18 @@ export function validateCustomerEditForm(
   }
 
   if (!normalized.customerDniRuc) {
-    errors.customerDniRuc = 'El DNI/RUC es obligatorio.';
-  } else if (
-    !/^\d{8}$|^\d{11}$/.test(normalized.customerDniRuc) ||
-    /^0+$/.test(normalized.customerDniRuc)
-  ) {
-    errors.customerDniRuc = 'DNI debe tener 8 dígitos o RUC 11 dígitos válidos.';
+    errors.customerDniRuc = 'El número de documento es obligatorio.';
+  } else {
+    const checkedDoc = validateCustomerDocument(
+      normalized.customerDniRuc,
+      normalizedDocType || undefined,
+    );
+    if (!checkedDoc.valid) {
+      errors.customerDniRuc = checkedDoc.error || 'Documento inválido.';
+    } else {
+      normalized.customerDocumentType = checkedDoc.documentType ?? '';
+      normalized.customerDniRuc = checkedDoc.documentNumber ?? normalized.customerDniRuc;
+    }
   }
 
   if (normalized.customerPhone) {

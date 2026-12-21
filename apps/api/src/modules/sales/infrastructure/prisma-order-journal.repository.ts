@@ -347,6 +347,8 @@ export class PrismaOrderJournalRepository
         bsaleSerialNumber: data.bsaleSerialNumber ?? null,
         sellerId: data.sellerId ?? null,
         customerDniRuc: data.customerDniRuc || '',
+        customerDocumentType: data.customerDocumentType ?? null,
+        customerDocumentNumber: data.customerDocumentNumber ?? null,
         customerName: data.customerName || defaultName,
         errorCode: data.errorCode ?? null,
         grossTotalPen: data.grossTotalPen,

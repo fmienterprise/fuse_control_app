@@ -1,3 +1,4 @@
+import { validateCustomerDocument } from '@fuse/shared-types';
 import {
   BadRequestException,
   HttpException,
@@ -394,7 +395,7 @@ export class OrderObservationsService {
     const documentId =
       Number(order.bsaleDocumentId) > 0 ? Number(order.bsaleDocumentId) : null;
     const dni = String(order.customerDniRuc ?? '').trim();
-    const hasClient = DNI_RUC_PATTERN.test(dni);
+    const hasClient = validateCustomerDocument(dni).valid;
     if (!documentId && !hasClient) {
       throw new BadRequestException(
         'Este pedido no tiene documento ni cliente en BSale: no hay notas que leer.',

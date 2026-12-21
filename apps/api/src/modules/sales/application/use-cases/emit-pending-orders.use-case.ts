@@ -1,5 +1,12 @@
 import { Inject, Injectable, Logger, Optional } from '@nestjs/common';
-import { OrderState, BsaleDocumentType, ShippingServiceVariant } from '@fuse/shared-types';
+import {
+  OrderState,
+  BsaleDocumentType,
+  ShippingServiceVariant,
+  CustomerDocumentType,
+  validateCustomerDocument,
+  normalizeCustomerDocumentType,
+} from '@fuse/shared-types';
 import { IErpPort, ERP_PORT, BsaleSalesDocumentInput } from '../../../../shared/ports/erp.port';
 import {
   EnvFallbackProfileResolver,
@@ -43,6 +50,8 @@ export interface EmissionOrder {
   shippingServiceVariantId: number | null;
   bsaleDocumentId: number | null;
   customerDniRuc: string;
+  customerDocumentType?: string | null;
+  customerDocumentNumber?: string | null;
   customerName: string;
   grossTotalPen: any;
   /** Fecha/hora de pago real (columna paidAt) — emissionDate/recordDate BSale. */
@@ -303,7 +312,7 @@ export function buildBsaleDynamicAttributes(input: {
   const entries: Array<[number, string]> = [];
   if (input.documentTypeId === BsaleDocumentType.RECOJO_LIMA_NORTE) {
     if (phone) entries.push([106, phone]);
-    if (DNI_RUC_PATTERN.test(dni)) entries.push([107, dni]);
+    if (validateCustomerDocument(dni).valid) entries.push([107, dni]);
     if (observations) entries.push([108, observations]);
   } else if (input.documentTypeId === BsaleDocumentType.ENVIO) {
     // P5.2 — 92 AGENCIA con la elección del cliente: agencia elegida o
@@ -641,7 +650,8 @@ export class EmitPendingOrdersUseCase {
       await this.repo.persistComputedLines(order.id, build.computed);
       const manualCustomerVerified = order.reviewContext?.manualCustomerVerified === true;
       const clientInput = {
-        code: order.customerDniRuc,
+        code: order.customerDocumentNumber || order.customerDniRuc,
+        documentType: normalizeCustomerDocumentType(order.customerDocumentType) as CustomerDocumentType | null,
         name: order.customerName,
         ...(manualCustomerVerified ? { skipDniLookup: true } : {}),
       };

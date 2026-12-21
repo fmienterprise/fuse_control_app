@@ -18,7 +18,11 @@ import {
 import { Request } from 'express';
 import { JwtAuthGuard } from '../../auth/infrastructure/guards/jwt-auth.guard';
 import { CurrentUser } from '../../auth/infrastructure/decorators/current-user.decorator';
-import { AuthUser } from '@fuse/shared-types';
+import {
+  AuthUser,
+  CustomerDocumentType,
+  validateCustomerDocument,
+} from '@fuse/shared-types';
 import { PrismaService } from '../../../shared/infrastructure/prisma.service';
 import { ERP_PORT } from '../../../shared/ports/erp.port';
 import { BsaleErpAdapter } from '../../../shared/adapters/bsale/bsale-erp.adapter';
@@ -1883,17 +1887,18 @@ export class SalesController {
     @Body()
     body: {
       customerDniRuc?: string;
+      customerDocumentType?: CustomerDocumentType | string;
       customerName?: string;
     },
     @CurrentUser() user?: AuthUser,
     @Req() req?: Request,
   ) {
-    const customerDniRuc = String(body?.customerDniRuc ?? '').trim();
-    if (!/^\d{8}$|^\d{11}$/.test(customerDniRuc) || /^0+$/.test(customerDniRuc)) {
-      throw new BadRequestException(
-        'CLIENT_DNI_INVALID: Ingresa un DNI de 8 dígitos o RUC de 11 dígitos válido.',
-      );
+    const checkedDoc = validateCustomerDocument(body?.customerDniRuc, body?.customerDocumentType);
+    if (!checkedDoc.valid) {
+      throw new BadRequestException(`CLIENT_DNI_INVALID: ${checkedDoc.error}`);
     }
+    const customerDniRuc = checkedDoc.documentNumber;
+    const customerDocumentType = checkedDoc.documentType;
 
     const customerName = String(body?.customerName ?? '')
       .trim()
@@ -1946,6 +1951,8 @@ export class SalesController {
       where: { id: order.id },
       data: {
         customerDniRuc,
+        customerDocumentType,
+        customerDocumentNumber: customerDniRuc,
         customerName,
         state: OrderState.VALIDATED,
         errorCode: null,
@@ -2015,18 +2022,19 @@ export class SalesController {
     @Body()
     body: {
       customerDniRuc?: string;
+      customerDocumentType?: CustomerDocumentType | string;
       customerName?: string;
       reason?: string;
     },
     @CurrentUser() user?: AuthUser,
     @Req() req?: Request,
   ) {
-    const customerDniRuc = String(body?.customerDniRuc ?? '').trim();
-    if (!/^\d{8}$|^\d{11}$/.test(customerDniRuc) || /^0+$/.test(customerDniRuc)) {
-      throw new BadRequestException(
-        'CLIENT_DNI_INVALID: Ingresa un DNI de 8 dígitos o RUC de 11 dígitos válido.',
-      );
+    const checkedDoc = validateCustomerDocument(body?.customerDniRuc, body?.customerDocumentType);
+    if (!checkedDoc.valid) {
+      throw new BadRequestException(`CLIENT_DNI_INVALID: ${checkedDoc.error}`);
     }
+    const customerDniRuc = checkedDoc.documentNumber;
+    const customerDocumentType = checkedDoc.documentType;
 
     let customerName: string | undefined;
     if (body?.customerName !== undefined) {
@@ -2109,6 +2117,8 @@ export class SalesController {
         where: { id: order.id },
         data: {
           customerDniRuc,
+          customerDocumentType,
+          customerDocumentNumber: customerDniRuc,
           ...(customerName !== undefined ? { customerName } : {}),
           state: OrderState.VALIDATED,
           errorCode: null,
@@ -2252,13 +2262,17 @@ export class SalesController {
     }
 
     let normalizedDoc: string | undefined;
+    let normalizedDocType: CustomerDocumentType | undefined;
     if (hasDoc) {
-      normalizedDoc = String(body?.customerDniRuc ?? body?.customerDocument ?? '').trim();
-      if (!/^\d{8}$|^\d{11}$/.test(normalizedDoc) || /^0+$/.test(normalizedDoc)) {
-        throw new BadRequestException(
-          'CLIENT_DNI_INVALID: Ingresa un DNI de 8 dígitos o RUC de 11 dígitos válido.',
-        );
+      const checkedDoc = validateCustomerDocument(
+        body?.customerDniRuc ?? body?.customerDocument,
+        (body as any)?.customerDocumentType,
+      );
+      if (!checkedDoc.valid) {
+        throw new BadRequestException(`CLIENT_DNI_INVALID: ${checkedDoc.error}`);
       }
+      normalizedDoc = checkedDoc.documentNumber;
+      normalizedDocType = checkedDoc.documentType;
     }
 
     let nextPhone: string | null = null;
@@ -2316,7 +2330,11 @@ export class SalesController {
 
     const prismaData: Record<string, any> = {};
     if (normalizedName !== undefined) prismaData.customerName = normalizedName;
-    if (normalizedDoc !== undefined) prismaData.customerDniRuc = normalizedDoc;
+    if (normalizedDoc !== undefined) {
+      prismaData.customerDniRuc = normalizedDoc;
+      prismaData.customerDocumentNumber = normalizedDoc;
+      if (normalizedDocType) prismaData.customerDocumentType = normalizedDocType;
+    }
 
     const updatedOrder =
       Object.keys(prismaData).length > 0

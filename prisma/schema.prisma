@@ -143,6 +143,8 @@ model OrderJournal {
   bsaleSerialNumber         String?
   sellerId                  Int?
   customerDniRuc            String
+  customerDocumentType      String?                 @map("customer_document_type")
+  customerDocumentNumber    String?                 @map("customer_document_number")
   customerName              String
   grossTotalPen             Decimal                 @db.Decimal(12, 2)
   errorCode                 String?

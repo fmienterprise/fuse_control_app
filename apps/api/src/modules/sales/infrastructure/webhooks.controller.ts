@@ -10,6 +10,7 @@ import {
   Logger,
 } from '@nestjs/common';
 import { Request } from 'express';
+import { resolveCustomerDocumentFromShopify } from '@fuse/shared-types';
 import { HmacVerifier } from '../domain/hmac-verifier';
 import { IngestPaidOrderUseCase } from '../application/use-cases/ingest-paid-order.use-case';
 import { sumWebhookDiscountAllocations } from '../domain/discount-allocations';
@@ -59,11 +60,18 @@ export class WebhooksController {
       return { status: 'IGNORED_NO_PAYLOAD' };
     }
 
-    // 2. Extraer DNI de shippingAddress.company o billingAddress.company (RES-003)
+    // 2. Resolver documento del cliente desde note_attributes (customer_document_type /
+    //    customer_document_number) con respaldo en shipping_address.company / billing_address.company
+    const rawNoteAttributes = Array.isArray(payload.note_attributes)
+      ? payload.note_attributes
+      : null;
     const company =
       payload.shipping_address?.company || payload.billing_address?.company || '';
-    const dniMatch = company.trim().match(/^[0-9]{8}$|^[0-9]{11}$/);
-    const customerDniRuc = dniMatch ? dniMatch[0] : '';
+    const resolvedDoc = resolveCustomerDocumentFromShopify({
+      noteAttributes: rawNoteAttributes,
+      company,
+    });
+    const customerDniRuc = resolvedDoc.documentNumber ?? '';
 
     const customerName = [
       payload.customer?.first_name || payload.shipping_address?.first_name,
@@ -108,6 +116,8 @@ export class WebhooksController {
       closedAt: payload.closed_at ?? null,
       totalPricePen: payload.total_price || '0.00',
       customerDniRuc,
+      customerDocumentType: resolvedDoc.documentType,
+      customerDocumentNumber: resolvedDoc.documentNumber,
       customerName,
       shippingTitle: resolvedShippingTitle,
       shippingCode,

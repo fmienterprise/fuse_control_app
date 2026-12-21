@@ -1931,6 +1931,8 @@ describe('SalesController.updateCustomer (T18 / S18 — edición de datos del pe
       data: {
         customerName: 'Ana Lucía Torres',
         customerDniRuc: '71234567',
+        customerDocumentNumber: '71234567',
+        customerDocumentType: 'DNI',
       },
     });
     expect(prisma.$executeRaw).toHaveBeenCalledTimes(1);
@@ -1987,7 +1989,11 @@ describe('SalesController.updateCustomer (T18 / S18 — edición de datos del pe
 
     expect(prisma.orderJournal.update).toHaveBeenCalledWith({
       where: { id: baseOrder.id },
-      data: { customerDniRuc: '20123456789' },
+      data: {
+        customerDniRuc: '20123456789',
+        customerDocumentNumber: '20123456789',
+        customerDocumentType: 'RUC',
+      },
     });
     expect(prisma.$executeRaw).toHaveBeenCalledTimes(1);
     expect(res.customerDniRuc).toBe('20123456789');
@@ -2034,7 +2040,12 @@ describe('SalesController.updateCustomer (T18 / S18 — edición de datos del pe
 
     expect(prisma.orderJournal.update).toHaveBeenCalledWith({
       where: { id: baseOrder.id },
-      data: { customerName: 'Cliente Corregido', customerDniRuc: baseOrder.customerDniRuc },
+      data: {
+        customerName: 'Cliente Corregido',
+        customerDniRuc: baseOrder.customerDniRuc,
+        customerDocumentNumber: baseOrder.customerDniRuc,
+        customerDocumentType: 'DNI',
+      },
     });
     expect(res.customerName).toBe('Cliente Corregido');
   });

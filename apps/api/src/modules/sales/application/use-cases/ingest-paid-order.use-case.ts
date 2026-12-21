@@ -1,5 +1,12 @@
 import { Inject, Injectable, Logger } from '@nestjs/common';
-import { BsaleDocumentType, ShippingServiceVariant } from '@fuse/shared-types';
+import {
+  BsaleDocumentType,
+  ShippingServiceVariant,
+  CustomerDocumentType,
+  resolveCustomerDocumentFromShopify,
+  normalizeCustomerDocumentType,
+  normalizeCustomerDocumentNumber,
+} from '@fuse/shared-types';
 import { OrderObservationsService } from '../order-observations.service';
 import {
   NoteAttributesInput,
@@ -26,6 +33,8 @@ export interface ShopifyOrderPayload {
   closedAt?: string | null;
   totalPricePen: string;
   customerDniRuc: string;
+  customerDocumentType?: CustomerDocumentType | null;
+  customerDocumentNumber?: string | null;
   customerName: string;
   shippingTitle: string;
   /** Código de la línea de envío/retiro de Shopify (shippingLine.code / shipping_lines[].code). */
@@ -268,13 +277,28 @@ export class IngestPaidOrderUseCase {
     }
 
     // 4. Crear orden atómica con sus líneas
+    const resolvedDoc = resolveCustomerDocumentFromShopify({
+      noteAttributes: Array.isArray(payload.noteAttributes) ? payload.noteAttributes : null,
+      company: payload.customerDocumentNumber ?? payload.customerDniRuc,
+    });
+    const finalDocumentType =
+      normalizeCustomerDocumentType(payload.customerDocumentType) ?? resolvedDoc.documentType ?? null;
+    const finalDocumentNumber =
+      normalizeCustomerDocumentNumber(payload.customerDocumentNumber) ||
+      resolvedDoc.documentNumber ||
+      (payload.customerDniRuc ? payload.customerDniRuc.trim() : '') ||
+      null;
+    const finalCustomerDniRuc = finalDocumentNumber ?? (payload.customerDniRuc || '');
+
     const created = await this.repo.createOrderWithLines({
       shopifyOrderId: payload.shopifyOrderId,
       orderNumber: payload.orderNumber,
       salesId,
       documentTypeId,
       shippingServiceVariantId,
-      customerDniRuc: payload.customerDniRuc,
+      customerDniRuc: finalCustomerDniRuc,
+      customerDocumentType: finalDocumentType,
+      customerDocumentNumber: finalDocumentNumber,
       customerName: payload.customerName,
       grossTotalPen: payload.totalPricePen,
       paidAt: new Date(),

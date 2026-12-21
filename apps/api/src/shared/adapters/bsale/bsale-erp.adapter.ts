@@ -66,7 +66,10 @@ export interface BsaleListDocumentsParams {
   limit: number;
 }
 
-const DNI_RUC_REGEX = /^\d{8}$|^\d{11}$/;
+import {
+  validateCustomerDocument,
+  resolveBsaleClientFlags,
+} from '@fuse/shared-types';
 const DNI_8_REGEX = /^\d{8}$/;
 /**
  * Un DNI/RUC de puros ceros es un marcador de posicion heredado, no un
@@ -1131,12 +1134,14 @@ export class BsaleErpAdapter implements IErpPort {
   async resolveOrCreateClientWithName(
     input: BsaleClientResolutionInput,
   ): Promise<{ clientId: number; resolvedName: string | null }> {
-    const code = (input.code || '').trim();
-    if (!DNI_RUC_REGEX.test(code) || ALL_ZERO_CODE_REGEX.test(code)) {
+    const checkedDoc = validateCustomerDocument(input.code, input.documentType);
+    if (!checkedDoc.valid) {
       throw new Error(
-        `CLIENT_DNI_INVALID: El pedido no tiene DNI/RUC válido para BSale («${code || 'vacío'}»).`,
+        `CLIENT_DNI_INVALID: El pedido no tiene un documento válido para BSale («${(input.code || '').trim() || 'vacío'}»): ${checkedDoc.error}`,
       );
     }
+    const code = checkedDoc.documentNumber;
+    const resolvedDocType = checkedDoc.documentType;
 
     let items: any[];
     try {
@@ -1196,7 +1201,12 @@ export class BsaleErpAdapter implements IErpPort {
     // (cuota mensual acotada): un DNI ya consultado no se vuelve a consultar
     // mientras el pedido no cambie de documento. Veredicto NOT_FOUND → el
     // pedido queda en revisión (menor de edad o DNI inexistente).
-    if (this.dniValidator.isConfigured() && DNI_8_REGEX.test(code) && input.skipDniLookup !== true) {
+    if (
+      this.dniValidator.isConfigured() &&
+      resolvedDocType === 'DNI' &&
+      DNI_8_REGEX.test(code) &&
+      input.skipDniLookup !== true
+    ) {
       const verdict = await this.dniValidator.validate(code);
       const parsed = verdict.status === 'VALID' ? parseReniecPersonName(verdict.payload) : null;
       if (!parsed) {
@@ -1230,12 +1240,15 @@ export class BsaleErpAdapter implements IErpPort {
     }
 
     const { firstName, lastName } = resolvedName;
+    const bsaleFlags = resolveBsaleClientFlags(resolvedDocType, code);
     try {
       const created = await this.http.post<{ id: number }>('/clients.json', {
         code,
         firstName,
         lastName,
         state: 0,
+        companyOrPerson: bsaleFlags.companyOrPerson,
+        isForeigner: bsaleFlags.isForeigner,
       });
       if (!created?.id) {
         throw new Error('BSale no retornó un identificador de cliente válido.');
@@ -1751,7 +1764,7 @@ export class BsaleErpAdapter implements IErpPort {
    */
   async readClientNote(code: string): Promise<{ clientId: number; note: string | null }> {
     const cleanCode = (code || '').trim();
-    if (!DNI_RUC_REGEX.test(cleanCode)) {
+    if (!validateCustomerDocument(cleanCode).valid) {
       throw new Error(
         `BSALE_READ_FAILED: el pedido no tiene DNI/RUC válido para leer la nota del cliente («${
           cleanCode || 'vacío'

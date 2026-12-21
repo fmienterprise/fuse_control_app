@@ -32,6 +32,8 @@ export interface ExtractedOrder {
   lineItems: ExtractedOrderLineItem[];
 }
 
+import { validateCustomerDocument } from '@fuse/shared-types';
+
 function cleanGid(gid: string | null | undefined): string {
   if (!gid) return '';
   const parts = String(gid).split('/');
@@ -39,8 +41,8 @@ function cleanGid(gid: string | null | undefined): string {
 }
 
 function extractDniRuc(company: string | null | undefined): string {
-  const match = (company || '').trim().match(/^[0-9]{8}$|^[0-9]{11}$/);
-  return match ? match[0] : '';
+  const checked = validateCustomerDocument(company);
+  return checked.valid ? checked.documentNumber : '';
 }
 
 /**

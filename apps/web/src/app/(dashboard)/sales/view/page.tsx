@@ -2,14 +2,23 @@
 
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { useRouter } from 'next/navigation';
+import {
+  CUSTOMER_DOCUMENT_TYPES,
+  CustomerDocumentType,
+  inferCustomerDocumentType,
+  normalizeCustomerDocumentType,
+  validateCustomerDocument,
+} from '@fuse/shared-types';
 import { Topbar } from '@/components/layout/topbar';
 import {
   AlertTriangle,
   ArrowLeftRight,
+  Building2,
   Check,
   CheckCircle2,
   Clock,
   Copy,
+  CreditCard,
   Download,
   Edit,
   ExternalLink,
@@ -210,6 +219,9 @@ interface OrderRecord {
   /** Correlativo real de BSale (p. ej. "RT09-1092"); null si aún no se emitió. */
   bsaleSerialNumber?: string | null;
   customerDniRuc: string;
+  customerDocumentType?: string | null;
+  customerDocumentNumber?: string | null;
+  customerInstagram?: string | null;
   customerName: string;
   grossTotalPen: string;
   /** Corrected address persisted by quote confirmation (S4). */
@@ -795,6 +807,56 @@ function historyText(what: string): string {
 
 function historyActor(who: string): string {
   return HISTORY_ACTOR_LABELS[who] || who;
+}
+
+function CustomerDocumentTypeBadge({ docType }: { docType: CustomerDocumentType | null }) {
+  const effective = docType ?? 'DNI';
+  const styles: Record<CustomerDocumentType, { cls: string; label: string; Icon: React.ComponentType<{ className?: string }> }> = {
+    DNI: {
+      cls: 'bg-[#EEF4F4] text-[#072C2C] border-[#CCE0DF]',
+      label: 'DNI',
+      Icon: CreditCard,
+    },
+    CE: {
+      cls: 'bg-violet-50 text-violet-800 border-violet-200',
+      label: 'CE',
+      Icon: Globe,
+    },
+    RUC: {
+      cls: 'bg-sky-50 text-sky-800 border-sky-200',
+      label: 'RUC',
+      Icon: Building2,
+    },
+    PASAPORTE: {
+      cls: 'bg-amber-50 text-amber-800 border-amber-200',
+      label: 'PASAPORTE',
+      Icon: Globe,
+    },
+  };
+  const { cls, label, Icon } = styles[effective];
+  return (
+    <span
+      data-testid="detail-customer-doc-type-badge"
+      className={`inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[10px] font-bold uppercase tracking-wide border ${cls}`}
+    >
+      <Icon className="w-2.5 h-2.5 shrink-0" />
+      <span>{label}</span>
+    </span>
+  );
+}
+
+function sanitizeShippingDisplayText(raw?: string | null): string {
+  return String(raw || '')
+    .replace(/\s*(?:OLVA|SHALOM)\s*[-:]\s*(?:DOMICILIO|AGENCIA|OFICINA)[\s\S]*$/i, '')
+    .replace(/\s*\|\s*[\s\S]*$/, '')
+    .replace(/@[\w.]+/g, '')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+function extractFallbackInstagram(raw?: string | null): string | null {
+  const match = String(raw || '').match(/@([a-zA-Z0-9._]{2,30})/);
+  return match ? `@${match[1]}` : null;
 }
 
 function modalidadLabel(order: OrderRecord, destinationProvince?: string | null): string {
@@ -1431,10 +1493,11 @@ export default function SalesViewPage() {
     if (!order || customerEmitBusy) return;
     const cleanDni = customerDniInput.trim();
     const cleanName = customerNameInput.trim().replace(/\s+/g, ' ');
-    if (!/^\d{8}$|^\d{11}$/.test(cleanDni) || /^0+$/.test(cleanDni)) {
+    const checkedDoc = validateCustomerDocument(cleanDni);
+    if (!checkedDoc.valid) {
       setCustomerEmitFeedback({
         ok: false,
-        message: 'Ingresa un DNI de 8 dígitos o RUC de 11 dígitos válido (no puros ceros).',
+        message: checkedDoc.error || 'Documento inválido.',
       });
       return;
     }
@@ -3817,37 +3880,64 @@ export default function SalesViewPage() {
 
               <div className="lg:col-span-2">
                 <label htmlFor="edit-customer-dni" className={`block mb-1 ${labelCls}`}>
-                  DNI / RUC <span className="text-red-500" aria-hidden="true">*</span>
+                  Tipo y Nro. de documento <span className="text-red-500" aria-hidden="true">*</span>
                 </label>
-                <input
-                  type="text"
-                  id="edit-customer-dni"
-                  data-testid="edit-customer-dni"
-                  inputMode="numeric"
-                  value={editForm.customerDniRuc}
-                  onChange={(e) => {
-                    const value = e.target.value.replace(/\D/g, '').slice(0, 11);
-                    const next = { ...editForm, customerDniRuc: value };
-                    setEditForm(next);
-                    if (editFieldErrors.customerDniRuc) {
+                <div className="flex gap-1.5">
+                  <select
+                    id="edit-customer-doc-type"
+                    data-testid="edit-customer-doc-type"
+                    aria-label="Tipo de documento"
+                    value={
+                      editForm.customerDocumentType ||
+                      normalizeCustomerDocumentType(order.customerDocumentType) ||
+                      inferCustomerDocumentType(editForm.customerDniRuc) ||
+                      'DNI'
+                    }
+                    onChange={(e) => {
+                      const docType = e.target.value as CustomerDocumentType;
+                      const next = { ...editForm, customerDocumentType: docType };
+                      setEditForm(next);
                       const check = validateCustomerEditForm(next);
                       setEditFieldErrors((prev) => ({ ...prev, customerDniRuc: check.errors.customerDniRuc }));
-                    }
-                  }}
-                  onBlur={() => {
-                    const check = validateCustomerEditForm(editForm);
-                    setEditFieldErrors((prev) => ({ ...prev, customerDniRuc: check.errors.customerDniRuc }));
-                  }}
-                  className={`w-full min-h-[44px] px-3 py-2 rounded-lg border text-sm text-op-text font-mono num-tabular bg-white transition ${
-                    editFieldErrors.customerDniRuc
-                      ? 'border-red-400 focus:border-red-500 focus:ring-2 focus:ring-red-200'
-                      : 'border-op-border focus:border-[#072C2C] focus:ring-2 focus:ring-[#072C2C]/20'
-                  }`}
-                  disabled={editBusy}
-                  aria-required="true"
-                  aria-invalid={Boolean(editFieldErrors.customerDniRuc)}
-                  aria-describedby={editFieldErrors.customerDniRuc ? 'edit-dni-error' : undefined}
-                />
+                    }}
+                    className="min-h-[44px] px-2 py-2 rounded-lg border border-op-border text-xs font-semibold text-op-text bg-white focus:border-[#072C2C] focus:ring-2 focus:ring-[#072C2C]/20"
+                    disabled={editBusy}
+                  >
+                    {CUSTOMER_DOCUMENT_TYPES.map((t) => (
+                      <option key={t} value={t}>
+                        {t}
+                      </option>
+                    ))}
+                  </select>
+                  <input
+                    type="text"
+                    id="edit-customer-dni"
+                    data-testid="edit-customer-dni"
+                    value={editForm.customerDniRuc}
+                    onChange={(e) => {
+                      const value = e.target.value.toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, 12);
+                      const next = { ...editForm, customerDniRuc: value };
+                      setEditForm(next);
+                      if (editFieldErrors.customerDniRuc) {
+                        const check = validateCustomerEditForm(next);
+                        setEditFieldErrors((prev) => ({ ...prev, customerDniRuc: check.errors.customerDniRuc }));
+                      }
+                    }}
+                    onBlur={() => {
+                      const check = validateCustomerEditForm(editForm);
+                      setEditFieldErrors((prev) => ({ ...prev, customerDniRuc: check.errors.customerDniRuc }));
+                    }}
+                    className={`w-full min-h-[44px] px-3 py-2 rounded-lg border text-sm text-op-text font-mono num-tabular bg-white transition ${
+                      editFieldErrors.customerDniRuc
+                        ? 'border-red-400 focus:border-red-500 focus:ring-2 focus:ring-red-200'
+                        : 'border-op-border focus:border-[#072C2C] focus:ring-2 focus:ring-[#072C2C]/20'
+                    }`}
+                    disabled={editBusy}
+                    aria-required="true"
+                    aria-invalid={Boolean(editFieldErrors.customerDniRuc)}
+                    aria-describedby={editFieldErrors.customerDniRuc ? 'edit-dni-error' : undefined}
+                  />
+                </div>
                 {editFieldErrors.customerDniRuc ? (
                   <p id="edit-dni-error" role="alert" className="mt-1 text-[11px] text-red-600 font-medium">
                     {editFieldErrors.customerDniRuc}
@@ -3998,22 +4088,52 @@ export default function SalesViewPage() {
                   <p className="text-[14px] font-semibold text-op-text mt-1 leading-snug truncate" title={order.customerName}>
                     {order.customerName}
                   </p>
-                  <p className="text-[11px] text-op-muted mt-0.5 leading-snug">
-                    <span>DNI/RUC </span>
+                  <p className="text-[11px] text-op-muted mt-0.5 leading-snug flex flex-wrap items-center gap-1.5">
+                    <CustomerDocumentTypeBadge
+                      docType={
+                        normalizeCustomerDocumentType(order.customerDocumentType) ||
+                        inferCustomerDocumentType(order.customerDocumentNumber || order.customerDniRuc)
+                      }
+                    />
                     <span className="font-mono num-tabular font-semibold text-op-text">
-                      {order.customerDniRuc || '—'}
+                      {order.customerDocumentNumber || order.customerDniRuc || '—'}
                     </span>
-                    <span> · </span>
+                    <span>·</span>
                     <span className="font-mono num-tabular font-medium text-op-text">
                       {displayPhone || 'Sin teléfono'}
                     </span>
                   </p>
-                  {[displayAddress, displayDistrict, displayProvince].filter(Boolean).length > 0 ? (
-                    <p className="text-[11px] text-op-muted mt-0.5 leading-snug line-clamp-2">
-                      {[displayAddress, displayDistrict, displayProvince].filter(Boolean).join(' · ')}
-                    </p>
-                  ) : null}
+                  {(() => {
+                    const cleanAddr = sanitizeShippingDisplayText(displayAddress);
+                    const parts = [cleanAddr, displayDistrict, displayProvince].filter(Boolean);
+                    return parts.length > 0 ? (
+                      <p className="text-[11px] text-op-muted mt-0.5 leading-snug line-clamp-2">
+                        {parts.join(' · ')}
+                      </p>
+                    ) : null;
+                  })()}
                 </div>
+                {(() => {
+                  const igHandle =
+                    order.customerInstagram ||
+                    extractFallbackInstagram(displayAddress) ||
+                    extractFallbackInstagram(shipment?.destination);
+                  if (!igHandle || bsaleRedesDisplay.show) return null;
+                  const formattedIg = igHandle.startsWith('@') ? igHandle : `@${igHandle}`;
+                  return (
+                    <div className="pt-1.5 border-t border-[#ECEEF0] flex items-center gap-1.5 text-[11px]">
+                      <ChannelBrandIcon brand="instagram" className="w-3.5 h-3.5 shrink-0 text-[#072C2C]" />
+                      <span className="text-op-muted">Instagram:</span>
+                      <strong
+                        data-testid="detail-customer-instagram"
+                        className="font-semibold text-op-text truncate"
+                        title={formattedIg}
+                      >
+                        {formattedIg}
+                      </strong>
+                    </div>
+                  );
+                })()}
                 {bsaleRedesDisplay.show ? (
                   <div className="pt-1.5 border-t border-[#ECEEF0] flex flex-wrap items-center gap-x-2 gap-y-1 text-[11px]">
                     {bsaleRedesDisplay.channelLabel ? (
@@ -4123,10 +4243,18 @@ export default function SalesViewPage() {
                       {isDirectStore ? 'Mostrador' : carrierLabel(displayCarrier)}
                     </span>
                   </div>
-                  <p className="text-[12px] font-semibold text-op-text mt-1 leading-snug line-clamp-1" title={shipment?.destination || ''}>
+                  <p
+                    className="text-[12px] font-semibold text-op-text mt-1 leading-snug line-clamp-1"
+                    title={sanitizeShippingDisplayText(shipment?.destination || displayAddress) || ''}
+                  >
                     {isDirectStore
                       ? 'Venta en Tienda (entrega directa)'
-                      : shipment?.destination || (isRecojo ? 'Tienda FUSE Los Olivos' : displayAddress || '—')}
+                      : isRecojo
+                        ? 'Tienda FUSE Los Olivos'
+                        : sanitizeShippingDisplayText(shipment?.destination) ||
+                          sanitizeShippingDisplayText(displayAddress) ||
+                          shipment?.destination ||
+                          '—'}
                   </p>
                   {!isDirectStore &&
                   !hasRealGuide &&
@@ -4233,6 +4361,7 @@ export default function SalesViewPage() {
                       headers: { 'Content-Type': 'application/json' },
                       body: JSON.stringify({
                         customerDniRuc: check.normalized.customerDniRuc,
+                        customerDocumentType: check.normalized.customerDocumentType || undefined,
                         customerName: check.normalized.customerName,
                         reason: changeDocReason.trim(),
                       }),
@@ -4306,6 +4435,7 @@ export default function SalesViewPage() {
                         ...prev,
                         customerName: check.normalized.customerName,
                         customerDniRuc: check.normalized.customerDniRuc,
+                        customerDocumentType: check.normalized.customerDocumentType || undefined,
                         customerPhone: check.normalized.customerPhone || null,
                         customerAddress: check.normalized.customerAddress || null,
                         customerDistrict: check.normalized.customerDistrict || null,

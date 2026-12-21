@@ -29,6 +29,8 @@ export interface CreateOrderWithLinesInput {
   bsaleSerialNumber?: string | null;
   sellerId?: number | null;
   customerDniRuc?: string;
+  customerDocumentType?: string | null;
+  customerDocumentNumber?: string | null;
   customerName?: string;
   errorCode?: string | null;
   grossTotalPen: string | number;

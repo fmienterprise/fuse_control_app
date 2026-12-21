@@ -1,3 +1,4 @@
+import { validateCustomerDocument } from '@fuse/shared-types';
 import { Inject, Injectable, Logger, Optional } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
 import { PrismaService } from '../../../../shared/infrastructure/prisma.service';
@@ -107,9 +108,8 @@ function positiveId(raw: any): number | undefined {
 }
 
 function identityOf(raw: any): string | null {
-  const identity = String(raw ?? '').replace(/\D/g, '');
-  if (!/^(?:\d{8}|\d{11})$/.test(identity) || /^0+$/.test(identity)) return null;
-  return identity;
+  const checked = validateCustomerDocument(String(raw ?? ''));
+  return checked.valid ? checked.documentNumber : null;
 }
 
 /** Distancia de edición acotada: nombres con una letra de más o de menos. */

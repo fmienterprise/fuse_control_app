@@ -61,10 +61,13 @@ export interface BsaleDocumentEmissionResult {
   serialNumber?: string | null;
 }
 
+import { CustomerDocumentType } from '@fuse/shared-types';
 /** Identidad del cliente BSale resuelta (o dada de alta) antes de emitir. */
 export interface BsaleClientResolutionInput {
-  /** DNI (8) o RUC (11) del pedido — código del cliente en BSale. */
+  /** DNI (8), CE (9), RUC (11) o Pasaporte del pedido — código del cliente en BSale. */
   code: string;
+  /** Tipo de documento del cliente (DNI | CE | RUC | PASAPORTE). */
+  documentType?: CustomerDocumentType | null;
   /** Nombre del cliente tal como vino de Shopify (se usa solo al dar de alta). */
   name: string;
   /** Omite la consulta RENIEC cuando el operador ya verificó/corrigió manualmente el cliente. */

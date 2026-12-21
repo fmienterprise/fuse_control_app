@@ -1,4 +1,5 @@
 import { Injectable, Logger } from '@nestjs/common';
+import { resolveCustomerDocumentFromShopify } from '@fuse/shared-types';
 import { Cron } from '@nestjs/schedule';
 import { IngestPaidOrderUseCase } from '../application/use-cases/ingest-paid-order.use-case';
 import { PrismaService } from '../../../shared/infrastructure/prisma.service';
@@ -240,11 +241,21 @@ export class SalesPollingScheduler {
           continue;
         }
 
-        // Extraer DNI de shippingAddress.company o billingAddress.company (Regla FUSE RES-003)
+        // Atributos de carrito (P2/P3/IG + customer_document_type/number): se piden
+        // por REST antes de resolver documento cuando la orden va a ingerirse.
+        let noteAttributes = (order as any).noteAttributes ?? null;
+        if (!noteAttributes && (!existing || needsModalityCorrection)) {
+          noteAttributes = await this.fetchNoteAttributes(shop, token, rawNumericId);
+        }
+
+        // Resolver documento desde note_attributes con respaldo en company
         const company =
           order.shippingAddress?.company || order.billingAddress?.company || '';
-        const dniMatch = company.trim().match(/^[0-9]{8}$|^[0-9]{11}$/);
-        const customerDniRuc = dniMatch ? dniMatch[0] : '';
+        const resolvedDoc = resolveCustomerDocumentFromShopify({
+          noteAttributes,
+          company,
+        });
+        const customerDniRuc = resolvedDoc.documentNumber ?? '';
 
         const customerName = [
           order.shippingAddress?.firstName || order.billingAddress?.firstName,
@@ -266,18 +277,12 @@ export class SalesPollingScheduler {
           imageUrl: li.image?.url || null,
         }));
 
-        // Atributos de carrito (P2/P3/IG): ya no vienen en la query GraphQL.
-        // Solo se piden por REST cuando la orden va a ingerirse (nueva o
-        // corrección de modalidad); los duplicados ya salieron arriba.
-        let noteAttributes = (order as any).noteAttributes ?? null;
-        if (!noteAttributes && (!existing || needsModalityCorrection)) {
-          noteAttributes = await this.fetchNoteAttributes(shop, token, rawNumericId);
-        }
-
         const result = await this.ingestUseCase.execute({
           shopifyOrderId: rawNumericId,
           orderNumber: order.name,
           financialStatus: 'paid',
+          customerDocumentType: resolvedDoc.documentType,
+          customerDocumentNumber: resolvedDoc.documentNumber,
           cancelledAt: null,
           closedAt: order.closedAt ?? null,
           totalPricePen: order.totalPriceSet?.shopMoney?.amount || '0.00',
