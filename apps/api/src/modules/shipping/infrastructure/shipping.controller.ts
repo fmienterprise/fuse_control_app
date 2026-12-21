@@ -79,7 +79,11 @@ import {
   EmissionDetailsProvider,
 } from '../flow-actions/emission-details.provider';
 import { resolveSenderIdentity } from '../../../shared/config/fuse-sender-identity';
-import { OLVA_SHIPPING_PORT, SHIPPING_PORT } from '../../../shared/ports/shipping.port';
+import {
+  OLVA_SHIPPING_PORT,
+  SHIPPING_PORT,
+  PickupCodeContext,
+} from '../../../shared/ports/shipping.port';
 import {
   EVIDENCE_MAX_BYTES,
   EVIDENCE_MAX_FILES,
@@ -95,7 +99,12 @@ import {
 export interface ShalomCatalogReadPort {
   getProductCatalog(): Promise<{ success: boolean; products: any[]; message?: string }>;
   getAgencyRestrictions(): Promise<Record<string, any> | null>;
-  updatePickupCode?(guideNumber: string, securityCode: string, newPin: string): Promise<boolean>;
+  updatePickupCode?(
+    guideNumber: string,
+    securityCode: string,
+    newPin: string,
+    context?: PickupCodeContext,
+  ): Promise<boolean>;
 }
 
 /** Subconjunto del adaptador Olva que usa el seguimiento (fácil de mockear). */
@@ -1414,7 +1423,8 @@ export class ShippingController {
     }
 
     const rows: any[] = await this.prisma.$queryRaw`
-      SELECT id, "orderNumber", shipping_carrier, shipping_guide_number, shipping_security_code
+      SELECT id, "orderNumber", shipping_carrier, shipping_guide_number, shipping_security_code,
+             "customerDniRuc", "customer_phone", "shipping_emitted_at", "delivery_branch_id"
         FROM orders_journal
        WHERE "orderNumber" = ${orderNumber}
           OR "bsaleSerialNumber" = ${orderNumber}
@@ -1449,7 +1459,20 @@ export class ShippingController {
 
     let updated = false;
     try {
-      updated = await this.shalomPort.updatePickupCode(guideNumber, securityCode, shalomClave);
+      // Contexto de identidad: la courier valida remitente/destinatario,
+      // agencias y fecha antes de aceptar la nueva clave (ver flujo real en
+      // el adaptador). Lo que no sepamos lo completa el eco del portal.
+      const emissionDate = order.shipping_emitted_at
+        ? new Date(order.shipping_emitted_at).toISOString().slice(0, 10)
+        : null;
+      updated = await this.shalomPort.updatePickupCode(guideNumber, securityCode, shalomClave, {
+        emissionDate,
+        destinatarioDocument: order.customerDniRuc ?? null,
+        destinatarioPhone: order.customer_phone ?? null,
+        destinationAgencyId: order.delivery_branch_id ?? null,
+        remitenteDocument: process.env.FUSE_SENDER_DOCUMENT ?? null,
+        remitentePhone: process.env.FUSE_SENDER_PHONE ?? null,
+      });
     } catch (err: any) {
       throw new BadGatewayException(
         `SHALOM_CLAVE_UPDATE_FAILED: error comunicando con Shalom (${err?.message || err}); no se modificó la base de datos.`,

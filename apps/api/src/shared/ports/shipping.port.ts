@@ -9,6 +9,27 @@ export interface ShalomCustomerIdentity {
   phone: string;
 }
 
+/**
+ * Datos del pedido que la courier necesita para validar la identidad antes de
+ * cambiar la clave de recojo (flujo Shalom `self-management/actualiza-clave`).
+ * Todos opcionales: el portal devuelve los valores canónicos en su respuesta
+ * y el adaptador los usa como fuente de verdad.
+ */
+export interface PickupCodeContext {
+  /** Fecha de emisión de la guía en la courier, YYYY-MM-DD. */
+  emissionDate?: string | null;
+  /** DNI/RUC del destinatario. */
+  destinatarioDocument?: string | null;
+  /** Teléfono del destinatario. */
+  destinatarioPhone?: string | null;
+  /** Agencia de destino (ter_id de la courier). */
+  destinationAgencyId?: number | null;
+  /** DNI/RUC del remitente (cuenta FUSE en la courier). */
+  remitenteDocument?: string | null;
+  /** Teléfono del remitente (cuenta FUSE en la courier). */
+  remitentePhone?: string | null;
+}
+
 export interface ShippingAgency {
   id: number;
   name: string;
@@ -134,7 +155,12 @@ export interface IShippingPort {
   } | null>;
   
   // Autogestiones
-  updatePickupCode(guideNumber: string, securityCode: string, newPin: string): Promise<boolean>;
+  updatePickupCode(
+    guideNumber: string,
+    securityCode: string,
+    newPin: string,
+    context?: PickupCodeContext,
+  ): Promise<boolean>;
   holdShipment(guideNumber: string, securityCode: string): Promise<boolean>;
   releaseShipment(guideNumber: string, securityCode: string): Promise<boolean>;
   changeDestination(guideNumber: string, securityCode: string, newDestinationAgencyId: number): Promise<boolean>;

@@ -438,7 +438,12 @@ describe('ShippingController — updateShalomClave (T29 / S25)', () => {
       controller.updateShalomClave('#1744', user, { shalomClave: '4827' }),
     ).rejects.toThrow(BadGatewayException);
 
-    expect(shalomPort.updatePickupCode).toHaveBeenCalledWith('106612405', 'PTT7', '4827');
+    expect(shalomPort.updatePickupCode).toHaveBeenCalledWith(
+      '106612405',
+      'PTT7',
+      '4827',
+      expect.objectContaining({ emissionDate: null, destinatarioDocument: null }),
+    );
     expect(prisma.$executeRaw).not.toHaveBeenCalled();
   });
 
@@ -466,7 +471,12 @@ describe('ShippingController — updateShalomClave (T29 / S25)', () => {
     const res = await controller.updateShalomClave('#1744', user, { shalomClave: '4827' });
 
     expect(callOrder).toEqual(['shalom', 'db']);
-    expect(shalomPort.updatePickupCode).toHaveBeenCalledWith('106612405', 'PTT7', '4827');
+    expect(shalomPort.updatePickupCode).toHaveBeenCalledWith(
+      '106612405',
+      'PTT7',
+      '4827',
+      expect.objectContaining({ emissionDate: null, destinatarioDocument: null }),
+    );
     expect(prisma.$executeRaw).toHaveBeenCalledTimes(1);
     const args = prisma.$executeRaw.mock.calls[0].slice(1);
     expect(args).toContain('4827');

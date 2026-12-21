@@ -531,15 +531,111 @@ describe('ShalomShippingAdapter (TDD Suite — Integración Nativa Shalom Pro)',
   });
 
   describe('autogestiones y rotulado', () => {
-    it('debe actualizar la clave secreta de recojo (pickup code)', async () => {
-      mockHttpClient.post.mockResolvedValueOnce({ success: true });
-      const ok = await adapter.updatePickupCode('103149077', 'HC7N', '9482');
-      expect(ok).toBe(true);
-      expect(mockHttpClient.post).toHaveBeenCalledWith('/shipments/pickup-code', {
-        guia: '103149077',
-        codigo: 'HC7N',
-        clave: '9482',
+    it('actualiza la clave con el flujo REAL del portal (validar → eco canónico → actualizar)', async () => {
+      mockHttpClient.post
+        .mockResolvedValueOnce({
+          success: false,
+          message: 'Datos inválidos',
+          data: {
+            success: false,
+            message: 'Datos inválidos',
+            data: {
+              idos: 112639143,
+              remitente: '48015322',
+              destinatario: '73666468',
+              origen: 588,
+              destino: 215,
+              telefono_destinatario: '927635631',
+              telefono_remitente: '920593947',
+              fecha: '2026-12-21 10:45:40',
+            },
+          },
+        })
+        .mockResolvedValueOnce({ success: true, data: { success: true, data: 112639143 } })
+        .mockResolvedValueOnce({ success: true, data: { success: true, data: '4827' } });
+
+      const ok = await adapter.updatePickupCode('109168251', 'PJHN', '4827', {
+        emissionDate: '2026-12-20',
+        destinatarioDocument: '73666468',
       });
+
+      expect(ok).toBe(true);
+      expect(mockHttpClient.post).toHaveBeenCalledTimes(3);
+
+      // 1) validar con destino inválido DELIBERADO para que el portal devuelva los datos canónicos
+      expect(mockHttpClient.post.mock.calls[0][0]).toBe(
+        '/self-management/actualiza-clave/orden/validar',
+      );
+      expect(mockHttpClient.post.mock.calls[0][1]).toMatchObject({
+        guia: '109168251',
+        codigo: 'PJHN',
+        destino: 999999,
+      });
+
+      // 2) revalidación con los datos canónicos devueltos por el portal
+      expect(mockHttpClient.post.mock.calls[1][0]).toBe(
+        '/self-management/actualiza-clave/orden/validar',
+      );
+      expect(mockHttpClient.post.mock.calls[1][1]).toMatchObject({
+        remitente: '48015322',
+        remitente_telefono: '920593947',
+        destinatario: '73666468',
+        destinatario_telefono: '927635631',
+        origen: 588,
+        destino: 215,
+        fecha: '2026-12-21',
+      });
+
+      // 3) guardado de la clave con el OSE id real
+      expect(mockHttpClient.post.mock.calls[2][0]).toBe(
+        '/self-management/actualiza-clave/clave/actualizar',
+      );
+      expect(mockHttpClient.post.mock.calls[2][1]).toMatchObject({
+        idose: 112639143,
+        guia: '109168251',
+        codigo: 'PJHN',
+        clave: '4827',
+        destino: 215,
+      });
+    });
+
+    it('si el portal ya valida a la primera (idose numérico) guarda la clave en 2 llamadas', async () => {
+      mockHttpClient.post
+        .mockResolvedValueOnce({ success: true, data: { success: true, data: 112639143 } })
+        .mockResolvedValueOnce({ success: true, data: { success: true, data: '9482' } });
+
+      const ok = await adapter.updatePickupCode('103149077', 'HC7N', '9482', {
+        emissionDate: '2026-12-21',
+        destinatarioDocument: '12345678',
+        destinatarioPhone: '999999999',
+        destinationAgencyId: 394,
+      });
+
+      expect(ok).toBe(true);
+      expect(mockHttpClient.post).toHaveBeenCalledTimes(2);
+      expect(mockHttpClient.post.mock.calls[1][0]).toBe(
+        '/self-management/actualiza-clave/clave/actualizar',
+      );
+      expect(mockHttpClient.post.mock.calls[1][1]).toMatchObject({ idose: 112639143, clave: '9482' });
+    });
+
+    it('si el portal NO devuelve el eco canónico → false y jamás llama a actualizar', async () => {
+      mockHttpClient.post.mockResolvedValueOnce({
+        success: false,
+        message: 'Ingrese una fecha.',
+        data: { success: false, message: 'Ingrese una fecha.' },
+      });
+
+      const ok = await adapter.updatePickupCode('109166537', '9WC7', '6254', {
+        emissionDate: null,
+      });
+
+      expect(ok).toBe(false);
+      expect(mockHttpClient.post).toHaveBeenCalledTimes(1);
+      expect(mockHttpClient.post).not.toHaveBeenCalledWith(
+        '/self-management/actualiza-clave/clave/actualizar',
+        expect.anything(),
+      );
     });
 
     it('debe ejecutar retención de entrega en caso de fraude', async () => {
