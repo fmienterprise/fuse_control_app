@@ -1,9 +1,16 @@
 #!/usr/bin/env bash
-# Respaldo diario de la base de PostgreSQL de FUSE Control.
+# Respaldo de la base de PostgreSQL de FUSE Control.
 #
 # - Formato custom (-Fc): comprimido y restaurable de forma selectiva.
 # - Verifica cada respaldo con `pg_restore --list` antes de darlo por bueno.
-# - Retención: 14 días.
+# - Dos series con retenciones distintas:
+#     · diaria  (cron 02:15)        → fuse-control-<fecha>.dump      · 7 días
+#     · pre-deploy (--label <x>)    → pre-deploy-<x>-<fecha>.dump    · últimas 3
+#
+# Uso:
+#   /opt/fuse-control/backup.sh                      # respaldo diario (cron)
+#   /opt/fuse-control/backup.sh --label <tag>        # antes de un deploy
+#                                                    # → pre-deploy-<tag>-<fecha>.dump
 #
 # Instalación (una vez, como root):
 #   install -m 750 backup.sh /opt/fuse-control/backup.sh
@@ -21,11 +28,52 @@ set -euo pipefail
 
 DEST=/var/backups/fuse-control
 CONTAINER=fuse-control-db
-KEEP_DAYS=14
+KEEP_DAYS="${KEEP_DAYS:-7}"          # serie diaria: días
+KEEP_PREDEPLOY="${KEEP_PREDEPLOY:-3}" # serie pre-deploy: cuántos archivos
+
+LABEL=""
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --label)
+      LABEL="${2:-}"
+      shift 2
+      ;;
+    -h|--help)
+      sed -n '2,20p' "$0" | sed 's/^# \{0,1\}//'
+      exit 0
+      ;;
+    *)
+      echo "FALLO: opción desconocida: $1" >&2
+      exit 2
+      ;;
+  esac
+done
+
+if [ -n "$LABEL" ] && ! [[ "$LABEL" =~ ^[A-Za-z0-9._-]+$ ]]; then
+  echo "FALLO: etiqueta inválida (solo letras, números, punto, guion): $LABEL" >&2
+  exit 2
+fi
 
 STAMP="$(date +%F_%H%M)"
-OUT="$DEST/fuse-control-$STAMP.dump"
+if [ -n "$LABEL" ]; then
+  OUT="$DEST/pre-deploy-$LABEL-$STAMP.dump"
+else
+  OUT="$DEST/fuse-control-$STAMP.dump"
+fi
 TMP="$OUT.part"
+
+# Borra los archivos más antiguos de un patrón dejando los N más recientes.
+prune_by_count() {
+  local pattern="$1" keep="$2" n=0 f
+  while IFS= read -r f; do
+    [ -n "$f" ] || continue
+    n=$((n + 1))
+    if [ "$n" -gt "$keep" ]; then
+      rm -f "$f"
+      echo "[$(date -Is)] retención: borrado $f"
+    fi
+  done < <(ls -1t "$DEST"/$pattern 2>/dev/null || true)
+}
 
 mkdir -p "$DEST"
 
@@ -52,8 +100,13 @@ mv "$TMP" "$OUT"
 SIZE="$(du -h "$OUT" | cut -f1)"
 echo "[$(date -Is)] OK $OUT ($SIZE)"
 
+# Serie diaria: por antigüedad (KEEP_DAYS). Solo toca fuse-control-*.dump.
 find "$DEST" -name 'fuse-control-*.dump' -type f -mtime +"$KEEP_DAYS" -print -delete
-echo "[$(date -Is)] retención aplicada: se conservan $KEEP_DAYS días"
+echo "[$(date -Is)] retención diaria: se conservan $KEEP_DAYS días"
+
+# Serie pre-deploy: por conteo (KEEP_PREDEPLOY más recientes). Solo toca
+# pre-deploy-*.dump, así que nunca borra los respaldos diarios.
+prune_by_count 'pre-deploy-*.dump' "$KEEP_PREDEPLOY"
 
 # Respaldo del volumen local de evidencias de entrega (T8)
 EVIDENCE_VOL="${EVIDENCE_VOLUME:-$(docker volume ls -q --filter name=fuse_evidence_prod | head -n1 || true)}"

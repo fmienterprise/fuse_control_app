@@ -64,6 +64,19 @@ if [[ "$WEB_ONLY" -eq 1 ]]; then
     || { echo "FALLO: no existe fuse-control-api:$REMOTE_CUR en el VPS." >&2; exit 1; }
 fi
 
+# --- 0. Backup pre-deploy (obligatorio: sin respaldo no se despliega) --------
+echo
+echo "== 0/6 backup pre-deploy de la BD en $REMOTE"
+scp deploy/backup.sh "$REMOTE:/tmp/backup.sh" \
+  || { echo "FALLO: no se pudo enviar backup.sh al VPS. Deploy ABORTADO." >&2; exit 1; }
+ssh "$REMOTE" 'sudo install -m 750 /tmp/backup.sh /opt/fuse-control/backup.sh && rm -f /tmp/backup.sh' \
+  || { echo "FALLO: no se pudo instalar backup.sh en el VPS. Deploy ABORTADO." >&2; exit 1; }
+if ! ssh "$REMOTE" "sudo /opt/fuse-control/backup.sh --label $SHA"; then
+  echo "FALLO: el respaldo pre-deploy NO se completó. Deploy ABORTADO (no se subió nada)." >&2
+  exit 1
+fi
+echo "   -> respaldo pre-deploy-$SHA listo (serie pre-deploy-*, se conservan las 3 más recientes)"
+
 # --- 2. Construir imágenes en tu PC ------------------------------------------
 echo
 echo "== 2/6 construyendo imágenes ($SHA)"
