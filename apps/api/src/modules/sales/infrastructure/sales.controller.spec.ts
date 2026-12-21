@@ -1505,6 +1505,52 @@ describe('SalesController.changeCustomerDocument (S4 — cambio de DNI/RUC con a
     expect(updateCall.data.customerDniRuc).toBe('28124510');
   });
 
+  it('anula y re-emite cuando cambia SOLO el tipo de documento manteniendo el mismo número (DNI -> PASAPORTE)', async () => {
+    const order = {
+      id: 'ord-cd-doctype-only',
+      shopifyOrderId: '7009',
+      orderNumber: '#1799',
+      salesId: 'SHOPIFY-7009',
+      customerDniRuc: '72471355',
+      customerDocumentType: 'DNI',
+      customerDocumentNumber: '72471355',
+      customerName: 'Beatriz Perozo',
+      bsaleDocumentId: 18500,
+      bsaleSerialNumber: 'TK08-1099',
+      lines: [],
+    };
+    const emitUseCase = {
+      execute: jest.fn(async () => ({
+        results: [{ orderId: 'ord-cd-doctype-only', outcome: 'EMITTED', bsaleDocumentId: 18501 }],
+      })),
+    };
+    const { controller, prisma, bsaleErp } = makeController(order, { emitUseCase });
+
+    const res: any = await controller.changeCustomerDocument(
+      'ord-cd-doctype-only',
+      {
+        customerDniRuc: '72471355',
+        customerDocumentType: 'PASAPORTE',
+        reason: 'Cliente extranjero, corregir tipo de documento a PASAPORTE',
+      },
+      actor,
+    );
+
+    expect(bsaleErp.voidDocument).toHaveBeenCalledWith(
+      expect.objectContaining({ bsaleDocumentId: 18500, bsaleDocumentNumber: 'TK08-1099' }),
+    );
+    const updateCall = prisma.orderJournal.update.mock.calls[0][0];
+    expect(updateCall.data.customerDocumentType).toBe('PASAPORTE');
+    expect(updateCall.data.customerDocumentNumber).toBe('72471355');
+    expect(updateCall.data.salesId).toBe('SHOPIFY-7009-R1');
+    expect(emitUseCase.execute).toHaveBeenCalledWith(
+      expect.objectContaining({ userId: actor.id, manual: true }),
+    );
+    expect(res.orderOutcome).toEqual(
+      expect.objectContaining({ orderId: 'ord-cd-doctype-only', outcome: 'EMITTED' }),
+    );
+  });
+
   it('cambia el documento sin comprobante emitido sin pedir anulación', async () => {
     const order = {
       id: 'ord-cd-3',

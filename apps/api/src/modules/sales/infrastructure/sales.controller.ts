@@ -21,6 +21,8 @@ import { CurrentUser } from '../../auth/infrastructure/decorators/current-user.d
 import {
   AuthUser,
   CustomerDocumentType,
+  inferCustomerDocumentType,
+  normalizeCustomerDocumentType,
   validateCustomerDocument,
 } from '@fuse/shared-types';
 import { PrismaService } from '../../../shared/infrastructure/prisma.service';
@@ -2067,9 +2069,17 @@ export class SalesController {
     }
 
     const previousCustomerDniRuc = String(order.customerDniRuc ?? '').trim() || null;
-    if (previousCustomerDniRuc && previousCustomerDniRuc === customerDniRuc) {
+    const previousCustomerDocumentType =
+      normalizeCustomerDocumentType((order as any).customerDocumentType) ||
+      inferCustomerDocumentType(previousCustomerDniRuc);
+    const sameNumber = Boolean(previousCustomerDniRuc && previousCustomerDniRuc === customerDniRuc);
+    const sameType =
+      previousCustomerDocumentType !== null &&
+      customerDocumentType !== undefined &&
+      previousCustomerDocumentType === customerDocumentType;
+    if (sameNumber && sameType) {
       throw new BadRequestException(
-        `SAME_CUSTOMER_DOCUMENT: la orden ${order.orderNumber} ya tiene el DNI/RUC «${customerDniRuc}».`,
+        `SAME_CUSTOMER_DOCUMENT: la orden ${order.orderNumber} ya tiene el documento ${previousCustomerDocumentType} «${customerDniRuc}».`,
       );
     }
 
@@ -2090,9 +2100,13 @@ export class SalesController {
       customerName !== String(order.customerName ?? '').trim()
         ? ` · nombre: ${String(order.customerName ?? '').trim() || 'vacío'} → ${customerName}`
         : '';
-    const obsText = `Cambio de DNI/RUC del cliente — ${
+    const prevDocLabel = previousCustomerDniRuc
+      ? `${previousCustomerDocumentType ? `${previousCustomerDocumentType} ` : ''}${previousCustomerDniRuc}`
+      : 'sin documento';
+    const nextDocLabel = `${customerDocumentType ? `${customerDocumentType} ` : ''}${customerDniRuc}`;
+    const obsText = `Cambio de documento del cliente — ${
       previousDocId ? `reemplaza doc BSale ${this.bsaleDocRef(order, previousDocId)} anulado · ` : ''
-    }${previousCustomerDniRuc ?? 'sin DNI/RUC'} → ${customerDniRuc}${nameChange} · Motivo: ${trimmedReason}`;
+    }${prevDocLabel} → ${nextDocLabel}${nameChange} · Motivo: ${trimmedReason}`;
 
     const prevReviewContext =
       order.reviewContext && typeof order.reviewContext === 'object'
@@ -2134,7 +2148,9 @@ export class SalesController {
             resolution: 'change_customer_document',
             manualCustomerVerified: true,
             previousCustomerDniRuc,
+            previousCustomerDocumentType,
             customerDniRuc,
+            customerDocumentType,
             voidedBsaleDocumentId: previousDocId,
             bsaleVoid: voidOutcome.info,
             reason: trimmedReason,
@@ -2156,7 +2172,9 @@ export class SalesController {
           payloadDiff: {
             orderNumber: order.orderNumber,
             previousDniRuc: previousCustomerDniRuc,
+            previousDocumentType: previousCustomerDocumentType,
             customerDniRuc,
+            customerDocumentType,
             previousName: order.customerName,
             customerName: customerName ?? order.customerName,
             voidedBsaleDocumentId: previousDocId,

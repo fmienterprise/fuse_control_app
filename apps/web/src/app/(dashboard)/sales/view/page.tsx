@@ -1272,7 +1272,8 @@ export default function SalesViewPage() {
   const [swapBusy, setSwapBusy] = useState(false);
   const [swapError, setSwapError] = useState<string | null>(null);
   const [swapNotice, setSwapNotice] = useState<string | null>(null);
-  // S5 — Completar datos del cliente (DNI/RUC + nombres) y re-emitir en BSale
+  // S5 — Completar datos del cliente (Tipo + Nro. documento + nombres) y re-emitir en BSale
+  const [customerDocTypeInput, setCustomerDocTypeInput] = useState<CustomerDocumentType>('DNI');
   const [customerDniInput, setCustomerDniInput] = useState('');
   const [customerNameInput, setCustomerNameInput] = useState('');
   const [customerEmitBusy, setCustomerEmitBusy] = useState(false);
@@ -1490,16 +1491,22 @@ export default function SalesViewPage() {
 
   useEffect(() => {
     if (!order) return;
-    setCustomerDniInput(order.customerDniRuc || '');
+    const initialDocNumber = order.customerDocumentNumber || order.customerDniRuc || '';
+    setCustomerDniInput(initialDocNumber);
+    setCustomerDocTypeInput(
+      normalizeCustomerDocumentType(order.customerDocumentType) ||
+        inferCustomerDocumentType(initialDocNumber) ||
+        'DNI',
+    );
     setCustomerNameInput(order.customerName || '');
-  }, [order?.id, order?.customerDniRuc, order?.customerName]);
+  }, [order?.id, order?.customerDniRuc, order?.customerDocumentNumber, order?.customerDocumentType, order?.customerName]);
 
   const handleUpdateCustomerAndEmit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!order || customerEmitBusy) return;
-    const cleanDni = customerDniInput.trim();
+    const cleanDni = customerDniInput.trim().toUpperCase();
     const cleanName = customerNameInput.trim().replace(/\s+/g, ' ');
-    const checkedDoc = validateCustomerDocument(cleanDni);
+    const checkedDoc = validateCustomerDocument(cleanDni, customerDocTypeInput);
     if (!checkedDoc.valid) {
       setCustomerEmitFeedback({
         ok: false,
@@ -1525,7 +1532,8 @@ export default function SalesViewPage() {
           credentials: 'include',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
-            customerDniRuc: cleanDni,
+            customerDniRuc: checkedDoc.documentNumber || cleanDni,
+            customerDocumentType: checkedDoc.documentType || customerDocTypeInput,
             customerName: cleanName,
           }),
         },
@@ -2499,12 +2507,22 @@ export default function SalesViewPage() {
     );
   }
 
-  // S3 — detect a DNI/RUC change that requires voiding + re-emitting the
-  // already-issued BSale document (BSale never updates the DNI/RUC of a
-  // document it already issued).
+  // S3 — detect a document number OR document type change that requires voiding +
+  // re-emitting the already-issued BSale document (BSale never updates the
+  // document number or isForeigner/companyOrPerson flags of an issued document).
   const editNormalized = validateCustomerEditForm(editForm).normalized;
+  const currentOrderDocType =
+    normalizeCustomerDocumentType(order.customerDocumentType) ||
+    inferCustomerDocumentType(order.customerDocumentNumber || order.customerDniRuc);
+  const editNextDocType =
+    normalizeCustomerDocumentType(editNormalized.customerDocumentType) ||
+    inferCustomerDocumentType(editNormalized.customerDniRuc);
+  const editDocTypeChanged = Boolean(
+    editNextDocType && currentOrderDocType !== editNextDocType,
+  );
   const editDniChanged =
-    String(editNormalized.customerDniRuc ?? '') !== String(order.customerDniRuc ?? '');
+    String(editNormalized.customerDniRuc ?? '') !== String(order.customerDniRuc ?? '') ||
+    editDocTypeChanged;
   const editNameChanged =
     String(editNormalized.customerName ?? '') !== String(order.customerName ?? '');
   const editDocFlowBlocked =
@@ -3622,26 +3640,57 @@ export default function SalesViewPage() {
               onSubmit={(e) => void handleUpdateCustomerAndEmit(e)}
               className="grid grid-cols-1 md:grid-cols-12 gap-3 items-end"
             >
-              <div className="md:col-span-3">
+              <div className="md:col-span-4">
                 <label
                   htmlFor="customer-dni-input"
                   className="block text-[11px] uppercase tracking-wider text-op-muted font-semibold mb-1"
                 >
-                  DNI / RUC
+                  Tipo y Nro. de documento
                 </label>
-                <input
-                  id="customer-dni-input"
-                  type="text"
-                  inputMode="numeric"
-                  maxLength={11}
-                  value={customerDniInput}
-                  onChange={(e) => setCustomerDniInput(e.target.value.replace(/[^\d]/g, ''))}
-                  placeholder="Ej. 72849102"
-                  disabled={customerEmitBusy}
-                  className="w-full h-9 px-3 rounded-md border border-neutral-300 bg-white text-xs font-mono outline-none focus:border-[#072C2C]"
-                />
+                <div className="flex gap-1.5">
+                  <select
+                    id="customer-doc-type-input"
+                    aria-label="Tipo de documento"
+                    value={customerDocTypeInput}
+                    onChange={(e) => setCustomerDocTypeInput(e.target.value as CustomerDocumentType)}
+                    disabled={customerEmitBusy}
+                    className="h-9 px-2 rounded-md border border-neutral-300 bg-white text-xs font-semibold text-op-text outline-none focus:border-[#072C2C]"
+                  >
+                    {CUSTOMER_DOCUMENT_TYPES.map((t) => (
+                      <option key={t} value={t}>
+                        {t}
+                      </option>
+                    ))}
+                  </select>
+                  <input
+                    id="customer-dni-input"
+                    type="text"
+                    inputMode={customerDocTypeInput === 'PASAPORTE' ? 'text' : 'numeric'}
+                    maxLength={12}
+                    value={customerDniInput}
+                    onChange={(e) => {
+                      const raw = e.target.value;
+                      setCustomerDniInput(
+                        customerDocTypeInput === 'PASAPORTE'
+                          ? raw.toUpperCase().replace(/[^A-Z0-9]/g, '')
+                          : raw.replace(/[^\d]/g, ''),
+                      );
+                    }}
+                    placeholder={
+                      customerDocTypeInput === 'CE'
+                        ? 'Ej. 007860485'
+                        : customerDocTypeInput === 'RUC'
+                          ? 'Ej. 20611213388'
+                          : customerDocTypeInput === 'PASAPORTE'
+                            ? 'Ej. AB123456'
+                            : 'Ej. 72849102'
+                    }
+                    disabled={customerEmitBusy}
+                    className="w-full h-9 px-3 rounded-md border border-neutral-300 bg-white text-xs font-mono outline-none focus:border-[#072C2C]"
+                  />
+                </div>
               </div>
-              <div className="md:col-span-5">
+              <div className="md:col-span-4">
                 <label
                   htmlFor="customer-name-input"
                   className="block text-[11px] uppercase tracking-wider text-op-muted font-semibold mb-1"
@@ -4347,11 +4396,17 @@ export default function SalesViewPage() {
               }
               setEditBusy(true);
               setEditError(null);
+              const nextDocType =
+                normalizeCustomerDocumentType(check.normalized.customerDocumentType) ||
+                inferCustomerDocumentType(check.normalized.customerDniRuc);
+              const docTypeChanged = Boolean(
+                nextDocType && currentOrderDocType !== nextDocType,
+              );
               const dniChanged =
                 String(check.normalized.customerDniRuc ?? '') !==
-                String(order.customerDniRuc ?? '');
-              // S3 — changing the DNI/RUC of an order that already has a BSale
-              // document requires voiding it and re-emitting with the new data.
+                  String(order.customerDniRuc ?? '') || docTypeChanged;
+              // S3 — changing the document number OR document type of an order
+              // that already has a BSale document requires voiding and re-emitting.
               if (dniChanged && order.bsaleDocumentId) {
                 if (editDocFlowBlocked || !changeDocReason.trim()) {
                   // The confirm button is disabled in this state; guard anyway.
