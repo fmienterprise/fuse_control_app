@@ -92,6 +92,43 @@ export class PrismaSyncStockRepository implements SyncStockRepositories {
     return reservations;
   }
 
+  async getLaunchSalesSince(since: Date, bsaleVariantIds: number[]): Promise<Map<number, number>> {
+    const targetSet = new Set(bsaleVariantIds.filter((id) => Number.isFinite(id) && id > 0));
+    const totals = new Map<number, number>();
+    if (targetSet.size === 0) return totals;
+
+    const mappings = await this.prisma.variantMapping.findMany({
+      where: { bsaleVariantId: { in: Array.from(targetSet) } },
+      select: { shopifyVariantId: true, bsaleVariantId: true },
+    });
+    const bsaleByShopify = new Map<string, number>();
+    for (const m of mappings) {
+      bsaleByShopify.set(m.shopifyVariantId, m.bsaleVariantId);
+    }
+
+    const orders = await this.prisma.orderJournal.findMany({
+      where: {
+        createdAt: { gte: since },
+        state: { not: 'FAILED' },
+      },
+      include: { lines: true },
+    });
+
+    for (const order of orders) {
+      for (const line of order.lines) {
+        if (line.isShippingService) continue;
+        const resolvedBsaleId =
+          Number.isFinite(line.bsaleVariantId) && line.bsaleVariantId > 0
+            ? line.bsaleVariantId
+            : (line.shopifyVariantId ? (bsaleByShopify.get(line.shopifyVariantId) ?? 0) : 0);
+        if (!targetSet.has(resolvedBsaleId)) continue;
+        totals.set(resolvedBsaleId, (totals.get(resolvedBsaleId) ?? 0) + line.quantity);
+      }
+    }
+
+    return totals;
+  }
+
   async saveSnapshots(
     snapshots: Array<{
       shopifyVariantId: string;

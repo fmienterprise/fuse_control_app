@@ -234,42 +234,68 @@ describe('SyncOfficeStockUseCase (TDD Suite — línea base publicada en Shopify
     ]);
   });
 
-  it('aplica override temporal de drop: PANT ROGUE CAMO S (1832) en 0 y resto de pants/jorts en 3', async () => {
+  it('descuenta ventas acumuladas del presupuesto simulado y se detiene en 0 sin volver a recargar', async () => {
     mockErpPort.fetchOfficeStocks.mockResolvedValueOnce([
-      { variantId: 1832, quantity: 1, quantityReserved: 0, quantityAvailable: 1 },
+      { variantId: 1832, quantity: 2, quantityReserved: 0, quantityAvailable: 2 },
+      { variantId: 1824, quantity: 0, quantityReserved: 0, quantityAvailable: 0 },
+      { variantId: 1823, quantity: 0, quantityReserved: 0, quantityAvailable: 0 },
       { variantId: 1826, quantity: 0, quantityReserved: 0, quantityAvailable: 0 },
     ]);
     mockRepos.getMappingsWithGroups.mockResolvedValueOnce([
       {
-        shopifyVariantId: '69640932163684',
+        shopifyVariantId: 'v-rogue-s',
         shopifyInventoryItemId: 'inv-rogue-s',
-        bsaleVariantId: 1832,
+        bsaleVariantId: 1832, // budget = 0
         sharedGroup: null,
       },
       {
-        shopifyVariantId: '69595859222628',
+        shopifyVariantId: 'v-woodlands-m',
+        shopifyInventoryItemId: 'inv-woodlands-m',
+        bsaleVariantId: 1824, // budget = 8, sold = 8 -> 0 (never refills)
+        sharedGroup: null,
+      },
+      {
+        shopifyVariantId: 'v-woodlands-s',
+        shopifyInventoryItemId: 'inv-woodlands-s',
+        bsaleVariantId: 1823, // budget = 8, sold = 7 -> 1
+        sharedGroup: null,
+      },
+      {
+        shopifyVariantId: 'v-dustworn-s',
         shopifyInventoryItemId: 'inv-dustworn-s',
-        bsaleVariantId: 1826,
+        bsaleVariantId: 1826, // budget = 8, sold = 5 -> 3
         sharedGroup: null,
       },
     ]);
     mockRepos.getUnfulfilledPaidReservations.mockResolvedValueOnce(new Map());
+    mockRepos.getLaunchSalesSince = jest.fn().mockResolvedValueOnce(
+      new Map([
+        [1832, 5],
+        [1824, 8],
+        [1823, 7],
+        [1826, 5],
+      ]),
+    );
     mockShopifyPort.fetchInventoryQuantities.mockResolvedValueOnce(
       new Map([
-        ['inv-rogue-s', 1],
+        ['inv-rogue-s', 3],
+        ['inv-woodlands-m', 3],
+        ['inv-woodlands-s', 3],
         ['inv-dustworn-s', 0],
       ]),
     );
     mockShopifyPort.setInventoryQuantities.mockResolvedValueOnce({
       success: true,
-      updatedCount: 2,
+      updatedCount: 4,
     });
 
     const summary = await useCase.execute({ mode: 'live' });
 
-    expect(summary.liveWritesExecuted).toBe(2);
+    expect(summary.liveWritesExecuted).toBe(4);
     expect(mockShopifyPort.setInventoryQuantities).toHaveBeenCalledWith([
       { inventoryItemId: 'inv-rogue-s', quantity: 0 },
+      { inventoryItemId: 'inv-woodlands-m', quantity: 0 },
+      { inventoryItemId: 'inv-woodlands-s', quantity: 1 },
       { inventoryItemId: 'inv-dustworn-s', quantity: 3 },
     ]);
   });

@@ -1,7 +1,7 @@
 import { Inject, Injectable } from '@nestjs/common';
 import { IErpPort, ERP_PORT } from '../../../shared/ports/erp.port';
 import { IShopifyPort, SHOPIFY_PORT } from '../../../shared/ports/shopify.port';
-import { EffectiveStockPolicy } from '../domain/effective-stock-policy';
+import { EffectiveStockPolicy, COMMERCIAL_STOCK_CAP } from '../domain/effective-stock-policy';
 import { DeltaCalculator, VariantStockComparison } from '../domain/delta-calculator';
 
 export interface MappingItem {
@@ -20,6 +20,7 @@ export interface MappingItem {
 export interface SyncStockRepositories {
   getMappingsWithGroups(): Promise<MappingItem[]>;
   getUnfulfilledPaidReservations(): Promise<Map<number, number>>;
+  getLaunchSalesSince?(since: Date, bsaleVariantIds: number[]): Promise<Map<number, number>>;
   saveSnapshots(
     snapshots: Array<{
       shopifyVariantId: string;
@@ -34,27 +35,28 @@ export interface SyncStockRepositories {
 export const SYNC_STOCK_REPOSITORIES = Symbol('SyncStockRepositories');
 
 /**
- * Temporary drop stock override (2026-12-20) while Samir finishes loading real
- * pants and jorts inventory in BSale:
- * - PANT ROGUE CAMO S (1832): forced to 0 (sold out).
- * - Remaining 20 pants/jorts variants (1811-1828, 1833, 1834): forced to 3 in Shopify.
- * Remove once Samir confirms all pants/jorts stock is loaded in BSale.
+ * Temporary drop simulated stock budget (2026-12-19 launch) while Samir finishes
+ * loading real pants & jorts inventory in BSale.
+ * Every non-failed sale since LAUNCH_SIMULATED_SINCE is permanently deducted from
+ * the budget: remaining = max(0, budget - soldSinceLaunch), published = min(remaining, 3).
+ * Once remaining hits 0, Shopify stays at 0 and NEVER refills.
  */
-export const LAUNCH_SHOPIFY_STOCK_OVERRIDE: ReadonlyMap<number, number> = new Map<number, number>([
+export const LAUNCH_SIMULATED_SINCE = new Date('2026-12-19T04:50:00.000Z');
+export const LAUNCH_SIMULATED_BUDGET: ReadonlyMap<number, number> = new Map<number, number>([
   // #928 PANT WASHED PITCH (S, M, L)
-  [1811, 3], [1812, 3], [1813, 3],
+  [1811, 8], [1812, 8], [1813, 8],
   // #929 PANT DEEPWOOD CAMO (S, M, L)
-  [1814, 3], [1815, 3], [1816, 3],
+  [1814, 8], [1815, 8], [1816, 8],
   // #930 PANT GHOST CAMO (S, M, L)
-  [1817, 3], [1818, 3], [1819, 3],
+  [1817, 8], [1818, 8], [1819, 8],
   // #931 JORT GHOST CAMO (S, M, L)
-  [1820, 3], [1821, 3], [1822, 3],
+  [1820, 8], [1821, 8], [1822, 8],
   // #932 JORT WOODLANDS OUTLINE (S, M, L)
-  [1823, 3], [1824, 3], [1825, 3],
+  [1823, 8], [1824, 8], [1825, 8],
   // #933 PANT DUSTWORN BLUE (S, M, L)
-  [1826, 3], [1827, 3], [1828, 3],
-  // #935 PANT ROGUE CAMO (S sold out = 0; M & L = 3)
-  [1832, 0], [1833, 3], [1834, 3],
+  [1826, 8], [1827, 8], [1828, 8],
+  // #935 PANT ROGUE CAMO (S sold out = 0; M = 6; L = 5)
+  [1832, 0], [1833, 6], [1834, 5],
 ]);
 
 export interface SyncStockOptions {
@@ -120,9 +122,15 @@ export class SyncOfficeStockUseCase {
       mappings.map((m) => [m.shopifyVariantId, m.shopifyInventoryItemId as string]),
     );
 
-    const [unfulfilledReservations, publishedQuantities] = await Promise.all([
+    const [unfulfilledReservations, publishedQuantities, launchSalesSince] = await Promise.all([
       this.repos.getUnfulfilledPaidReservations(),
       this.shopifyPort.fetchInventoryQuantities([...inventoryItemIdByVariant.values()]),
+      this.repos.getLaunchSalesSince
+        ? this.repos.getLaunchSalesSince(
+            LAUNCH_SIMULATED_SINCE,
+            Array.from(LAUNCH_SIMULATED_BUDGET.keys()),
+          )
+        : Promise.resolve(new Map<number, number>()),
     ]);
 
     // 3. Evaluar cada variante a través de EffectiveStockPolicy
@@ -168,9 +176,14 @@ export class SyncOfficeStockUseCase {
         sharedGroup: mapping.sharedGroup ?? undefined,
       });
 
-      const overrideTarget = LAUNCH_SHOPIFY_STOCK_OVERRIDE.get(bsaleVariantId);
+      const simulatedBudget = LAUNCH_SIMULATED_BUDGET.get(bsaleVariantId);
       const targetShopifyStock =
-        overrideTarget !== undefined ? overrideTarget : policyResult.targetShopifyStock;
+        simulatedBudget !== undefined
+          ? Math.min(
+              Math.max(0, simulatedBudget - (launchSalesSince.get(bsaleVariantId) ?? 0)),
+              COMMERCIAL_STOCK_CAP,
+            )
+          : policyResult.targetShopifyStock;
 
       comparisons.push({
         shopifyVariantId: mapping.shopifyVariantId,
