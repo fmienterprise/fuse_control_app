@@ -878,7 +878,13 @@ function modalidadLabel(order: OrderRecord, destinationProvince?: string | null)
     order.shippingServiceVariantId === 454 ||
     provinceCandidates.some((p) => {
       const v = (p ?? '').trim().toLowerCase();
-      return v !== '' && v !== 'lima' && v !== 'callao';
+      if (v === '') return false;
+      // Shopify envía "Lima (provincia)" o "Lima (departamento)"; todos los
+      // valores de Lima Metropolitana / Callao siguen siendo "Envío a Lima".
+      if (v === 'lima' || v === 'callao') return false;
+      if (/^lima\s*\((provincia|departamento)\)$/.test(v)) return false;
+      if (v === 'lima metropolitana' || v === 'provincia constitucional del callao') return false;
+      return true;
     });
   return isProvincia ? 'Envío a Provincia' : 'Envío a Lima';
 }
