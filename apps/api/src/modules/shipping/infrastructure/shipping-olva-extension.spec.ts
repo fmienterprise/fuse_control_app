@@ -269,5 +269,98 @@ describe('ShippingController — Olva Chrome extension endpoints (S8 / T8a)', ()
       expect(prisma.$executeRaw).not.toHaveBeenCalled();
       expect(audit.write).not.toHaveBeenCalled();
     });
+
+    // --- Validación de destinatario (incidente 21/12: rótulo sobre #1772) ---
+
+    const ACTIVE_WITH_PHONE = { ...BASE_ORDER, customer_phone: '+51949167087' };
+
+    it('adjunta al pedido activo cuando el destinatario del carrito coincide', async () => {
+      const { controller, prisma } = makeController({ orders: [ACTIVE_WITH_PHONE] });
+
+      const res = await controller.attachOlvaGuideFromExtension('#1750', {
+        guideNumber: '46007777-26',
+        pdfBase64: 'JVBERi0xLjQK',
+        receiverPhone: '949167087',
+        receiverDocument: '71234567',
+      });
+
+      expect(res.redirected).toBeUndefined();
+      expect(res.staged).toBeUndefined();
+      expect(res.orderNumber).toBe('#1750');
+      expect(prisma.$executeRaw.mock.calls[0]).toContain(BASE_ORDER.id);
+    });
+
+    it('rutea el rótulo al pedido que corresponde cuando el destinatario no coincide', async () => {
+      const other = { id: '22222222-2222-4222-8222-222222222222', orderNumber: 'TK09-1095' };
+      const { controller, prisma, audit } = makeController({
+        orders: [ACTIVE_WITH_PHONE],
+        queryRawRows: [other],
+      });
+
+      const res = await controller.attachOlvaGuideFromExtension('#1750', {
+        guideNumber: '46008888-26',
+        pdfBase64: 'JVBERi0xLjQK',
+        receiverPhone: '960967892',
+        receiverDocument: '72995895',
+        receiverName: 'Patrick Mc Gregor',
+      });
+
+      expect(res.redirected).toBe(true);
+      expect(res.redirectedFrom).toBe('#1750');
+      expect(res.orderNumber).toBe('TK09-1095');
+      expect(res.hasPdf).toBe(true);
+      // El UPDATE de persistGuideRecord apunta al pedido correcto
+      expect(prisma.$executeRaw.mock.calls[0]).toContain(other.id);
+      expect(audit.write).toHaveBeenCalledWith(
+        expect.objectContaining({ targetRef: other.id, actionCode: 'OLVA_GUIDE_ATTACHED_FROM_EXTENSION' }),
+      );
+    });
+
+    it('guarda el PDF en la bandeja de rótulos sin asignar cuando no hay coincidencia', async () => {
+      const { controller, prisma, audit } = makeController({
+        orders: [ACTIVE_WITH_PHONE],
+        queryRawRows: [],
+      });
+
+      const res = await controller.attachOlvaGuideFromExtension('#1750', {
+        guideNumber: '46009999-26',
+        pdfBase64: 'JVBERi0xLjQK',
+        receiverPhone: '960967892',
+        receiverDocument: '72995895',
+        receiverName: 'Patrick Mc Gregor',
+      });
+
+      expect(res.staged).toBe(true);
+      expect(res.orderNumber).toBeNull();
+      expect(res.hasPdf).toBe(true);
+
+      const calls = prisma.$executeRaw.mock.calls.map((c) => c.join('|'));
+      const staging = calls.find((s) => s.includes('olva_label_staging'));
+      expect(staging).toBeTruthy();
+      expect(staging).toContain('46009999-26');
+      expect(staging).toContain('data:application/pdf;base64,JVBERi0xLjQK');
+      // Jamás se escribe la guía en un pedido abierto
+      expect(calls.find((s) => s.includes('shipping_carrier'))).toBeUndefined();
+
+      expect(audit.write).toHaveBeenCalledWith(
+        expect.objectContaining({ actionCode: 'OLVA_LABEL_STAGED' }),
+      );
+    });
+
+    it('rechaza sin PDF cuando el destinatario no coincide (todavía no hay nada que perder)', async () => {
+      const { controller, prisma, audit } = makeController({
+        orders: [ACTIVE_WITH_PHONE],
+        queryRawRows: [],
+      });
+
+      await expect(
+        controller.attachOlvaGuideFromExtension('#1750', {
+          guideNumber: '46001111-26',
+          receiverPhone: '960967892',
+        }),
+      ).rejects.toThrow(BadRequestException);
+      expect(prisma.$executeRaw).not.toHaveBeenCalled();
+      expect(audit.write).not.toHaveBeenCalled();
+    });
   });
 });

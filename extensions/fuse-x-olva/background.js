@@ -172,6 +172,9 @@ async function handleAttachGuide(msg) {
   if (msg && msg.pdfBase64) payload.pdfBase64 = String(msg.pdfBase64);
   if (msg && msg.filename) payload.filename = String(msg.filename);
   if (msg && msg.presaleId) payload.presaleId = String(msg.presaleId);
+  if (msg && msg.receiverPhone) payload.receiverPhone = String(msg.receiverPhone);
+  if (msg && msg.receiverDocument) payload.receiverDocument = String(msg.receiverDocument);
+  if (msg && msg.receiverName) payload.receiverName = String(msg.receiverName);
 
   const url = `${fuseApi}/api/shipping/shipments/${encodeURIComponent(orderNumber)}/attach-olva-guide`;
 
@@ -217,6 +220,9 @@ async function handleAttachGuide(msg) {
     pdfBase64: payload.pdfBase64 || (prevCapture ? prevCapture.pdfBase64 : null),
     filename: payload.filename || (prevCapture ? prevCapture.filename : null),
     presaleId: payload.presaleId || (prevCapture ? prevCapture.presaleId : null),
+    receiverPhone: payload.receiverPhone || (prevCapture ? prevCapture.receiverPhone : null),
+    receiverDocument: payload.receiverDocument || (prevCapture ? prevCapture.receiverDocument : null),
+    receiverName: payload.receiverName || (prevCapture ? prevCapture.receiverName : null),
     hasPdf: Boolean(payload.pdfBase64 || (prevCapture && prevCapture.hasPdf)),
     attached: ok,
     attachStatus: status,
@@ -252,6 +258,9 @@ async function handleRetryAttach() {
     pdfBase64: cap.pdfBase64 || undefined,
     filename: cap.filename || undefined,
     presaleId: cap.presaleId || undefined,
+    receiverPhone: cap.receiverPhone || undefined,
+    receiverDocument: cap.receiverDocument || undefined,
+    receiverName: cap.receiverName || undefined,
   });
 }
 

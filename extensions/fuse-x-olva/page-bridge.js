@@ -79,6 +79,42 @@
     return null;
   }
 
+  /**
+   * Destinatario real del carrito Olva (`data.person`). FUSE lo usa para
+   * comprobar que el rótulo corresponde al pedido activo antes de adjuntarlo:
+   * si el operador estaba registrando a otro cliente, el rótulo nunca se pega
+   * en el pedido equivocado (y el PDF jamás se pierde).
+   */
+  function extractReceiver(json) {
+    if (!json || typeof json !== 'object') return null;
+    const inner = json.data && typeof json.data === 'object' ? json.data : json;
+    const person =
+      (inner.person && typeof inner.person === 'object' && inner.person) ||
+      (json.person && typeof json.person === 'object' && json.person) ||
+      (inner.destination && typeof inner.destination === 'object' && inner.destination.person) ||
+      null;
+    if (!person) return null;
+
+    const document = nonEmptyString(
+      person.document_number || person.documentNumber || person.document || person.dni || person.nro_documento,
+    );
+    const phone = nonEmptyString(
+      person.phone || person.phone_number || person.telefono || person.cell || person.celular,
+    );
+    const name =
+      nonEmptyString(
+        [
+          person.first_names || person.nombres,
+          person.last_name || person.last_names || person.apellido,
+        ]
+          .filter(Boolean)
+          .join(' '),
+      ) || nonEmptyString(person.name || person.fullName || person.full_name);
+
+    if (!document && !phone) return null;
+    return { document, phone, name };
+  }
+
   function extractGuideData(json, url) {
     if (!json || typeof json !== 'object') return null;
     if (PAYMENT_SESSION_RE.test(url)) return null;
@@ -185,8 +221,12 @@
       return;
     }
     if (isCartOrPayment || isPresale) {
+      const receiver = extractReceiver(json);
+      if (receiver) emit('RECEIVER_DATA', receiver);
       const guidePayload = extractGuideData(json, url);
-      if (guidePayload) emit('GUIDE_DATA', guidePayload);
+      if (guidePayload) {
+        emit('GUIDE_DATA', receiver ? { ...guidePayload, receiver } : guidePayload);
+      }
     }
   }
 

@@ -533,6 +533,11 @@
         pdfBase64: cap.pdfBase64 || undefined,
         filename: cap.filename || undefined,
         presaleId: cap.presaleId || undefined,
+        // Destinatario real del carrito Olva: FUSE lo valida contra el pedido
+        // activo para no pegar el rótulo en el pedido equivocado.
+        receiverPhone: (cap.receiver && cap.receiver.phone) || undefined,
+        receiverDocument: (cap.receiver && cap.receiver.document) || undefined,
+        receiverName: (cap.receiver && cap.receiver.name) || undefined,
       });
 
       if (res && res.ok) {
@@ -576,11 +581,22 @@
 
     if (msg.type === 'GUIDE_DATA') {
       const p = msg.payload;
+      if (p.receiver && (p.receiver.document || p.receiver.phone)) {
+        state.captured.receiver = p.receiver;
+      }
       if (p.guideNumber) {
         state.captured.guideNumber = String(p.guideNumber).trim();
         if (p.costPen !== null && p.costPen !== undefined) state.captured.costPen = p.costPen;
         if (p.presaleId) state.captured.presaleId = String(p.presaleId);
         maybeAttachCapturedGuide();
+      }
+      return;
+    }
+
+    if (msg.type === 'RECEIVER_DATA') {
+      const p = msg.payload;
+      if (p && (p.document || p.phone)) {
+        state.captured.receiver = { document: p.document || '', phone: p.phone || '', name: p.name || '' };
       }
       return;
     }

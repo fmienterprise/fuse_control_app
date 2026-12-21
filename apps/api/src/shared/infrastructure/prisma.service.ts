@@ -78,6 +78,23 @@ export const ADD_ONLY_SCHEMA_DDL: readonly string[] = [
      source TEXT,
      checked_at TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP
    )`,
+  // Rótulos Olva capturados por la extensión que NO se pudieron asignar a un
+  // pedido (destinatario distinto del pedido activo y sin coincidencia única).
+  // El PDF vive aquí hasta que un operador lo asigne: jamás se descarta.
+  `CREATE TABLE IF NOT EXISTS olva_label_staging (
+     id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+     guide_number TEXT NOT NULL,
+     order_hint TEXT,
+     receiver_document TEXT,
+     receiver_phone TEXT,
+     receiver_name TEXT,
+     cost_pen NUMERIC(10,2),
+     filename TEXT,
+     document_url TEXT NOT NULL,
+     created_at TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP,
+     assigned_order_id UUID,
+     assigned_at TIMESTAMP(3)
+   )`,
 ];
 
 @Injectable()

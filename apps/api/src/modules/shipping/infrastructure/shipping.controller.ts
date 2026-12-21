@@ -1682,6 +1682,10 @@ export class ShippingController {
       filename?: string | null;
       presaleId?: string | number | null;
       originLabel?: string | null;
+      /** Destinatario real del carrito Olva (lo aporta la extensión). */
+      receiverPhone?: string | null;
+      receiverDocument?: string | null;
+      receiverName?: string | null;
     },
     @CurrentUser() user?: AuthUser,
   ) {
@@ -1706,16 +1710,6 @@ export class ShippingController {
       }
     }
 
-    await persistGuideRecord(this.prisma, {
-      orderId: order.id,
-      carrier: 'olva',
-      guideNumber: cleanGuide,
-      securityCode: null,
-      documentUrl,
-      source: 'olva_extension' as any,
-      oseId: null,
-    });
-
     const parsedCostPen =
       typeof body?.costPen === 'number' &&
       Number.isFinite(body.costPen) &&
@@ -1723,45 +1717,128 @@ export class ShippingController {
         ? body.costPen
         : null;
 
-    if (parsedCostPen !== null) {
-      try {
-        await this.prisma.$executeRaw`
-          UPDATE orders_journal
-             SET quote_tariff_pen = ${parsedCostPen.toFixed(2)}
-           WHERE id = ${order.id}::uuid
-             AND (quote_tariff_pen IS NULL OR TRIM(quote_tariff_pen) = '')
-        `;
-      } catch {
-        // best-effort: no bloquear la captura de guía si falla la tarifa
-      }
-    }
-
     const cleanOriginLabel =
       typeof body?.originLabel === 'string' && body.originLabel.trim()
         ? body.originLabel.trim()
         : 'OLVA LIMA (Independencia)';
 
+    // --- Destinatario real del carrito Olva vs. pedido activo ---------------
+    // La extensión pega la guía en el pedido que esté ACTIVO en FUSE; si el
+    // operador estaba registrando a otro cliente, el rótulo caía en el pedido
+    // equivocado (incidente 21/12: rótulo de Patrick sobre #1772).
+    // Regla: jamás se pierde el PDF. Se rutea al pedido que corresponde, o si
+    // no hay coincidencia única, va a la bandeja `olva_label_staging`.
+    const digitsOnly = (value: unknown): string => String(value ?? '').replace(/\D/g, '');
+    const last9 = (value: string): string => value.slice(-9);
+    const receiverPhone = digitsOnly(body?.receiverPhone);
+    const receiverDocument = digitsOnly(body?.receiverDocument);
+    const receiverName =
+      typeof body?.receiverName === 'string' ? body.receiverName.trim() : '';
+    const activePhone = digitsOnly((order as any).customer_phone);
+    const activeDocument = digitsOnly((order as any).customerDniRuc);
+    const phoneMismatch =
+      receiverPhone.length >= 8 && activePhone.length >= 8 && last9(receiverPhone) !== last9(activePhone);
+    const docMismatch =
+      receiverDocument.length >= 6 && activeDocument.length >= 6 && receiverDocument !== activeDocument;
+
+    let targetOrder: { id: string; orderNumber: string } = order;
+    let redirectedFrom: string | null = null;
+    let staged = false;
+
+    if (phoneMismatch || docMismatch) {
+      const candidates: Array<{ id: string; orderNumber: string }> =
+        receiverPhone.length >= 8
+          ? ((await this.prisma.$queryRaw`
+              SELECT id, "orderNumber" FROM orders_journal
+               WHERE id <> ${order.id}::uuid
+                 AND shipping_guide_number IS NULL
+                 AND state <> 'FAILED'
+                 AND right(regexp_replace(COALESCE("customer_phone", ''), '[^0-9]', '', 'g'), 9) = ${last9(receiverPhone)}
+               ORDER BY "createdAt" DESC
+               LIMIT 5`) as any[])
+          : [];
+
+      if (candidates.length === 1) {
+        targetOrder = candidates[0];
+        redirectedFrom = order.orderNumber;
+      } else if (documentUrl) {
+        // Sin coincidencia única: el PDF se guarda para asignarlo después.
+        staged = true;
+        await this.prisma.$executeRaw`
+          INSERT INTO olva_label_staging
+            (guide_number, order_hint, receiver_document, receiver_phone, receiver_name,
+             cost_pen, filename, document_url)
+          VALUES (${cleanGuide}, ${order.orderNumber}, ${receiverDocument || null},
+                  ${receiverPhone || null}, ${receiverName || null},
+                  ${parsedCostPen !== null ? parsedCostPen.toFixed(2) : null},
+                  ${typeof body?.filename === 'string' ? body.filename : null},
+                  ${documentUrl})`;
+      } else {
+        throw new BadRequestException(
+          `OLVA_LABEL_RECIPIENT_MISMATCH: el destinatario del rótulo no corresponde al pedido ${orderNumber}. ` +
+            'No se adjuntó nada; vuelve a intentarlo cuando llegue el PDF para guardarlo sin asignar.',
+        );
+      }
+    }
+
+    if (!staged) {
+      await persistGuideRecord(this.prisma, {
+        orderId: targetOrder.id,
+        carrier: 'olva',
+        guideNumber: cleanGuide,
+        securityCode: null,
+        documentUrl,
+        source: 'olva_extension' as any,
+        oseId: null,
+      });
+
+      if (parsedCostPen !== null) {
+        try {
+          await this.prisma.$executeRaw`
+            UPDATE orders_journal
+               SET quote_tariff_pen = ${parsedCostPen.toFixed(2)}
+             WHERE id = ${targetOrder.id}::uuid
+               AND (quote_tariff_pen IS NULL OR TRIM(quote_tariff_pen) = '')
+          `;
+        } catch {
+          // best-effort: no bloquear la captura de guía si falla la tarifa
+        }
+      }
+    }
+
     await this.audit?.write({
       userId: user?.id ?? null,
       actorRole: user?.role || 'Sistema',
-      actionCode: 'OLVA_GUIDE_ATTACHED_FROM_EXTENSION',
-      targetRef: order.id,
+      actionCode: staged ? 'OLVA_LABEL_STAGED' : 'OLVA_GUIDE_ATTACHED_FROM_EXTENSION',
+      targetRef: staged ? order.id : targetOrder.id,
       payloadDiff: {
-        orderNumber: order.orderNumber,
+        orderNumber: staged ? order.orderNumber : targetOrder.orderNumber,
         guideNumber: cleanGuide,
         costPen: parsedCostPen,
         hasPdf: Boolean(documentUrl),
         originLabel: cleanOriginLabel,
+        ...(redirectedFrom ? { redirectedFrom } : {}),
+        ...(staged
+          ? { staged: true, receiver: receiverName || receiverDocument || receiverPhone }
+          : {}),
       },
     });
 
     return {
       success: true,
       carrier: 'olva',
-      orderId: order.id,
-      orderNumber: order.orderNumber,
+      orderId: staged ? order.id : targetOrder.id,
+      orderNumber: staged ? null : targetOrder.orderNumber,
       guideNumber: cleanGuide,
       hasPdf: Boolean(documentUrl),
+      ...(redirectedFrom ? { redirected: true, redirectedFrom } : {}),
+      ...(staged
+        ? {
+            staged: true,
+            message:
+              'Rótulo guardado en la bandeja de rótulos sin asignar: el destinatario no coincide con ningún pedido abierto.',
+          }
+        : {}),
     };
   }
 
