@@ -17,6 +17,7 @@ import {
   extractShalomAgencyHint,
   findNearestShalomAgencyByCoords,
   loadShalomAgencies,
+  resolveShalomAgencyId,
   resolveShalomOriginAgencyId,
 } from '../infrastructure/shipment-mapper.service';
 import { resolveShalomPackageForTier } from '../../../shared/adapters/shalom/shalom-package-tiers';
@@ -306,9 +307,17 @@ export class EmitGuideFlowAction {
 
     const destinationAgencyId =
       (carrier === 'shalom' && overrideAgencyId !== null ? overrideAgencyId : null) ??
-      destinationCandidates
-        .map((text) => assignShalomAgencyId(text))
-        .find((id) => id !== null) ??
+      (carrier === 'shalom'
+        ? resolveShalomAgencyId({
+            agencyHint: shalomAgencyHint,
+            street: delivery?.street,
+            city: delivery?.city,
+            province: delivery?.province,
+            deliveryAddress: delivery?.addressCard,
+          })
+        : destinationCandidates
+            .map((text) => assignShalomAgencyId(text))
+            .find((id) => id !== null) ?? null) ??
       (!isAmbiguousShalomCity &&
       typeof delivery?.latitude === 'number' &&
       typeof delivery?.longitude === 'number'
