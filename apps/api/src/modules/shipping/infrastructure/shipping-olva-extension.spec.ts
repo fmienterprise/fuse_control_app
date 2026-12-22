@@ -76,9 +76,10 @@ describe('ShippingController — Olva Chrome extension endpoints (S8 / T8a)', ()
         queryRawRows: [
           {
             shipping_guide_number: null,
-            customer_address: 'Fallback street',
-            customer_district: 'Lima',
-            customer_phone: '900000000',
+            customer_address: null,
+            customer_district: null,
+            customer_province: null,
+            customer_phone: null,
             quote_bulto: 'Caja S',
           },
         ],
@@ -129,6 +130,43 @@ describe('ShippingController — Olva Chrome extension endpoints (S8 / T8a)', ()
         existingGuideNumber: null,
       });
       expect(emissionDetailsProvider.getDetails).toHaveBeenCalledTimes(1);
+    });
+
+    it('prioritizes edited FUSE Control customer_address/district/province/phone over stale Shopify delivery details', async () => {
+      process.env.FUSE_SENDER_NAME = 'FUSE APPAREL S.A.C.';
+      process.env.FUSE_SENDER_DOCUMENT = '20611213388';
+      process.env.FUSE_SENDER_PHONE = '997556605';
+
+      const emissionDetailsProvider = {
+        getDetails: jest.fn().mockResolvedValue({
+          street: 'Ate, santa clara, av santa rosa, mz c lt 5',
+          reference: 'Ref vieja',
+          city: 'Lima',
+          province: 'Lima (departamento)',
+          receiverPhone: '900000000',
+          deliveryType: 'D',
+        }),
+      };
+
+      const { controller } = makeController({
+        queryRawRows: [
+          {
+            shipping_guide_number: null,
+            customer_address: 'Real Plaza Santa Clara olva oficina',
+            customer_district: 'Ate',
+            customer_province: 'Lima',
+            customer_phone: '+51949167087',
+            quote_bulto: 'caja_xs',
+          },
+        ],
+        emissionDetailsProvider,
+      });
+
+      const res = await controller.getOlvaPrefill('#1750');
+      expect(res.destination.address).toBe('Real Plaza Santa Clara olva oficina');
+      expect(res.destination.district).toBe('Ate');
+      expect(res.destination.province).toBe('Lima');
+      expect(res.receiver.phone).toBe('949167087');
     });
 
     it('falls back to FUSE public RUC when env is missing and survives Shopify provider errors', async () => {

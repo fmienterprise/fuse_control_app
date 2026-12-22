@@ -1551,7 +1551,7 @@ export class ShippingController {
     try {
       if (typeof (this.prisma as any)?.$queryRaw === 'function') {
         const rows: any[] = await this.prisma.$queryRaw`
-          SELECT shipping_guide_number, customer_address, customer_district, customer_phone, quote_bulto
+          SELECT shipping_guide_number, customer_address, customer_district, customer_province, customer_phone, quote_bulto
             FROM orders_journal
            WHERE id = ${order.id}::uuid
         `;
@@ -1598,18 +1598,20 @@ export class ShippingController {
     }
 
     const rawPhone = String(
-      deliveryDetails?.receiverPhone ?? extraRow?.customer_phone ?? order.customerPhone ?? '',
+      extraRow?.customer_phone || order.customerPhone || deliveryDetails?.receiverPhone || '',
     ).trim();
     // Shalom espera teléfono sin prefijo +51 (solo 9 dígitos)
     const receiverPhone = rawPhone.replace(/^\+51\s*/, '');
     const destinationAddress = String(
-      deliveryDetails?.street ?? extraRow?.customer_address ?? order.customerAddress ?? '',
+      extraRow?.customer_address || order.customerAddress || deliveryDetails?.street || '',
     ).trim();
     const destinationReference = String(deliveryDetails?.reference ?? '').trim();
     const destinationDistrict = String(
-      deliveryDetails?.city ?? extraRow?.customer_district ?? order.customerDistrict ?? '',
+      extraRow?.customer_district || order.customerDistrict || deliveryDetails?.city || '',
     ).trim();
-    const destinationProvince = String(deliveryDetails?.province ?? '').trim();
+    const destinationProvince = String(
+      extraRow?.customer_province || (order as any).customerProvince || deliveryDetails?.province || '',
+    ).trim();
 
     const rawBulto = String(extraRow?.quote_bulto ?? order.quoteBulto ?? '').trim();
     const rawDeclared = Number(order.grossTotalPen ?? order.totalAmount ?? 0);

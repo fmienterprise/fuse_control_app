@@ -1248,8 +1248,8 @@ export class ShipmentMapperService {
 
       const destinationInfo = destinations[order.orderNumber] ?? {};
       const persistedContact = persistedContacts.get(order.id);
-      const rawAddress = String(destinationInfo.address ?? persistedContact?.address ?? '').trim();
-      const rawDistrict = String(destinationInfo.city ?? persistedContact?.district ?? '').trim();
+      const rawAddress = String(persistedContact?.address || destinationInfo.address || '').trim();
+      const rawDistrict = String(persistedContact?.district || destinationInfo.city || '').trim();
       // BSale rows may already store the attributes reversed. Resolve them at
       // read time so existing orders benefit without a database backfill.
       const bsaleAddress =
@@ -1261,7 +1261,7 @@ export class ShipmentMapperService {
       const city = bsaleAddress ? (bsaleAddress.district ?? '') : rawDistrict;
       const province = bsaleAddress
         ? (bsaleAddress.province ?? persistedContact?.province ?? '')
-        : String(destinationInfo.province ?? persistedContact?.province ?? '').trim();
+        : String(persistedContact?.province || destinationInfo.province || '').trim();
       const hasCustomerCoords =
         typeof destinationInfo.latitude === 'number' &&
         typeof destinationInfo.longitude === 'number' &&
@@ -1293,9 +1293,9 @@ export class ShipmentMapperService {
           ? extractShalomAgencyHint(customerCarrierHint, rawAddress, bsaleDeliveryAddress)
           : null;
 
-      // Teléfono REAL de la orden (Shopify o respaldo persistido). Sin él → null:
+      // Teléfono REAL de la orden (editado/persistido en FUSE > Shopify). Sin él → null:
       // FUSE jamás deriva un número del DNI.
-      const phone = String(destinationInfo.phone ?? persistedContact?.phone ?? '').trim();
+      const phone = String(persistedContact?.phone || destinationInfo.phone || '').trim();
 
       const shalomLocationLabel = city || province;
       const shalomAgencyCount =

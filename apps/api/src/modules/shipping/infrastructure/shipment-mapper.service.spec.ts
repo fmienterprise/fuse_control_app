@@ -432,5 +432,65 @@ describe('ShipmentMapperService — S4 Olva origin display (OLVA LIMA (Independe
       expect(item.destinationAgencyId).toBe(533);
       expect(item.destination).toContain('AV. ARIAS ARAGUEZ');
     });
+
+    it('listShipments prioriza dirección, distrito, provincia y teléfono editados en FUSE (persistedContact) sobre Shopify', async () => {
+      const prismaMock = {
+        orderJournal: {
+          findMany: jest.fn().mockResolvedValue([
+            {
+              id: 'ord-tk08-1083',
+              orderNumber: '#1772',
+              source: 'SHOPIFY',
+              channel: 'WEB',
+              state: 'COMPLETED',
+              documentTypeId: 50,
+              shippingServiceVariantId: 453,
+              customerName: 'Alan Jesus Alvarez Pineda',
+              customerDniRuc: '03153778',
+              grossTotalPen: 101,
+              createdAt: new Date('2026-12-19T05:18:00Z'),
+              updatedAt: new Date('2026-12-22T23:54:00Z'),
+            },
+          ]),
+        },
+        $queryRaw: jest.fn((...args: any[]) => {
+          const sql = String(args[0]);
+          if (sql.includes('customer_carrier_hint')) {
+            return [
+              {
+                id: 'ord-tk08-1083',
+                customer_address: 'Real Plaza Santa Clara olva oficina',
+                customer_district: 'Ate',
+                customer_province: 'Lima',
+                customer_phone: '+51949167087',
+                customer_carrier_hint: null,
+              },
+            ];
+          }
+          return [];
+        }),
+      } as any;
+
+      const destinationsProvider = {
+        getDestinations: jest.fn().mockResolvedValue({
+          '#1772': {
+            address: 'Ate, santa clara, av santa rosa, mz c lt 5 urb la estrella de santa clara',
+            city: 'Lima',
+            province: 'Lima (departamento)',
+            phone: '+51900000000',
+          },
+        }),
+      } as any;
+
+      const service = new ShipmentMapperService(prismaMock, destinationsProvider);
+      const res = await service.listShipments();
+      const item = res.items[0] as any;
+      expect(item.destinationAddress).toBe('Real Plaza Santa Clara olva oficina');
+      expect(item.destination).toContain('Real Plaza Santa Clara olva oficina');
+      expect(item.destination).not.toContain('av santa rosa');
+      expect(item.destinationDistrict).toBe('Ate');
+      expect(item.destinationProvince).toBe('Lima');
+      expect(item.customerPhone).toBe('+51949167087');
+    });
   });
 });

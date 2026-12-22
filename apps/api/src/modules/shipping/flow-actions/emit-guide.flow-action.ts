@@ -174,14 +174,24 @@ export class EmitGuideFlowAction {
       }
     }
     let persistedCustomerPhone: string | null = null;
+    let persistedCustomerAddress: string | null = null;
+    let persistedCustomerDistrict: string | null = null;
+    let persistedCustomerProvince: string | null = null;
     try {
-      const phoneRows: any[] = await this.prisma.$queryRaw`
-        SELECT customer_phone
+      const contactRows: any[] = await this.prisma.$queryRaw`
+        SELECT customer_phone, customer_address, customer_district, customer_province
           FROM orders_journal
          WHERE id = ${order.id}::uuid
       `;
-      const rawPhone = String(phoneRows?.[0]?.customer_phone ?? '').trim();
+      const row = contactRows?.[0];
+      const rawPhone = String(row?.customer_phone ?? '').trim();
+      const rawAddr = String(row?.customer_address ?? '').trim();
+      const rawDist = String(row?.customer_district ?? '').trim();
+      const rawProv = String(row?.customer_province ?? '').trim();
       if (rawPhone) persistedCustomerPhone = rawPhone;
+      if (rawAddr) persistedCustomerAddress = rawAddr;
+      if (rawDist) persistedCustomerDistrict = rawDist;
+      if (rawProv) persistedCustomerProvince = rawProv;
     } catch {
       persistedCustomerPhone = null;
     }
@@ -190,7 +200,9 @@ export class EmitGuideFlowAction {
       normalizePeruMobilePhone(delivery?.receiverPhone) ||
       '';
 
-    const effectiveStreet = overrideAddress || delivery?.street || '';
+    const effectiveStreet = overrideAddress || persistedCustomerAddress || delivery?.street || '';
+    const effectiveCity = persistedCustomerDistrict || delivery?.city || '';
+    const effectiveProvince = persistedCustomerProvince || delivery?.province || '';
     const details: OlvaEmissionDetails | null =
       delivery || (carrier === 'olva' && effectiveStreet && overrideUbigeoId)
         ? {
@@ -207,19 +219,19 @@ export class EmitGuideFlowAction {
               deliveryType: delivery?.deliveryType || 'D',
               ...(overrideUbigeoId
               ? { ubigeoId: overrideUbigeoId }
-              : delivery.ubigeoId
+              : delivery?.ubigeoId
                 ? { ubigeoId: delivery.ubigeoId }
                 : {}),
-            ...(overrideCargoFlag || delivery.cargoFlag
-              ? { cargoFlag: overrideCargoFlag || delivery.cargoFlag }
+            ...(overrideCargoFlag || delivery?.cargoFlag
+              ? { cargoFlag: overrideCargoFlag || delivery?.cargoFlag }
               : overrideUbigeoId
                 ? { cargoFlag: '1' }
                 : {}),
-            ...(delivery.polygon ? { polygon: delivery.polygon } : {}),
+            ...(delivery?.polygon ? { polygon: delivery.polygon } : {}),
             // T28 — ciudad/provincia REALES: con ellas el registro resuelve el
             // ubigeo desde su catálogo si la geocodificación no lo devuelve.
-            ...(delivery.city ? { city: delivery.city } : {}),
-            ...(delivery.province ? { province: delivery.province } : {}),
+            ...(effectiveCity ? { city: effectiveCity } : {}),
+            ...(effectiveProvince ? { province: effectiveProvince } : {}),
           },
           ...(effectiveReceiverPhone ? { receiverPhone: effectiveReceiverPhone } : {}),
           ...(delivery?.receiverEmail ? { receiverEmail: delivery.receiverEmail } : {}),
@@ -310,9 +322,9 @@ export class EmitGuideFlowAction {
       (carrier === 'shalom'
         ? resolveShalomAgencyId({
             agencyHint: shalomAgencyHint,
-            street: delivery?.street,
-            city: delivery?.city,
-            province: delivery?.province,
+            street: effectiveStreet,
+            city: effectiveCity,
+            province: effectiveProvince,
             deliveryAddress: delivery?.addressCard,
           })
         : destinationCandidates
