@@ -40,14 +40,8 @@ test('envío gratis solo desde S/ 500 (S/ 0.00 con < S/ 500 es pago en destino /
 
 test('modalidad fuera de Lima sale Envío a Provincia como en Shopify, aunque la guía haya persistido el carrier', () => {
   const fn = source.match(/function modalidadLabel[\s\S]*?\n\}/)?.[0] ?? '';
-  assert.match(fn, /order\.customerProvince,/);
-  // Sin provincia grabada (venta BSale, variante null) manda el departamento
-  // destino confirmado: agencia elegida o destino del flujo de envío.
-  assert.match(fn, /order\.deliveryBranchDepartment,/);
-  assert.match(fn, /destinationProvince,/);
-  assert.match(fn, /order\.shippingServiceVariantId === 454 \|\|/);
-  assert.match(fn, /v !== 'lima' && v !== 'callao'/);
-  assert.match(fn, /isProvincia \? 'Envío a Provincia' : 'Envío a Lima'/);
+  assert.match(fn, /isProvinciaDestination\(order, destinationProvince\)/);
+  assert.match(fn, /'Envío a Provincia'\s*:\s*'Envío a Lima'/);
   // El carrier se persiste al emitir la guía ('shalom'/'olva'): jamás debe
   // volver "Lima" una venta a provincia (bug TK05 con guía Shalom).
   assert.doesNotMatch(fn, /shippingCarrier/);

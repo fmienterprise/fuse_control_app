@@ -15,6 +15,10 @@ import {
   type FiscalOrderStatusBadge,
   type OperationalShippingStatusBadge,
 } from '@/lib/shipping/sales-operational-status';
+import {
+  isProvinciaDestination,
+  resolvePreselectedCarrier,
+} from './view/sales-view-helpers';
 
 export type OrderSource = 'SHOPIFY' | 'BSALE';
 export type OrderChannel = 'WEB' | 'REDES' | 'TIENDA';
@@ -196,15 +200,7 @@ export function isShippingModality(order: Pick<OrderRecord, 'documentTypeId' | '
  * envío de Shopify (variante 453/454).
  */
 export function resolveDisplayCarrier(order: OrderRecord): 'shalom' | 'olva' {
-  const persisted = String(order.shippingCarrier ?? '').trim().toLowerCase();
-  if (persisted === 'shalom' || persisted === 'olva') return persisted;
-  const hint = String(order.customerCarrierHint ?? '')
-    .toLowerCase()
-    .normalize('NFKD')
-    .replace(/[\u0300-\u036f]/g, '');
-  if (/\bshalom\b/.test(hint)) return 'shalom';
-  if (/\bolva\b/.test(hint)) return 'olva';
-  return order.shippingServiceVariantId === 454 ? 'shalom' : 'olva';
+  return resolvePreselectedCarrier(order);
 }
 
 export function isPickupOrStoreModality(
@@ -869,26 +865,10 @@ function renderModalityBadge(order: OrderRecord, compact = false) {
       </span>
     );
   }
-  // Misma etiqueta que en Shopify: fuera de Lima/Callao es "Envío a Provincia"
-  // (variante 454 o provincia del cliente), nunca asumir Lima por ausencia de
-  // variante. El carrier NO manda: se persiste ('shalom'/'olva') al emitir la
-  // guía, así que una venta BSale a provincia con guía salía "Envío a Lima".
-  // Misma regla que modalidadLabel en el detalle (/sales/view).
-  const district = order.customerDistrict?.trim() ?? '';
-  const provinceCandidates = [
-    order.customerProvince,
-    order.deliveryBranchDepartment,
-    // Ventas BSale sin provincia grabada: el distrito guarda la ruta compuesta
-    // "Departamento / Provincia / Distrito / ..." (la misma que resuelve el
-    // mapper de envíos); el primer segmento es el departamento destino.
-    district.includes(' / ') ? district.split(' / ')[0] : '',
-  ];
-  const isProvincia =
-    order.shippingServiceVariantId === 454 ||
-    provinceCandidates.some((p) => {
-      const v = (p ?? '').trim().toLowerCase();
-      return v !== '' && v !== 'lima' && v !== 'callao';
-    });
+  // Misma etiqueta que en Shopify: fuera de Lima Metropolitana / Callao es
+  // "Envío a Provincia" (variante 454, provincia/departamento, ruta compuesta
+  // BSale o Lima Provincias). Regla compartida con /sales/view.
+  const isProvincia = isProvinciaDestination(order);
   const label = compact
     ? isProvincia
       ? 'Envío Provincia'

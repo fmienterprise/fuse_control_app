@@ -11,12 +11,15 @@ import {
   formatOlvaGuideNumber,
   formatOrderHeaderSummary,
   isBsaleNoFlowOrder,
+  isProvinciaDestination,
   isValidShalomClave,
   isValidShalomSecurityCode,
   resolveBsaleRedesDisplay,
   resolveCronRemainingSeconds,
   resolveOrderByUuid,
   resolveOrderChannelDisplay,
+  resolvePreselectedCarrier,
+  resolvePreselectedZona,
   resolveShipmentForOrder,
   validateCustomerEditForm,
   validateShalomClave,
@@ -264,6 +267,7 @@ test('T18/T31 · validateCustomerEditForm validates required fields, DNI/RUC, ph
   assert.deepEqual(valid.errors, {});
   assert.deepEqual(valid.normalized, {
     customerName: 'Carlos Ruiz',
+    customerDocumentType: 'DNI',
     customerDniRuc: '72188944',
     customerPhone: '987654321',
     customerAddress: 'Av. Larco 123',
@@ -652,5 +656,366 @@ test('S36-VIEW · resolveBsaleRedesDisplay shows social channel/seller ONLY for 
       sellerName: 'FERNANDO VENDEDOR LN',
     }).show,
     false,
+  );
+});
+
+test('isProvinciaDestination detects BSale Redes composite districts, non-Lima departments, and Lima Provincias', () => {
+  // Real BSale Redes cases (TK05-2004..2011, TK05-1988..2003) with variant null & province null/Lima
+  assert.equal(
+    isProvinciaDestination({
+      shippingServiceVariantId: null,
+      customerProvince: null,
+      customerDistrict: 'Abancay, Apurímac',
+    }),
+    true,
+    'TK05-2005 Abancay, Apurímac',
+  );
+  assert.equal(
+    isProvinciaDestination({
+      shippingServiceVariantId: null,
+      customerProvince: null,
+      customerDistrict: 'Concepción, Junín',
+    }),
+    true,
+    'TK05-2004 Concepción, Junín',
+  );
+  assert.equal(
+    isProvinciaDestination({
+      shippingServiceVariantId: null,
+      customerProvince: null,
+      customerDistrict: 'Tacna, Tacna',
+    }),
+    true,
+    'TK05-2006 Tacna, Tacna',
+  );
+  assert.equal(
+    isProvinciaDestination({
+      shippingServiceVariantId: null,
+      customerProvince: null,
+      customerDistrict: 'Marcona, Nazca, Ica',
+    }),
+    true,
+    'TK05-2008 Marcona, Nazca, Ica',
+  );
+  assert.equal(
+    isProvinciaDestination({
+      shippingServiceVariantId: null,
+      customerProvince: null,
+      customerDistrict: 'Sullana, Piura',
+    }),
+    true,
+    'TK05-2009 Sullana, Piura',
+  );
+  assert.equal(
+    isProvinciaDestination({
+      shippingServiceVariantId: null,
+      customerProvince: null,
+      customerDistrict: '( Ayacucho -Huamanga )',
+    }),
+    true,
+    'TK05-1993 ( Ayacucho -Huamanga )',
+  );
+  assert.equal(
+    isProvinciaDestination({
+      shippingServiceVariantId: null,
+      customerProvince: null,
+      customerDistrict: 'Wanchaq - cusco',
+    }),
+    true,
+    'TK05-1997 Wanchaq - cusco',
+  );
+  assert.equal(
+    isProvinciaDestination({
+      shippingServiceVariantId: null,
+      customerProvince: 'Lima',
+      customerDistrict: 'Barranca, Lima',
+    }),
+    true,
+    'TK05-2000 Barranca, Lima',
+  );
+  assert.equal(
+    isProvinciaDestination({
+      shippingServiceVariantId: null,
+      customerProvince: null,
+      customerDistrict: 'Lima / Huaura / Huaura / Huaura',
+    }),
+    true,
+    'TK05-1989 Lima / Huaura / Huaura / Huaura',
+  );
+
+  // Shopify Lima Provincias orders (#1782 Barranca, #1795 Huaral/Chancay)
+  assert.equal(
+    isProvinciaDestination({
+      shippingServiceVariantId: 453,
+      customerProvince: 'Lima (departamento)',
+      customerDistrict: 'Barranca',
+    }),
+    true,
+    'Shopify #1782 Barranca with Lima (departamento)',
+  );
+  assert.equal(
+    isProvinciaDestination({
+      shippingServiceVariantId: 453,
+      customerProvince: 'Lima (departamento)',
+      customerDistrict: 'Chancay',
+    }),
+    true,
+    'Shopify #1795 Chancay with Lima (departamento)',
+  );
+  assert.equal(
+    isProvinciaDestination({
+      shippingServiceVariantId: 453,
+      customerProvince: 'Lima (departamento)',
+      customerDistrict: 'Huaral',
+    }),
+    true,
+    'Shopify #1795 Huaral with Lima (departamento)',
+  );
+
+  // Explicit Lima Provincias province value and all Lima Provincias province/city tokens
+  assert.equal(
+    isProvinciaDestination({
+      shippingServiceVariantId: null,
+      customerProvince: 'Lima Provincias',
+      customerDistrict: null,
+    }),
+    true,
+  );
+  for (const token of [
+    'Barranca',
+    'Cajatambo',
+    'Canta',
+    'Cañete',
+    'Huaral',
+    'Huarochirí',
+    'Huaura',
+    'Oyón',
+    'Yauyos',
+    'Huacho',
+    'Chancay',
+    'Paramonga',
+    'Pativilca',
+    'Supe',
+    'Mala',
+    'Imperial',
+    'San Vicente de Cañete',
+    'Matucana',
+  ]) {
+    assert.equal(
+      isProvinciaDestination({
+        shippingServiceVariantId: null,
+        customerProvince: 'Lima (departamento)',
+        customerDistrict: token,
+      }),
+      true,
+      `Expected Lima Provincia token "${token}" to be provincia`,
+    );
+  }
+
+  // Variant 454, deliveryBranchDepartment, and destinationProvince fallback
+  assert.equal(isProvinciaDestination({ shippingServiceVariantId: 454 }), true);
+  assert.equal(
+    isProvinciaDestination({
+      shippingServiceVariantId: null,
+      customerProvince: 'Barranca',
+      customerDistrict: null,
+    }),
+    true,
+  );
+  assert.equal(
+    isProvinciaDestination({
+      shippingServiceVariantId: null,
+      customerProvince: null,
+      customerDistrict: 'Wanchaq · Cuzco',
+    }),
+    true,
+  );
+  assert.equal(
+    isProvinciaDestination({
+      shippingServiceVariantId: null,
+      customerProvince: null,
+      deliveryBranchDepartment: 'Arequipa',
+    }),
+    true,
+  );
+  assert.equal(
+    isProvinciaDestination(
+      { shippingServiceVariantId: null, customerProvince: null, customerDistrict: null },
+      'La Libertad',
+    ),
+    true,
+  );
+});
+
+test('isProvinciaDestination keeps Lima Metropolitana and Callao districts as Envío a Lima', () => {
+  // Real Shopify cases: #1783 Villa El Salvador + Lima (provincia), #1773 VMT + Lima (departamento)
+  assert.equal(
+    isProvinciaDestination({
+      shippingServiceVariantId: 453,
+      customerProvince: 'Lima (provincia)',
+      customerDistrict: 'Villa El Salvador',
+    }),
+    false,
+    'Shopify #1783 Villa El Salvador + Lima (provincia) must remain Lima',
+  );
+  assert.equal(
+    isProvinciaDestination({
+      shippingServiceVariantId: 453,
+      customerProvince: 'Lima (departamento)',
+      customerDistrict: 'Villa María del Triunfo',
+    }),
+    false,
+    'Shopify #1773 Villa María del Triunfo + Lima (departamento) must remain Lima',
+  );
+
+  const metroDistricts = [
+    'Villa El Salvador',
+    'Villa María del Triunfo',
+    'Los Olivos',
+    'San Juan de Miraflores',
+    'Santiago de Surco',
+    'Puente Piedra',
+    'Ate',
+    'Magdalena del Mar',
+    'Ventanilla',
+    'Bellavista',
+    'Callao',
+    'Lima',
+    'Barranco',
+    'San Martín de Porres',
+    'LIMA / LIMA / SANTA ANITA / AV HUAROCHIRI ENVIOS',
+  ];
+  const limaCallaoProvinces: Array<string | null> = [
+    'Lima',
+    'Lima (provincia)',
+    'Lima (departamento)',
+    'Lima Metropolitana',
+    'Callao',
+    'Provincia Constitucional del Callao',
+    null,
+  ];
+
+  for (const province of limaCallaoProvinces) {
+    for (const district of metroDistricts) {
+      assert.equal(
+        isProvinciaDestination({
+          shippingServiceVariantId: 453,
+          customerProvince: province,
+          customerDistrict: district,
+        }),
+        false,
+        `Expected (${district} / ${province ?? 'null'}) to remain Envío a Lima`,
+      );
+    }
+  }
+});
+
+test('resolvePreselectedCarrier and resolvePreselectedZona honor carrier hint, persisted carrier, preferredCarrier, and destination', () => {
+  // TK05-2007: OLVA AGENCIA + variant 454 -> olva + provincia
+  const tk2007 = {
+    shippingCarrier: null,
+    customerCarrierHint: 'OLVA AGENCIA',
+    shippingServiceVariantId: 454,
+    customerProvince: null,
+    customerDistrict: 'Cusco',
+  };
+  assert.equal(resolvePreselectedCarrier(tk2007), 'olva');
+  assert.equal(resolvePreselectedZona(tk2007), 'provincia');
+
+  // TK05-2005: SHALOM + variant null + Abancay, Apurímac -> shalom + provincia
+  const tk2005 = {
+    shippingCarrier: null,
+    customerCarrierHint: 'SHALOM',
+    shippingServiceVariantId: null,
+    customerProvince: null,
+    customerDistrict: 'Abancay, Apurímac',
+  };
+  assert.equal(resolvePreselectedCarrier(tk2005), 'shalom');
+  assert.equal(resolvePreselectedZona(tk2005), 'provincia');
+
+  // Priority 1: shipmentPreferredCarrier beats persisted/hint/variant
+  assert.equal(
+    resolvePreselectedCarrier(
+      {
+        shippingCarrier: 'olva',
+        customerCarrierHint: 'OLVA',
+        shippingServiceVariantId: 453,
+      },
+      'shalom',
+    ),
+    'shalom',
+  );
+
+  // Priority 2: order.shippingCarrier beats customerCarrierHint and variant
+  assert.equal(
+    resolvePreselectedCarrier(
+      {
+        shippingCarrier: 'shalom',
+        customerCarrierHint: 'OLVA AGENCIA',
+        shippingServiceVariantId: 453,
+      },
+      null,
+    ),
+    'shalom',
+  );
+
+  // Priority 3: customerCarrierHint beats variant
+  assert.equal(
+    resolvePreselectedCarrier(
+      {
+        shippingCarrier: null,
+        customerCarrierHint: 'Agencia Shalom',
+        shippingServiceVariantId: 453,
+      },
+      null,
+    ),
+    'shalom',
+  );
+
+  // Priority 4: variant fallback (454 -> shalom, else -> olva)
+  assert.equal(
+    resolvePreselectedCarrier({
+      shippingCarrier: null,
+      customerCarrierHint: null,
+      shippingServiceVariantId: 454,
+    }),
+    'shalom',
+  );
+  assert.equal(
+    resolvePreselectedCarrier({
+      shippingCarrier: null,
+      customerCarrierHint: null,
+      shippingServiceVariantId: 453,
+    }),
+    'olva',
+  );
+
+  // resolvePreselectedZona for Lima Metro vs Lima Provincias vs destinationProvince arg
+  assert.equal(
+    resolvePreselectedZona({
+      shippingServiceVariantId: 453,
+      customerProvince: 'Lima (provincia)',
+      customerDistrict: 'Villa El Salvador',
+    }),
+    'lima',
+  );
+  assert.equal(
+    resolvePreselectedZona({
+      shippingServiceVariantId: 453,
+      customerProvince: 'Lima (departamento)',
+      customerDistrict: 'Barranca',
+    }),
+    'provincia',
+  );
+  assert.equal(
+    resolvePreselectedZona(
+      {
+        shippingServiceVariantId: null,
+        customerProvince: null,
+        customerDistrict: null,
+      },
+      'Piura',
+    ),
+    'provincia',
   );
 });

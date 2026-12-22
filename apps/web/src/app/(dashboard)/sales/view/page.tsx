@@ -50,10 +50,13 @@ import {
   formatOlvaGuideNumber,
   formatOrderHeaderSummary,
   isBsaleNoFlowOrder,
+  isProvinciaDestination,
   isValidShalomSecurityCode,
   resolveBsaleRedesDisplay,
   resolveCronRemainingSeconds,
   resolveOrderByUuid,
+  resolvePreselectedCarrier,
+  resolvePreselectedZona,
   resolveShipmentForOrder,
   validateCustomerEditForm,
   validateShalomClave,
@@ -248,6 +251,7 @@ interface OrderRecord {
    * El indicador de fase se deriva de AQUÍ, nunca del estado fiscal. */
   shippingFlowState?: string | null;
   shippingCarrier?: string | null;
+  customerCarrierHint?: string | null;
   /** Guía REAL persistida (emit-guide/register-guide); null = sin guía. */
   shippingGuideNumber?: string | null;
   /** Correlativo real del DESPACHO BSale (doc 47), p.ej. `DC01-5158`. */
@@ -448,14 +452,18 @@ function quoteFreight(carrier: CarrierChoice, bulto: BultoId, zona: ZonaId): Quo
  * Documento 49 → recojo en tienda. Es solo preselección: el usuario siempre puede cambiar el courier.
  */
 function preselectedCarrier(order: OrderRecord, shipment?: ShipmentLite | null): CarrierChoice {
-  if (shipment?.preferredCarrier === 'shalom' || shipment?.preferredCarrier === 'olva') {
-    return shipment.preferredCarrier;
-  }
-  return order.shippingServiceVariantId === 454 ? 'shalom' : 'olva';
+  return resolvePreselectedCarrier(
+    {
+      shippingCarrier: order.shippingCarrier,
+      customerCarrierHint: order.customerCarrierHint ?? shipment?.customerCarrierHint ?? null,
+      shippingServiceVariantId: order.shippingServiceVariantId,
+    },
+    shipment?.preferredCarrier,
+  );
 }
 
-function preselectedZona(order: OrderRecord): ZonaId {
-  return order.shippingServiceVariantId === 454 ? 'provincia' : 'lima';
+function preselectedZona(order: OrderRecord, destinationProvince?: string | null): ZonaId {
+  return resolvePreselectedZona(order, destinationProvince);
 }
 
 export interface OlvaUbigeoOption {
@@ -861,32 +869,9 @@ function extractFallbackInstagram(raw?: string | null): string | null {
 
 function modalidadLabel(order: OrderRecord, destinationProvince?: string | null): string {
   if (isPickupDocumentType(order.documentTypeId)) return 'Recojo en Tienda (S/ 0)';
-  // Misma etiqueta que en Shopify: fuera de Lima/Callao es "Envío a Provincia"
-  // (variante 454 o provincia del cliente), no "a Lima". El carrier NO manda:
-  // se persiste ('shalom'/'olva') al emitir la guía, así que una venta BSale
-  // a provincia con guía salía "Envío a Lima" si el carrier decidía.
-  // La provincia del cliente puede venir vacía (ventas BSale sin provincia
-  // registrada, variante null): ahí manda el departamento destino confirmado
-  // en el flujo de envío (agencia asignada), si no una venta a Arequipa con
-  // guía Shalom salía "Envío a Lima" en esta misma vista.
-  const provinceCandidates = [
-    order.customerProvince,
-    order.deliveryBranchDepartment,
-    destinationProvince,
-  ];
-  const isProvincia =
-    order.shippingServiceVariantId === 454 ||
-    provinceCandidates.some((p) => {
-      const v = (p ?? '').trim().toLowerCase();
-      if (v === '') return false;
-      // Shopify envía "Lima (provincia)" o "Lima (departamento)"; todos los
-      // valores de Lima Metropolitana / Callao siguen siendo "Envío a Lima".
-      if (v === 'lima' || v === 'callao') return false;
-      if (/^lima\s*\((provincia|departamento)\)$/.test(v)) return false;
-      if (v === 'lima metropolitana' || v === 'provincia constitucional del callao') return false;
-      return true;
-    });
-  return isProvincia ? 'Envío a Provincia' : 'Envío a Lima';
+  return isProvinciaDestination(order, destinationProvince)
+    ? 'Envío a Provincia'
+    : 'Envío a Lima';
 }
 
 function stateLabel(state: string, errorCode?: string | null): string {
@@ -2654,7 +2639,20 @@ export default function SalesViewPage() {
       : !phase.done &&
         !hasRealGuide &&
         !order.shippingFlowState);
-  const effectiveZona: ZonaId = zonaChoice ?? preselectedZona(order);
+  const shalomDestAgency = shipment?.destinationAgencyId
+    ? SHALOM_DEST_AGENCIES.find((a) => a.id === shipment.destinationAgencyId) ?? null
+    : null;
+  const resolvedDestinationProvince =
+    shipment?.destinationProvince ||
+    shipment?.deliveryBranchDepartment ||
+    (shalomDestAgency
+      ? shalomDestAgency.department.toUpperCase() === 'LIMA' &&
+        shalomDestAgency.province &&
+        shalomDestAgency.province.toUpperCase() !== 'LIMA'
+        ? shalomDestAgency.province
+        : shalomDestAgency.department
+      : null);
+  const effectiveZona: ZonaId = zonaChoice ?? preselectedZona(order, resolvedDestinationProvince);
   const bultoOptions =
     envioCarrier === 'olva' ? BULTOS.filter((b) => OLVA_BULTOS.includes(b.id)) : BULTOS;
   const effectiveBulto: BultoId = bultoOptions.some((b) => b.id === bultoChoice)
@@ -4344,15 +4342,7 @@ export default function SalesViewPage() {
                   <p className="text-[11px] text-op-muted mt-0.5">
                     {isDirectStore
                       ? 'Sin flujo de envío'
-                      : modalidadLabel(
-                          order,
-                          shipment?.destinationProvince ||
-                            shipment?.deliveryBranchDepartment ||
-                            (shipment?.destinationAgencyId
-                              ? SHALOM_DEST_AGENCIES.find((a) => a.id === shipment.destinationAgencyId)
-                                  ?.department ?? null
-                              : null),
-                        )}
+                      : modalidadLabel(order, resolvedDestinationProvince)}
                   </p>
                 </div>
                 {!isDirectStore && !isRecojo ? (
@@ -4967,9 +4957,9 @@ export default function SalesViewPage() {
                       ? 'Shalom Pro'
                       : 'Olva Courier'}
                   </span>
-                  {shipment?.customerCarrierHint ? (
+                  {shipment?.customerCarrierHint || order.customerCarrierHint ? (
                     <span className="ml-2 inline-flex items-center rounded bg-white/10 border border-white/15 px-1.5 py-0.5 text-[10px] font-bold text-[#00D4AA]">
-                      Cliente indicó: &ldquo;{shipment.customerCarrierHint}&rdquo;
+                      Cliente indicó: &ldquo;{shipment?.customerCarrierHint || order.customerCarrierHint}&rdquo;
                     </span>
                   ) : null}
                 </p>

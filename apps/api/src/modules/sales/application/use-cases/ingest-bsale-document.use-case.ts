@@ -179,6 +179,7 @@ export function extractClientInfo(
   customerPhone: string | null;
   customerAddress: string | null;
   customerDistrict: string | null;
+  customerProvince: string | null;
   customerCarrierHint: string | null;
 } {
   const client =
@@ -222,6 +223,11 @@ export function extractClientInfo(
   // Keep street and location in their actual fields even when BSale attributes
   // are reversed; existing rows are normalized again by shipment consumers.
   const addressParts = resolveBsaleAddress({ address: rawAddress, district: rawDistrict });
+  const rawProvince =
+    (typeof addressParts.province === 'string' ? addressParts.province.trim() : '') ||
+    (typeof doc?.province === 'string' ? doc.province.trim() : '') ||
+    (typeof client.province === 'string' ? client.province.trim() : '') ||
+    '';
 
   return {
     customerDniRuc,
@@ -229,6 +235,7 @@ export function extractClientInfo(
     customerPhone: rawPhone || null,
     customerAddress: addressParts.street || null,
     customerDistrict: addressParts.districtRaw || null,
+    customerProvince: rawProvince || null,
     customerCarrierHint: readAttrValue(attributes, 'AGENCIA'),
   };
 }
@@ -574,6 +581,7 @@ export class IngestBsaleDocumentUseCase {
       customerPhone,
       customerAddress,
       customerDistrict,
+      customerProvince,
       customerCarrierHint,
     } = extractClientInfo(doc, attrs);
     const { salesChannel, sellerName } = extractSalesChannelAttributes(attrs);
@@ -602,6 +610,7 @@ export class IngestBsaleDocumentUseCase {
         grossTotalPen,
         paidAt,
         shopifyCreatedAt: null,
+        ...(customerProvince ? { customerProvince } : {}),
         ...(salesChannel ? { salesChannel } : {}),
         ...(sellerName ? { sellerName } : {}),
         ...(customerInstagram ? { customerInstagram } : {}),

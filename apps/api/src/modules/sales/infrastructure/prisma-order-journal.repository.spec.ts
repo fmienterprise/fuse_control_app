@@ -512,4 +512,38 @@ describe('PrismaOrderJournalRepository — T32 sales_channel and seller_name per
     expect(sql).toContain('seller_name');
     expect($executeRaw.mock.calls[0].slice(1)).toEqual(['WhatsApp', 'samir', 'journal-t32']);
   });
+
+  it('createOrderWithLines persists BSale customerProvince via COALESCE SQL even when other extended fields are omitted', async () => {
+    const create = jest.fn().mockResolvedValue({ id: 'journal-bsale-prov', lines: [] });
+    const $executeRaw = jest.fn().mockResolvedValue(1);
+    const repo = new PrismaOrderJournalRepository({ orderJournal: { create }, $executeRaw } as any);
+
+    await repo.createOrderWithLines({
+      shopifyOrderId: null,
+      orderNumber: 'TK05-2101',
+      salesId: 'BSALE-95101',
+      source: 'BSALE',
+      channel: 'REDES',
+      documentTypeId: 45,
+      customerName: 'Cliente Provincia',
+      grossTotalPen: '140.00',
+      paidAt: new Date('2026-12-05T10:00:00.000Z'),
+      customerProvince: 'Lima Provincias',
+      lines: [],
+    });
+
+    expect($executeRaw).toHaveBeenCalledTimes(1);
+    const sql = $executeRaw.mock.calls[0][0].join('?');
+    expect(sql).toContain('customer_province = COALESCE(customer_province, NULLIF(');
+    expect($executeRaw.mock.calls[0].slice(1)).toEqual([
+      null,
+      null,
+      null,
+      'Lima Provincias',
+      null,
+      null,
+      null,
+      'journal-bsale-prov',
+    ]);
+  });
 });

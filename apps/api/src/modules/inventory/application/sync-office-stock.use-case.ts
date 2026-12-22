@@ -49,8 +49,8 @@ export const LAUNCH_SIMULATED_BUDGET: ReadonlyMap<number, number> = new Map<numb
   [1814, 8], [1815, 8], [1816, 8],
   // #930 PANT GHOST CAMO (S, M, L)
   [1817, 8], [1818, 8], [1819, 8],
-  // #931 JORT GHOST CAMO (S, M, L)
-  [1820, 8], [1821, 8], [1822, 8],
+  // #931 JORT GHOST CAMO (S, M, L — agotado, forzado a 0 por solicitud de Samir 2026-12-21)
+  [1820, 0], [1821, 0], [1822, 0],
   // #932 JORT WOODLANDS OUTLINE (S, M, L)
   [1823, 8], [1824, 8], [1825, 8],
   // #933 PANT DUSTWORN BLUE (S, M, L)

@@ -14,7 +14,7 @@ export interface ShalomClaveValidationResult {
 }
 
 import {
-  CustomerDocumentType,
+  type CustomerDocumentType,
   validateCustomerDocument,
   normalizeCustomerDocumentNumber,
   normalizeCustomerDocumentType,
@@ -676,4 +676,174 @@ export function validateCustomerEditForm(
     errors,
     normalized,
   };
+}
+
+export interface DestinationOrderInput {
+  shippingServiceVariantId?: number | null;
+  customerProvince?: string | null;
+  customerDistrict?: string | null;
+  deliveryBranchDepartment?: string | null;
+}
+
+export interface CarrierPreselectionOrderInput {
+  shippingCarrier?: string | null;
+  customerCarrierHint?: string | null;
+  shippingServiceVariantId?: number | null;
+}
+
+const PERU_PROVINCE_DEPARTMENTS = new Set<string>([
+  'amazonas',
+  'ancash',
+  'apurimac',
+  'arequipa',
+  'ayacucho',
+  'cajamarca',
+  'cusco',
+  'cuzco',
+  'huancavelica',
+  'huanuco',
+  'ica',
+  'junin',
+  'la libertad',
+  'lambayeque',
+  'loreto',
+  'madre de dios',
+  'moquegua',
+  'pasco',
+  'piura',
+  'puno',
+  'san martin',
+  'tacna',
+  'tumbes',
+  'ucayali',
+]);
+
+const LIMA_PROVINCIAS_TOKENS = new Set<string>([
+  'barranca',
+  'cajatambo',
+  'canta',
+  'canete',
+  'huaral',
+  'huarochiri',
+  'huaura',
+  'oyon',
+  'yauyos',
+  'huacho',
+  'chancay',
+  'paramonga',
+  'pativilca',
+  'supe',
+  'mala',
+  'imperial',
+  'san vicente de canete',
+  'matucana',
+]);
+
+function normalizeLocationValue(raw?: string | null): string {
+  return String(raw ?? '')
+    .trim()
+    .toLowerCase()
+    .normalize('NFKD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .replace(/\s+/g, ' ');
+}
+
+function isLimaOrCallaoProvinceLabel(normalized: string): boolean {
+  if (normalized === 'lima' || normalized === 'callao') return true;
+  if (/^lima\s*\((provincia|departamento)\)$/.test(normalized)) return true;
+  if (
+    normalized === 'lima metropolitana' ||
+    normalized === 'provincia constitucional del callao'
+  ) {
+    return true;
+  }
+  return false;
+}
+
+function extractLocationSegments(raw?: string | null): string[] {
+  const normalized = normalizeLocationValue(raw);
+  if (!normalized) return [];
+  return normalized
+    .split(/[/,\-–—·;|()]+/)
+    .map((segment) => segment.replace(/^[.\s]+|[.\s]+$/g, '').replace(/\s+/g, ' '))
+    .filter(Boolean);
+}
+
+/**
+ * Classifies whether a shipping destination is outside Lima Metropolitana / Callao
+ * ("Envío a Provincia"). Handles Shopify variant 454, province candidates,
+ * BSale composite district strings (comma/slash/dash/paren formats), and
+ * Lima Provincias (Barranca, Huaura, Huaral, Chancay, Cañete, etc.) while
+ * keeping Lima Metropolitana & Callao districts as "Envío a Lima".
+ */
+export function isProvinciaDestination(
+  order: DestinationOrderInput,
+  destinationProvince?: string | null,
+): boolean {
+  if (order.shippingServiceVariantId === 454) return true;
+
+  const provinceCandidates = [
+    order.customerProvince,
+    order.deliveryBranchDepartment,
+    destinationProvince,
+  ];
+
+  let isExplicitLimaMetro = false;
+
+  for (const candidate of provinceCandidates) {
+    const normalized = normalizeLocationValue(candidate);
+    if (!normalized) continue;
+    if (normalized === 'lima provincias') return true;
+    if (normalized === 'lima metropolitana') {
+      isExplicitLimaMetro = true;
+      continue;
+    }
+    if (!isLimaOrCallaoProvinceLabel(normalized)) return true;
+  }
+
+  const districtSegments = extractLocationSegments(order.customerDistrict);
+  for (const segment of districtSegments) {
+    if (segment === 'lima provincias') return true;
+    if (PERU_PROVINCE_DEPARTMENTS.has(segment)) return true;
+    if (!isExplicitLimaMetro && LIMA_PROVINCIAS_TOKENS.has(segment)) return true;
+  }
+
+  return false;
+}
+
+/**
+ * Resolves the preselected shipping carrier in priority order:
+ * 1. shipmentPreferredCarrier ('shalom' | 'olva')
+ * 2. order.shippingCarrier ('shalom' | 'olva')
+ * 3. order.customerCarrierHint (/\bshalom\b/ -> 'shalom', /\bolva\b/ -> 'olva')
+ * 4. order.shippingServiceVariantId === 454 ? 'shalom' : 'olva'
+ */
+export function resolvePreselectedCarrier(
+  order: CarrierPreselectionOrderInput,
+  shipmentPreferredCarrier?: string | null,
+): 'shalom' | 'olva' {
+  const preferred = String(shipmentPreferredCarrier ?? '').trim().toLowerCase();
+  if (preferred === 'shalom' || preferred === 'olva') return preferred;
+
+  const persisted = String(order.shippingCarrier ?? '').trim().toLowerCase();
+  if (persisted === 'shalom' || persisted === 'olva') return persisted;
+
+  const hint = String(order.customerCarrierHint ?? '')
+    .toLowerCase()
+    .normalize('NFKD')
+    .replace(/[\u0300-\u036f]/g, '');
+  if (/\bshalom\b/.test(hint)) return 'shalom';
+  if (/\bolva\b/.test(hint)) return 'olva';
+
+  return order.shippingServiceVariantId === 454 ? 'shalom' : 'olva';
+}
+
+/**
+ * Resolves the preselected tariff zone ('provincia' | 'lima') from destination metadata.
+ */
+export function resolvePreselectedZona(
+  order: DestinationOrderInput,
+  destinationProvince?: string | null,
+): 'lima' | 'provincia' {
+  return isProvinciaDestination(order, destinationProvince) ? 'provincia' : 'lima';
 }

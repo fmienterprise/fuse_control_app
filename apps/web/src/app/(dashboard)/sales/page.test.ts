@@ -1293,3 +1293,61 @@ test('modality badge: fuera de Lima sale Envío a Provincia como en Shopify, aun
   // La única ocurrencia de "Envío a Lima" es la orden con provincia Lima.
   assert.equal((html.match(/Envío a Lima/g) ?? []).length, 1);
 });
+
+test('modality badge: detects BSale Redes composite districts and Lima Provincias while keeping Lima Metro/Callao as Envío a Lima', () => {
+  const mod = loadSalesPageModule();
+  const baseBsale = {
+    shopifyOrderId: null,
+    source: 'BSALE',
+    channel: 'REDES',
+    documentTypeId: 45,
+    shippingServiceVariantId: null,
+    shippingCarrier: null,
+    customerProvince: null,
+  };
+
+  const provinciaOrders = [
+    makeOrder({ ...baseBsale, id: 'tk-2005', orderNumber: 'TK05-2005', customerDistrict: 'Abancay, Apurímac', customerCarrierHint: 'SHALOM' }),
+    makeOrder({ ...baseBsale, id: 'tk-2004', orderNumber: 'TK05-2004', customerDistrict: 'Concepción, Junín' }),
+    makeOrder({ ...baseBsale, id: 'tk-2006', orderNumber: 'TK05-2006', customerDistrict: 'Tacna, Tacna' }),
+    makeOrder({ ...baseBsale, id: 'tk-2007', orderNumber: 'TK05-2007', shippingServiceVariantId: 454, customerCarrierHint: 'OLVA AGENCIA', customerDistrict: 'Arequipa' }),
+    makeOrder({ ...baseBsale, id: 'tk-2008', orderNumber: 'TK05-2008', customerDistrict: 'Marcona, Nazca, Ica' }),
+    makeOrder({ ...baseBsale, id: 'tk-2009', orderNumber: 'TK05-2009', customerDistrict: 'Sullana, Piura' }),
+    makeOrder({ ...baseBsale, id: 'tk-1993', orderNumber: 'TK05-1993', customerDistrict: '( Ayacucho -Huamanga )' }),
+    makeOrder({ ...baseBsale, id: 'tk-1997', orderNumber: 'TK05-1997', customerDistrict: 'Wanchaq - cusco' }),
+    makeOrder({ ...baseBsale, id: 'tk-2000', orderNumber: 'TK05-2000', customerProvince: 'Lima', customerDistrict: 'Barranca, Lima' }),
+    makeOrder({ ...baseBsale, id: 'tk-1989', orderNumber: 'TK05-1989', customerDistrict: 'Lima / Huaura / Huaura / Huaura' }),
+    makeOrder({ id: 'sh-1782', orderNumber: '#1782', documentTypeId: 50, shippingServiceVariantId: 453, customerProvince: 'Lima (departamento)', customerDistrict: 'Barranca' }),
+    makeOrder({ id: 'sh-1795', orderNumber: '#1795', documentTypeId: 50, shippingServiceVariantId: 453, customerProvince: 'Lima (departamento)', customerDistrict: 'Chancay' }),
+  ];
+
+  const limaOrders = [
+    makeOrder({ id: 'sh-1783', orderNumber: '#1783', documentTypeId: 50, shippingServiceVariantId: 453, customerProvince: 'Lima (provincia)', customerDistrict: 'Villa El Salvador' }),
+    makeOrder({ id: 'sh-1773', orderNumber: '#1773', documentTypeId: 50, shippingServiceVariantId: 453, customerProvince: 'Lima (departamento)', customerDistrict: 'Villa María del Triunfo' }),
+    makeOrder({ id: 'sh-olivos', orderNumber: '#1784', documentTypeId: 50, shippingServiceVariantId: 453, customerProvince: 'Lima', customerDistrict: 'Los Olivos' }),
+    makeOrder({ id: 'sh-callao', orderNumber: '#1785', documentTypeId: 50, shippingServiceVariantId: 453, customerProvince: 'Callao', customerDistrict: 'Ventanilla' }),
+  ];
+
+  const allOrders = [...provinciaOrders, ...limaOrders];
+  const html = renderToStaticMarkup(
+    React.createElement(mod.SalesOrdersTableCard, {
+      items: allOrders,
+      paginatedOrders: allOrders,
+      isLoading: false,
+      reconcilingId: null,
+      currentPage: 1,
+      pageSize: 25,
+      onPageChange: () => {},
+      onPageSizeChange: () => {},
+      onViewOrder: () => {},
+      onReconcile: () => {},
+    }),
+  );
+
+  assert.equal((html.match(/Envío a Provincia/g) ?? []).length, provinciaOrders.length);
+  assert.equal((html.match(/Envío a Lima/g) ?? []).length, limaOrders.length);
+
+  // Carrier resolution stays consistent for TK05-2007 (OLVA AGENCIA + 454) and TK05-2005 (SHALOM + null)
+  assert.equal(mod.resolveDisplayCarrier(provinciaOrders[3]), 'olva');
+  assert.equal(mod.resolveDisplayCarrier(provinciaOrders[0]), 'shalom');
+});

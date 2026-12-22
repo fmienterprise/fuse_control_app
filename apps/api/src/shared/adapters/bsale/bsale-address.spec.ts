@@ -75,4 +75,113 @@ describe('resolveBsaleAddress — S3 DIRECCION + CIUDAD', () => {
       null,
     );
   });
+
+  describe('comma-separated, multi-segment, and parenthesized BSale locations', () => {
+    it.each([
+      ['Abancay, Apurímac', 'Abancay', 'Apurímac'],
+      ['Concepción, Junín', 'Concepción', 'Junín'],
+      ['Tacna, Tacna', 'Tacna', 'Tacna'],
+      ['Sullana, Piura', 'Sullana', 'Piura'],
+      ['Marcona, Nazca, Ica', 'Marcona, Nazca', 'Ica'],
+      ['Santiago de Surco, Lima', 'Santiago de Surco', 'Lima'],
+      ['( Ayacucho -Huamanga )', 'Huamanga', 'Ayacucho'],
+      ['Wanchaq - cusco', 'Wanchaq', 'cusco'],
+    ])('parses "%s" -> district="%s", province="%s" and preserves districtRaw', (raw, district, province) => {
+      const parts = resolveBsaleAddress({ address: 'Av. Principal 100', district: raw });
+
+      expect(parts.districtRaw).toBe(raw);
+      expect(parts.district).toBe(district);
+      expect(parts.province).toBe(province);
+      expect(parts.street).toBe('Av. Principal 100');
+    });
+
+    it('parses multi-slash paths without duplicating the matched region', () => {
+      const laLibertad = resolveBsaleAddress({
+        address: 'Jr. Progreso 210',
+        district: 'La Libertad / Virú / Chao / Chao',
+      });
+      expect(laLibertad.districtRaw).toBe('La Libertad / Virú / Chao / Chao');
+      expect(laLibertad.province).toBe('La Libertad');
+      expect(laLibertad.district).toBe('Virú, Chao');
+      expect(laLibertad.district?.toUpperCase()).not.toContain('LA LIBERTAD');
+
+      const ate = resolveBsaleAddress({
+        address: 'Mz. C Lt. 8',
+        district: 'Lima / Lima / Ate-vitarte / Urb Santa Elvira',
+      });
+      expect(ate.districtRaw).toBe('Lima / Lima / Ate-vitarte / Urb Santa Elvira');
+      expect(ate.province).toBe('Lima');
+      expect(ate.district).toBe('Ate-vitarte, Urb Santa Elvira');
+    });
+
+    it('does not falsely swap structured location paths like Pueblo Libre, Lima or multi-slash Urb paths into street', () => {
+      const puebloLibre = resolveBsaleAddress({
+        address: 'Condominio Sol 302',
+        district: 'Pueblo Libre, Lima',
+      });
+      expect(puebloLibre.street).toBe('Condominio Sol 302');
+      expect(puebloLibre.districtRaw).toBe('Pueblo Libre, Lima');
+      expect(puebloLibre.district).toBe('Pueblo Libre');
+      expect(puebloLibre.province).toBe('Lima');
+
+      const multiSlashWithDigit = resolveBsaleAddress({
+        address: 'Frente al parque',
+        district: 'Lima / Lima / Ate-vitarte / Urb Santa Elvira 2da Etapa',
+      });
+      expect(multiSlashWithDigit.street).toBe('Frente al parque');
+      expect(multiSlashWithDigit.province).toBe('Lima');
+      expect(multiSlashWithDigit.district).toBe('Ate-vitarte, Urb Santa Elvira 2da Etapa');
+    });
+  });
+
+  describe('Lima Provincias vs Lima Metropolitana and Callao', () => {
+    it.each([
+      ['Barranca, Lima', 'Barranca'],
+      ['Lima / Huaura / Huaura / Huaura', 'Huaura'],
+      ['Huacho, Lima', 'Huacho'],
+      ['Huaral, Lima', 'Huaral'],
+      ['Chancay, Lima', 'Chancay'],
+      ['Cañete, Lima', 'Cañete'],
+      ['San Vicente de Cañete, Lima', 'San Vicente de Cañete'],
+      ['Imperial, Cañete, Lima', 'Imperial, Cañete'],
+      ['Mala, Lima', 'Mala'],
+      ['Asia, Lima', 'Asia'],
+      ['Canta, Lima', 'Canta'],
+      ['Huarochirí, Lima', 'Huarochirí'],
+      ['Matucana, Lima', 'Matucana'],
+      ['Yauyos, Lima', 'Yauyos'],
+      ['Oyón, Lima', 'Oyón'],
+      ['Cajatambo, Lima', 'Cajatambo'],
+      ['Paramonga, Lima', 'Paramonga'],
+      ['Pativilca, Lima', 'Pativilca'],
+      ['Supe, Lima', 'Supe'],
+    ])('classifies "%s" as province="Lima Provincias" while keeping districtRaw', (raw, expectedDistrict) => {
+      const parts = resolveBsaleAddress({ address: 'Av. Grau 50', district: raw });
+
+      expect(parts.districtRaw).toBe(raw);
+      expect(parts.district).toBe(expectedDistrict);
+      expect(parts.province).toBe('Lima Provincias');
+    });
+
+    it.each([
+      ['Lima / Los Olivos', 'Los Olivos', 'Lima'],
+      ['Lima - Cercado de Lima', 'Cercado de Lima', 'Lima'],
+      ['Santiago de Surco, Lima', 'Santiago de Surco', 'Lima'],
+      ['Barranco, Lima', 'Barranco', 'Lima'],
+      ['Lima / Lima / Ate-vitarte / Urb Santa Elvira', 'Ate-vitarte, Urb Santa Elvira', 'Lima'],
+      [
+        'Lima / Lima / San Martín de Porres / Urb Canta Callao',
+        'San Martín de Porres, Urb Canta Callao',
+        'Lima',
+      ],
+      ['Bellavista, Callao', 'Bellavista', 'Callao'],
+      ['Callao / Ventanilla', 'Ventanilla', 'Callao'],
+    ])('keeps Lima Metropolitana and Callao "%s" out of Lima Provincias', (raw, district, province) => {
+      const parts = resolveBsaleAddress({ address: 'Jr. Central 10', district: raw });
+
+      expect(parts.districtRaw).toBe(raw);
+      expect(parts.district).toBe(district);
+      expect(parts.province).toBe(province);
+    });
+  });
 });

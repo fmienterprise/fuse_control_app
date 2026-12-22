@@ -299,4 +299,39 @@ describe('SyncOfficeStockUseCase (TDD Suite — línea base publicada en Shopify
       { inventoryItemId: 'inv-dustworn-s', quantity: 3 },
     ]);
   });
+
+  it('mantiene JORT GHOST CAMO (1820, 1821, 1822) en 0 en todas las tallas aunque BSale tenga stock', async () => {
+    mockErpPort.fetchOfficeStocks.mockResolvedValueOnce([
+      { variantId: 1820, quantity: 5, quantityReserved: 0, quantityAvailable: 5 },
+      { variantId: 1821, quantity: 3, quantityReserved: 0, quantityAvailable: 3 },
+      { variantId: 1822, quantity: 2, quantityReserved: 0, quantityAvailable: 2 },
+    ]);
+    mockRepos.getMappingsWithGroups.mockResolvedValueOnce([
+      { shopifyVariantId: 'v-jort-ghost-s', shopifyInventoryItemId: 'inv-jort-ghost-s', bsaleVariantId: 1820, sharedGroup: null },
+      { shopifyVariantId: 'v-jort-ghost-m', shopifyInventoryItemId: 'inv-jort-ghost-m', bsaleVariantId: 1821, sharedGroup: null },
+      { shopifyVariantId: 'v-jort-ghost-l', shopifyInventoryItemId: 'inv-jort-ghost-l', bsaleVariantId: 1822, sharedGroup: null },
+    ]);
+    mockRepos.getUnfulfilledPaidReservations.mockResolvedValueOnce(new Map());
+    mockRepos.getLaunchSalesSince = jest.fn().mockResolvedValueOnce(new Map());
+    mockShopifyPort.fetchInventoryQuantities.mockResolvedValueOnce(
+      new Map([
+        ['inv-jort-ghost-s', 3],
+        ['inv-jort-ghost-m', 2],
+        ['inv-jort-ghost-l', 2],
+      ]),
+    );
+    mockShopifyPort.setInventoryQuantities.mockResolvedValueOnce({
+      success: true,
+      updatedCount: 3,
+    });
+
+    const summary = await useCase.execute({ mode: 'live' });
+
+    expect(summary.liveWritesExecuted).toBe(3);
+    expect(mockShopifyPort.setInventoryQuantities).toHaveBeenCalledWith([
+      { inventoryItemId: 'inv-jort-ghost-s', quantity: 0 },
+      { inventoryItemId: 'inv-jort-ghost-m', quantity: 0 },
+      { inventoryItemId: 'inv-jort-ghost-l', quantity: 0 },
+    ]);
+  });
 });
