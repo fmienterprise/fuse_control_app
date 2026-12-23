@@ -234,54 +234,54 @@ describe('SyncOfficeStockUseCase (TDD Suite — línea base publicada en Shopify
     ]);
   });
 
-  it('descuenta ventas acumuladas del presupuesto simulado y se detiene en 0 sin volver a recargar', async () => {
+  it('descuenta ventas acumuladas del tope de jeans (Azul #933 y Negro #928) y se detiene en 0 sin volver a recargar', async () => {
     mockErpPort.fetchOfficeStocks.mockResolvedValueOnce([
-      { variantId: 1832, quantity: 2, quantityReserved: 0, quantityAvailable: 2 },
-      { variantId: 1824, quantity: 0, quantityReserved: 0, quantityAvailable: 0 },
-      { variantId: 1823, quantity: 0, quantityReserved: 0, quantityAvailable: 0 },
-      { variantId: 1826, quantity: 0, quantityReserved: 0, quantityAvailable: 0 },
+      { variantId: 1811, quantity: 0, quantityReserved: 0, quantityAvailable: 0 }, // Negro S: tope 19
+      { variantId: 1813, quantity: 0, quantityReserved: 0, quantityAvailable: 0 }, // Negro L: tope 14
+      { variantId: 1826, quantity: 0, quantityReserved: 0, quantityAvailable: 0 }, // Azul S: tope 21
+      { variantId: 1828, quantity: 0, quantityReserved: 0, quantityAvailable: 0 }, // Azul L: tope 14
     ]);
     mockRepos.getMappingsWithGroups.mockResolvedValueOnce([
       {
-        shopifyVariantId: 'v-rogue-s',
-        shopifyInventoryItemId: 'inv-rogue-s',
-        bsaleVariantId: 1832, // budget = 0
+        shopifyVariantId: 'v-pitch-s',
+        shopifyInventoryItemId: 'inv-pitch-s',
+        bsaleVariantId: 1811, // cap = 19, sold = 19 -> 0 (never refills)
         sharedGroup: null,
       },
       {
-        shopifyVariantId: 'v-woodlands-m',
-        shopifyInventoryItemId: 'inv-woodlands-m',
-        bsaleVariantId: 1824, // budget = 8, sold = 8 -> 0 (never refills)
+        shopifyVariantId: 'v-pitch-l',
+        shopifyInventoryItemId: 'inv-pitch-l',
+        bsaleVariantId: 1813, // cap = 14, sold = 13 -> 1
         sharedGroup: null,
       },
       {
-        shopifyVariantId: 'v-woodlands-s',
-        shopifyInventoryItemId: 'inv-woodlands-s',
-        bsaleVariantId: 1823, // budget = 8, sold = 7 -> 1
+        shopifyVariantId: 'v-blue-s',
+        shopifyInventoryItemId: 'inv-blue-s',
+        bsaleVariantId: 1826, // cap = 21, sold = 5 -> min(16, 3) = 3
         sharedGroup: null,
       },
       {
-        shopifyVariantId: 'v-dustworn-s',
-        shopifyInventoryItemId: 'inv-dustworn-s',
-        bsaleVariantId: 1826, // budget = 8, sold = 5 -> 3
+        shopifyVariantId: 'v-blue-l',
+        shopifyInventoryItemId: 'inv-blue-l',
+        bsaleVariantId: 1828, // cap = 14, sold = 15 -> 0
         sharedGroup: null,
       },
     ]);
     mockRepos.getUnfulfilledPaidReservations.mockResolvedValueOnce(new Map());
     mockRepos.getLaunchSalesSince = jest.fn().mockResolvedValueOnce(
       new Map([
-        [1832, 5],
-        [1824, 8],
-        [1823, 7],
+        [1811, 19],
+        [1813, 13],
         [1826, 5],
+        [1828, 15],
       ]),
     );
     mockShopifyPort.fetchInventoryQuantities.mockResolvedValueOnce(
       new Map([
-        ['inv-rogue-s', 3],
-        ['inv-woodlands-m', 3],
-        ['inv-woodlands-s', 3],
-        ['inv-dustworn-s', 0],
+        ['inv-pitch-s', 3],
+        ['inv-pitch-l', 3],
+        ['inv-blue-s', 0],
+        ['inv-blue-l', 2],
       ]),
     );
     mockShopifyPort.setInventoryQuantities.mockResolvedValueOnce({
@@ -293,45 +293,53 @@ describe('SyncOfficeStockUseCase (TDD Suite — línea base publicada en Shopify
 
     expect(summary.liveWritesExecuted).toBe(4);
     expect(mockShopifyPort.setInventoryQuantities).toHaveBeenCalledWith([
-      { inventoryItemId: 'inv-rogue-s', quantity: 0 },
-      { inventoryItemId: 'inv-woodlands-m', quantity: 0 },
-      { inventoryItemId: 'inv-woodlands-s', quantity: 1 },
-      { inventoryItemId: 'inv-dustworn-s', quantity: 3 },
+      { inventoryItemId: 'inv-pitch-s', quantity: 0 },
+      { inventoryItemId: 'inv-pitch-l', quantity: 1 },
+      { inventoryItemId: 'inv-blue-s', quantity: 3 },
+      { inventoryItemId: 'inv-blue-l', quantity: 0 },
     ]);
   });
 
-  it('mantiene JORT GHOST CAMO (1820, 1821, 1822) en 0 en todas las tallas aunque BSale tenga stock', async () => {
+  it('sincroniza automáticamente desde BSale Of. 3 los 5 productos Camo y Woodlands (incluyendo Jort Ghost Camo y Pant Rogue Camo)', async () => {
     mockErpPort.fetchOfficeStocks.mockResolvedValueOnce([
-      { variantId: 1820, quantity: 5, quantityReserved: 0, quantityAvailable: 5 },
-      { variantId: 1821, quantity: 3, quantityReserved: 0, quantityAvailable: 3 },
-      { variantId: 1822, quantity: 2, quantityReserved: 0, quantityAvailable: 2 },
+      { variantId: 1814, quantity: 13, quantityReserved: 0, quantityAvailable: 13 }, // Deepwood S -> 3
+      { variantId: 1817, quantity: 2, quantityReserved: 0, quantityAvailable: 2 },   // Ghost Camo S -> 2
+      { variantId: 1820, quantity: 4, quantityReserved: 0, quantityAvailable: 4 },   // Jort Ghost S -> 3
+      { variantId: 1823, quantity: 2, quantityReserved: 0, quantityAvailable: 2 },   // Jort Woodlands S -> 2
+      { variantId: 1832, quantity: 1, quantityReserved: 0, quantityAvailable: 1 },   // Rogue Camo S -> 1
     ]);
     mockRepos.getMappingsWithGroups.mockResolvedValueOnce([
+      { shopifyVariantId: 'v-deepwood-s', shopifyInventoryItemId: 'inv-deepwood-s', bsaleVariantId: 1814, sharedGroup: null },
+      { shopifyVariantId: 'v-ghost-s', shopifyInventoryItemId: 'inv-ghost-s', bsaleVariantId: 1817, sharedGroup: null },
       { shopifyVariantId: 'v-jort-ghost-s', shopifyInventoryItemId: 'inv-jort-ghost-s', bsaleVariantId: 1820, sharedGroup: null },
-      { shopifyVariantId: 'v-jort-ghost-m', shopifyInventoryItemId: 'inv-jort-ghost-m', bsaleVariantId: 1821, sharedGroup: null },
-      { shopifyVariantId: 'v-jort-ghost-l', shopifyInventoryItemId: 'inv-jort-ghost-l', bsaleVariantId: 1822, sharedGroup: null },
+      { shopifyVariantId: 'v-woodlands-s', shopifyInventoryItemId: 'inv-woodlands-s', bsaleVariantId: 1823, sharedGroup: null },
+      { shopifyVariantId: 'v-rogue-s', shopifyInventoryItemId: 'inv-rogue-s', bsaleVariantId: 1832, sharedGroup: null },
     ]);
     mockRepos.getUnfulfilledPaidReservations.mockResolvedValueOnce(new Map());
     mockRepos.getLaunchSalesSince = jest.fn().mockResolvedValueOnce(new Map());
     mockShopifyPort.fetchInventoryQuantities.mockResolvedValueOnce(
       new Map([
-        ['inv-jort-ghost-s', 3],
-        ['inv-jort-ghost-m', 2],
-        ['inv-jort-ghost-l', 2],
+        ['inv-deepwood-s', 0],
+        ['inv-ghost-s', 0],
+        ['inv-jort-ghost-s', 0],
+        ['inv-woodlands-s', 0],
+        ['inv-rogue-s', 0],
       ]),
     );
     mockShopifyPort.setInventoryQuantities.mockResolvedValueOnce({
       success: true,
-      updatedCount: 3,
+      updatedCount: 5,
     });
 
     const summary = await useCase.execute({ mode: 'live' });
 
-    expect(summary.liveWritesExecuted).toBe(3);
+    expect(summary.liveWritesExecuted).toBe(5);
     expect(mockShopifyPort.setInventoryQuantities).toHaveBeenCalledWith([
-      { inventoryItemId: 'inv-jort-ghost-s', quantity: 0 },
-      { inventoryItemId: 'inv-jort-ghost-m', quantity: 0 },
-      { inventoryItemId: 'inv-jort-ghost-l', quantity: 0 },
+      { inventoryItemId: 'inv-deepwood-s', quantity: 3 },
+      { inventoryItemId: 'inv-ghost-s', quantity: 2 },
+      { inventoryItemId: 'inv-jort-ghost-s', quantity: 3 },
+      { inventoryItemId: 'inv-woodlands-s', quantity: 2 },
+      { inventoryItemId: 'inv-rogue-s', quantity: 1 },
     ]);
   });
 });

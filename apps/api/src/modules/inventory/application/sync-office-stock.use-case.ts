@@ -35,28 +35,20 @@ export interface SyncStockRepositories {
 export const SYNC_STOCK_REPOSITORIES = Symbol('SyncStockRepositories');
 
 /**
- * Temporary drop simulated stock budget (2026-12-19 launch) while Samir finishes
- * loading real pants & jorts inventory in BSale.
+ * Simulated stock caps for the 2 denim jeans still pending BSale inventory load
+ * (physical count from Samir's area on 2026-12-23 15:22 Lima = 20:22 UTC).
+ * Camo pants & jorts (Deepwood, Ghost, Rogue, Woodlands Outline, Jort Ghost)
+ * were graduated to automatic BSale Office 3 sync on 2026-12-23.
  * Every non-failed sale since LAUNCH_SIMULATED_SINCE is permanently deducted from
- * the budget: remaining = max(0, budget - soldSinceLaunch), published = min(remaining, 3).
+ * the cap: remaining = max(0, budget - soldSince), published = min(remaining, 3).
  * Once remaining hits 0, Shopify stays at 0 and NEVER refills.
  */
-export const LAUNCH_SIMULATED_SINCE = new Date('2026-12-19T04:50:00.000Z');
+export const LAUNCH_SIMULATED_SINCE = new Date('2026-12-23T20:22:00.000Z');
 export const LAUNCH_SIMULATED_BUDGET: ReadonlyMap<number, number> = new Map<number, number>([
-  // #928 PANT WASHED PITCH (S, M, L)
-  [1811, 8], [1812, 8], [1813, 8],
-  // #929 PANT DEEPWOOD CAMO (S, M, L)
-  [1814, 8], [1815, 8], [1816, 8],
-  // #930 PANT GHOST CAMO (S, M, L)
-  [1817, 8], [1818, 8], [1819, 8],
-  // #931 JORT GHOST CAMO (S, M, L — agotado, forzado a 0 por solicitud de Samir 2026-12-21)
-  [1820, 0], [1821, 0], [1822, 0],
-  // #932 JORT WOODLANDS OUTLINE (S, M, L)
-  [1823, 8], [1824, 8], [1825, 8],
-  // #933 PANT DUSTWORN BLUE (S, M, L)
-  [1826, 8], [1827, 8], [1828, 8],
-  // #935 PANT ROGUE CAMO (S sold out = 0; M = 6; L = 5)
-  [1832, 0], [1833, 6], [1834, 5],
+  // #928 PANT WASHED PITCH — Pantalón Jean Negro (S=19, M=18, L=14)
+  [1811, 19], [1812, 18], [1813, 14],
+  // #933 PANT DUSTWORN BLUE — Pantalón Jean Azul (S=21, M=17, L=14)
+  [1826, 21], [1827, 17], [1828, 14],
 ]);
 
 export interface SyncStockOptions {
