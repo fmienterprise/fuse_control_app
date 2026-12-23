@@ -261,6 +261,15 @@ export interface IErpPort {
     bsaleDocumentId: number,
     bsaleDocumentNumber?: string | null,
   ): Promise<BsaleDocumentVoidState>;
+  /**
+   * Anula los despachos activos (`DC01`) asociados a un documento BSale
+   * mediante `DELETE /v1/shippings/:id.json`, devolviendo el stock a la
+   * oficina SIN anular ni modificar la boleta/ticket de venta.
+   */
+  voidDocumentShipping?(
+    bsaleDocumentId: number,
+    shippingSerial?: string | null,
+  ): Promise<{ voidedShippingIds: number[]; alreadyVoided: boolean }>;
 }
 
 export const ERP_PORT = Symbol('IErpPort');

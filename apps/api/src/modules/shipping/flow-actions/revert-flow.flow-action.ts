@@ -1,17 +1,30 @@
-import { BadRequestException, Injectable, NotFoundException } from '@nestjs/common';
+import { BadRequestException, Injectable } from '@nestjs/common';
 import { AuthUser } from '@fuse/shared-types';
 import { PrismaService } from '../../../shared/infrastructure/prisma.service';
 import { AuditLogWriter } from '../../../shared/infrastructure/audit-log.writer';
-import { isPickupDocumentType } from '../../../shared/utils/bsale-document-type';
+import {
+  isOperationalPickup,
+  isPickupDocumentType,
+} from '../../../shared/utils/bsale-document-type';
 import { SALES_FLOW_STATES } from './sales-flow-persistence';
+import {
+  buildFlowAuditSnapshot,
+  loadFullFlowOrder,
+  runWithTransactionalAudit,
+} from './flow-audit-snapshot';
 
 export interface RevertFlowInput {
   reason?: string;
   /**
-   * When true and the order was operationally switched to `store_pickup` from
-   * a shipping document (45/50), also clears `delivery_mode` back to shipping.
+   * When true and a shipping order (45/50) was operationally switched to
+   * `store_pickup`, clears `delivery_mode` back to shipping.
    */
   restoreShipping?: boolean;
+  /**
+   * When true and a pickup order (49/51) was operationally switched to
+   * shipping, clears `delivery_mode` back to native store pickup.
+   */
+  restorePickup?: boolean;
 }
 
 export interface RevertFlowResult {
@@ -39,8 +52,8 @@ const FINAL_FLOW_STATES = new Set<string>([
  *
  * Reverts an order back to its initial operational phase (pre-quote for
  * shipping; pre-prepare for pickup) strictly BEFORE dispatch/delivery (no
- * BSale DC01 cross yet). Never modifies fiscal `state` or `documentTypeId`,
- * preserves edited customer contact/address fields, and audits every revert.
+ * BSale DC01 cross yet). Saves a full, immutable operational snapshot inside
+ * the same DB transaction so zero data is ever lost for audit.
  */
 @Injectable()
 export class RevertFlowAction {
@@ -54,25 +67,7 @@ export class RevertFlowAction {
     body: RevertFlowInput,
     user?: AuthUser,
   ): Promise<RevertFlowResult> {
-    let rows: any[];
-    try {
-      rows = await this.prisma.$queryRaw`
-        SELECT id, "orderNumber", "bsaleSerialNumber", "documentTypeId",
-               state, "errorCode",
-               shipping_flow_state, shipping_carrier, shipping_guide_number,
-               shipping_security_code, shipping_dispatch_serial,
-               delivery_mode, "responsibleName"
-          FROM orders_journal
-         WHERE id = ${orderId}::uuid
-      `;
-    } catch {
-      throw new NotFoundException(`Pedido ${orderId} no encontrado.`);
-    }
-
-    const order = rows?.[0];
-    if (!order) {
-      throw new NotFoundException(`Pedido ${orderId} no encontrado.`);
-    }
+    const order = await loadFullFlowOrder(this.prisma, orderId);
 
     const state = String(order.state ?? '').toUpperCase();
     const errorCode = String(order.errorCode ?? '').toUpperCase();
@@ -92,13 +87,18 @@ export class RevertFlowAction {
       );
     }
 
+    const docType = Number(order.documentTypeId);
     const currentDeliveryMode = String(order.delivery_mode ?? '').trim() || null;
     const restoreShipping =
       body?.restoreShipping === true &&
       currentDeliveryMode === 'store_pickup' &&
-      !isPickupDocumentType(Number(order.documentTypeId));
+      !isPickupDocumentType(docType);
+    const restorePickup =
+      body?.restorePickup === true &&
+      isPickupDocumentType(docType) &&
+      !isOperationalPickup(docType, currentDeliveryMode);
 
-    if (!currentFlow && !restoreShipping) {
+    if (!currentFlow && !restoreShipping && !restorePickup) {
       throw new BadRequestException(
         `${order.orderNumber} ya está en la fase inicial: no hay pasos por retroceder.`,
       );
@@ -117,64 +117,75 @@ export class RevertFlowAction {
       );
     }
 
-    const nextDeliveryMode = restoreShipping ? null : currentDeliveryMode;
-    const nextCarrier = nextDeliveryMode === 'store_pickup' ? 'recojo' : null;
-
-    const updated = await this.prisma.$executeRaw`
-      UPDATE orders_journal
-         SET shipping_flow_state = NULL,
-             shipping_carrier = ${nextCarrier},
-             shipping_guide_number = NULL,
-             shipping_security_code = NULL,
-             shipping_shalom_clave = NULL,
-             shipping_document_url = NULL,
-             shipping_emitted_at = NULL,
-             shipping_emission_source = NULL,
-             shipping_ose_id = NULL,
-             shipping_tracking_snapshot = NULL,
-             quote_bulto = NULL,
-             quote_zona = NULL,
-             quote_tariff_pen = NULL,
-             "responsibleName" = NULL,
-             "responsibleAt" = NULL,
-             delivery_mode = ${nextDeliveryMode},
-             "updatedAt" = NOW()
-       WHERE id = ${orderId}::uuid
-         AND COALESCE(shipping_flow_state, '') NOT IN ('DISPATCHED', 'DELIVERED_STORE')
-         AND COALESCE(shipping_dispatch_serial, '') = ''
-    `;
-
-    if (updated === 0) {
-      throw new BadRequestException(
-        `${order.orderNumber} cambió a un estado final mientras se procesaba el retroceso.`,
-      );
-    }
-
+    const nextDeliveryMode =
+      restoreShipping || restorePickup ? null : currentDeliveryMode;
+    const nextIsPickup = isOperationalPickup(docType, nextDeliveryMode);
+    const nextCarrier = nextIsPickup ? 'recojo' : null;
     const previousGuide = String(order.shipping_guide_number ?? '').trim() || null;
+    const previousSnapshot = buildFlowAuditSnapshot(order);
+
     const actionText = restoreShipping
       ? `Pedido devuelto a flujo de envío (fase inicial) — Motivo: ${reason}`
-      : `Flujo retrocedido a fase inicial${previousGuide ? ` (guía previa ${previousGuide})` : ''} — Motivo: ${reason}`;
+      : restorePickup
+        ? `Pedido devuelto a Recojo en tienda (fase inicial) — Motivo: ${reason}`
+        : `Flujo retrocedido a fase inicial${previousGuide ? ` (guía previa ${previousGuide})` : ''} — Motivo: ${reason}`;
 
-    await this.audit.write({
-      userId: user?.id ?? null,
-      actorRole: user?.role || 'Sistema',
-      actionCode: 'SHIPPING_FLOW_REVERTED',
-      targetRef: order.id,
-      payloadDiff: {
-        orderNumber: order.orderNumber,
-        bsaleSerialNumber: order.bsaleSerialNumber ?? null,
-        previousFlowState: currentFlow,
-        previousCarrier: order.shipping_carrier ?? null,
-        previousGuideNumber: previousGuide,
-        previousSecurityCode: order.shipping_security_code ?? null,
-        previousResponsibleName: order.responsibleName ?? null,
-        previousDeliveryMode: currentDeliveryMode,
-        nextDeliveryMode,
-        restoreShipping,
-        reason,
-        text: actionText,
+    await runWithTransactionalAudit(
+      this.prisma,
+      this.audit,
+      {
+        user,
+        actionCode: 'SHIPPING_FLOW_REVERTED',
+        targetRef: order.id,
+        payloadDiff: {
+          orderNumber: order.orderNumber,
+          bsaleSerialNumber: order.bsaleSerialNumber ?? null,
+          previousFlowState: currentFlow,
+          previousCarrier: order.shipping_carrier ?? null,
+          previousGuideNumber: previousGuide,
+          previousSecurityCode: order.shipping_security_code ?? null,
+          previousResponsibleName: order.responsibleName ?? null,
+          previousDeliveryMode: currentDeliveryMode,
+          nextDeliveryMode,
+          restoreShipping,
+          restorePickup,
+          previousSnapshot,
+          reason,
+          text: actionText,
+        },
       },
-    });
+      async (tx) => {
+        const updated = await tx.$executeRaw`
+          UPDATE orders_journal
+             SET shipping_flow_state = NULL,
+                 shipping_carrier = ${nextCarrier},
+                 shipping_guide_number = NULL,
+                 shipping_security_code = NULL,
+                 shipping_shalom_clave = NULL,
+                 shipping_document_url = NULL,
+                 shipping_emitted_at = NULL,
+                 shipping_emission_source = NULL,
+                 shipping_ose_id = NULL,
+                 shipping_tracking_snapshot = NULL,
+                 quote_bulto = NULL,
+                 quote_zona = NULL,
+                 quote_tariff_pen = NULL,
+                 "responsibleName" = NULL,
+                 "responsibleAt" = NULL,
+                 delivery_mode = ${nextDeliveryMode},
+                 "updatedAt" = NOW()
+           WHERE id = ${orderId}::uuid
+             AND COALESCE(shipping_flow_state, '') NOT IN ('DISPATCHED', 'DELIVERED_STORE')
+             AND COALESCE(shipping_dispatch_serial, '') = ''
+        `;
+
+        if (updated === 0) {
+          throw new BadRequestException(
+            `${order.orderNumber} cambió a un estado final mientras se procesaba el retroceso.`,
+          );
+        }
+      },
+    );
 
     return {
       success: true,

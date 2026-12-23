@@ -17,6 +17,14 @@ import {
   SwitchToPickupFlowAction,
   SwitchToPickupInput,
 } from '../../shipping/flow-actions/switch-to-pickup.flow-action';
+import {
+  SwitchToShippingFlowAction,
+  SwitchToShippingInput,
+} from '../../shipping/flow-actions/switch-to-shipping.flow-action';
+import {
+  VoidDispatchAndRevertFlowAction,
+  VoidDispatchAndRevertInput,
+} from '../../shipping/flow-actions/void-dispatch-and-revert.flow-action';
 
 /**
  * T15 — Acciones REALES del flujo de envíos/recojos (Panel operativo).
@@ -34,6 +42,8 @@ export class SalesFlowActionsController {
     private readonly dispatchAction: DispatchFlowAction,
     private readonly revertFlowAction: RevertFlowAction,
     private readonly switchToPickupAction: SwitchToPickupFlowAction,
+    private readonly switchToShippingAction: SwitchToShippingFlowAction,
+    private readonly voidDispatchAndRevertAction: VoidDispatchAndRevertFlowAction,
   ) {}
 
   /** Confirma la cotización acordada con el cliente (courier + bulto + zona + tarifa). */
@@ -100,5 +110,27 @@ export class SalesFlowActionsController {
     @CurrentUser() user: AuthUser,
   ) {
     return this.switchToPickupAction.execute(orderId, body, user);
+  }
+
+  /** Cambia operativamente cualquier recojo pre-entrega (49/51) a Envío sin anular BSale. */
+  @Post('orders/:orderId/switch-to-shipping')
+  @HttpCode(HttpStatus.OK)
+  async switchToShipping(
+    @Param('orderId') orderId: string,
+    @Body() body: SwitchToShippingInput,
+    @CurrentUser() user: AuthUser,
+  ) {
+    return this.switchToShippingAction.execute(orderId, body, user);
+  }
+
+  /** Solo Dirección/Soporte TI: anula el despacho DC01 en BSale y retrocede el pedido a fase inicial. */
+  @Post('orders/:orderId/void-dispatch-and-revert')
+  @HttpCode(HttpStatus.OK)
+  async voidDispatchAndRevert(
+    @Param('orderId') orderId: string,
+    @Body() body: VoidDispatchAndRevertInput,
+    @CurrentUser() user: AuthUser,
+  ) {
+    return this.voidDispatchAndRevertAction.execute(orderId, body, user);
   }
 }

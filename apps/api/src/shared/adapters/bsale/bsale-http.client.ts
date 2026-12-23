@@ -85,4 +85,23 @@ export class DefaultBsaleHttpClient implements BsaleHttpClient {
     }
     return res.json();
   }
+
+  async delete<T = any>(path: string): Promise<T> {
+    const res = await fetch(`${apiBase()}${path}`, {
+      method: 'DELETE',
+      headers: this.baseHeaders(),
+    });
+    if (!res.ok) {
+      throw new Error(
+        `BSALE_HTTP_ERROR: ${res.status} ${res.statusText} | ${snippet(await res.text())}`,
+      );
+    }
+    const text = typeof res.text === 'function' ? await res.text() : '';
+    if (!text.trim()) return {} as T;
+    try {
+      return JSON.parse(text) as T;
+    } catch {
+      return { raw: text } as T;
+    }
+  }
 }

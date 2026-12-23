@@ -999,16 +999,23 @@ export interface PreDispatchFlowGuardInput {
  * to phase 1 (pre-quote / pre-prepare). Strictly forbidden once dispatched or
  * delivered in store (BSale DC01 cross) or on voided/no-flow sales.
  */
+const SHIPPING_OVERRIDE_MODES_SET = new Set([
+  'shipping_override',
+  'home_delivery',
+  'courier_branch',
+]);
+const ADMIN_ROLE_SET = new Set(['SA', 'SUPER_ADMIN', 'OW', 'OWNER', 'ADMIN']);
+
 export function canRevertShippingFlow(input: PreDispatchFlowGuardInput): boolean {
   if (input.isBsaleVoided || input.isDirectStore || input.isBsaleNoFlow) return false;
   if (String(input.shippingDispatchSerial ?? '').trim()) return false;
   const flow = String(input.shippingFlowState ?? '').trim();
   if (FINAL_FLOW_STATES.has(flow)) return false;
-  const switchedToPickup =
-    String(input.deliveryMode ?? '').trim().toLowerCase() === 'store_pickup' &&
-    input.documentTypeId !== 49 &&
-    input.documentTypeId !== 51;
-  return PRE_DISPATCH_REVERTABLE_STATES.has(flow) || switchedToPickup;
+  const mode = String(input.deliveryMode ?? '').trim().toLowerCase();
+  const isNativeRt = input.documentTypeId === 49 || input.documentTypeId === 51;
+  const switchedToPickup = mode === 'store_pickup' && !isNativeRt;
+  const switchedToShipping = SHIPPING_OVERRIDE_MODES_SET.has(mode) && isNativeRt;
+  return PRE_DISPATCH_REVERTABLE_STATES.has(flow) || switchedToPickup || switchedToShipping;
 }
 
 /**
@@ -1025,4 +1032,34 @@ export function canSwitchShippingToPickup(input: PreDispatchFlowGuardInput): boo
   const flow = String(input.shippingFlowState ?? '').trim();
   if (FINAL_FLOW_STATES.has(flow)) return false;
   return true;
+}
+
+/**
+ * True when ANY pre-delivery Store Pickup order (doc 49 Shopify Web RT OR
+ * doc 51 BSale Redes RT LN) may be operationally switched to Courier Shipping
+ * without voiding its fiscal BSale document.
+ */
+export function canSwitchPickupToShipping(input: PreDispatchFlowGuardInput): boolean {
+  if (input.isBsaleVoided || input.isDirectStore || input.isBsaleNoFlow) return false;
+  if (!input.isPickup) return false;
+  if (input.documentTypeId !== 49 && input.documentTypeId !== 51) return false;
+  if (String(input.shippingDispatchSerial ?? '').trim()) return false;
+  const flow = String(input.shippingFlowState ?? '').trim();
+  if (FINAL_FLOW_STATES.has(flow)) return false;
+  return true;
+}
+
+/**
+ * True ONLY for ADMIN/OWNER (Soporte TI / Dirección) when an active order is
+ * already DISPATCHED / DELIVERED_STORE or has a BSale DC01 serial, allowing
+ * controlled BSale shipping void (`DELETE /v1/shippings/:id.json`) + revert.
+ */
+export function canVoidDispatchAndRevert(
+  input: PreDispatchFlowGuardInput & { userRole?: string | null },
+): boolean {
+  if (input.isBsaleVoided || input.isDirectStore || input.isBsaleNoFlow) return false;
+  const role = String(input.userRole ?? '').trim().toUpperCase();
+  if (!ADMIN_ROLE_SET.has(role)) return false;
+  const flow = String(input.shippingFlowState ?? '').trim();
+  return FINAL_FLOW_STATES.has(flow) || Boolean(String(input.shippingDispatchSerial ?? '').trim());
 }

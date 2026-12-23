@@ -45,6 +45,8 @@ export interface BsaleHttpClient {
   patch?<T = any>(path: string, data: any): Promise<T>;
   /** Actualización de documento (RES-CLI-002: PUT /documents/:id.json). */
   put?<T = any>(path: string, data: any): Promise<T>;
+  /** Anulación de despacho BSale (DELETE /shippings/:id.json). */
+  delete?<T = any>(path: string): Promise<T>;
 }
 
 export interface BsaleDocumentSummary {
@@ -2062,6 +2064,61 @@ export class BsaleErpAdapter implements IErpPort {
       creditNoteDocumentId,
       creditNoteNumber: already ? await this.readCreditNoteNumber(creditNoteDocumentId) : null,
     };
+  }
+
+  /**
+   * Anula despachos activos (`DC01`) asociados a un documento BSale mediante
+   * `DELETE /v1/shippings/:id.json`. Devuelve el stock a la oficina sin tocar
+   * la boleta/ticket de venta. Idempotente si todos ya estaban anulados.
+   */
+  async voidDocumentShipping(
+    bsaleDocumentId: number,
+    shippingSerial?: string | null,
+  ): Promise<{ voidedShippingIds: number[]; alreadyVoided: boolean }> {
+    if (!Number.isInteger(bsaleDocumentId) || bsaleDocumentId <= 0) {
+      throw new Error('BSALE_SHIPPING_VOID_INVALID_DOC: bsaleDocumentId inválido.');
+    }
+    if (typeof this.http.delete !== 'function') {
+      throw new Error(
+        'BSALE_SHIPPING_VOID_UNSUPPORTED: el cliente BSale no soporta DELETE /shippings/:id.json.',
+      );
+    }
+    let items: any[] = [];
+    try {
+      const res = await this.http.get<{ items?: any[] }>(
+        `/shippings.json?documentid=${bsaleDocumentId}`,
+      );
+      items = Array.isArray(res?.items) ? res.items : [];
+    } catch (err: any) {
+      throw new Error(
+        `BSALE_SHIPPING_VOID_LOOKUP_FAILED: no se pudieron consultar despachos del documento ${bsaleDocumentId} (${sanitizeBsaleErrorDetail(
+          err?.message || err,
+        )}).`,
+      );
+    }
+
+    const active = items.filter((s: any) => Number(s?.id) > 0 && Number(s?.state ?? 0) === 0);
+    if (active.length === 0) {
+      return { voidedShippingIds: [], alreadyVoided: true };
+    }
+
+    const voidedShippingIds: number[] = [];
+    for (const shipping of active) {
+      const shippingId = Number(shipping.id);
+      try {
+        await this.http.delete(`/shippings/${shippingId}.json`);
+        voidedShippingIds.push(shippingId);
+      } catch (err: any) {
+        const ref = shippingSerial ? `${shippingSerial} (id ${shippingId})` : `id ${shippingId}`;
+        throw new Error(
+          `BSALE_SHIPPING_VOID_FAILED: BSale rechazó anular el despacho ${ref} (${sanitizeBsaleErrorDetail(
+            err?.message || err,
+          )}).`,
+        );
+      }
+    }
+
+    return { voidedShippingIds, alreadyVoided: false };
   }
 
   /**

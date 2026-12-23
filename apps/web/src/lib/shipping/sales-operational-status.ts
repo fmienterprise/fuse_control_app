@@ -82,19 +82,42 @@ export function isPickupDocumentType(documentTypeId: number | null | undefined):
   return documentTypeId === 49 || documentTypeId === 51;
 }
 
+const SHIPPING_OVERRIDE_MODES = new Set([
+  'shipping_override',
+  'home_delivery',
+  'courier_branch',
+]);
+
 /**
- * True when an order operates as store pickup: either born as an RT BSale
- * document (49/51) OR operationally switched from shipping to store pickup
- * pre-dispatch (`deliveryMode === 'store_pickup'`), without altering `documentTypeId`.
+ * True when an order operates as store pickup:
+ * - explicit operational override `deliveryMode === 'store_pickup'`, OR
+ * - native RT BSale document (49/51) that has NOT been switched operationally
+ *   to shipping (`shipping_override` / `home_delivery` / `courier_branch`).
  */
 export function isOperationalPickup(
   documentTypeId: number | null | undefined,
   deliveryMode?: string | null,
 ): boolean {
-  return (
-    isPickupDocumentType(documentTypeId) ||
-    String(deliveryMode ?? '').trim().toLowerCase() === 'store_pickup'
-  );
+  const mode = String(deliveryMode ?? '').trim().toLowerCase();
+  if (mode === 'store_pickup') return true;
+  if (SHIPPING_OVERRIDE_MODES.has(mode)) return false;
+  return isPickupDocumentType(documentTypeId);
+}
+
+/**
+ * True when an order operates under the courier shipping flow:
+ * - native shipping BSale document (45/50) not switched to `store_pickup`, OR
+ * - native RT document (49/51) operationally switched to shipping.
+ */
+export function isOperationalShipping(
+  documentTypeId: number | null | undefined,
+  deliveryMode?: string | null,
+): boolean {
+  if (isOperationalPickup(documentTypeId, deliveryMode)) return false;
+  const docType = Number(documentTypeId);
+  if (docType === 45 || docType === 50) return true;
+  const mode = String(deliveryMode ?? '').trim().toLowerCase();
+  return SHIPPING_OVERRIDE_MODES.has(mode) && isPickupDocumentType(docType);
 }
 
 /**

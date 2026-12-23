@@ -100,6 +100,14 @@ const AUDIT_TEXT_BY_CODE: Record<string, (p: Record<string, unknown>) => string>
   ORDER_DELIVERED_STORE: () => 'Pedido entregado en tienda',
   SHIPPING_FLOW_RESET: (p) =>
     `Flujo de envío reiniciado al paso 1${p.previousGuide ? ` (guía previa ${p.previousGuide})` : ''}`,
+  SHIPPING_FLOW_REVERTED: (p) =>
+    `Flujo retrocedido a fase inicial${p.previousGuideNumber ? ` (guía previa ${p.previousGuideNumber})` : ''}${p.reason ? ` — ${p.reason}` : ''}`,
+  DELIVERY_MODE_CHANGED_TO_PICKUP: (p) =>
+    `Cambiado de Envío a Recojo en tienda${p.reason ? ` — ${p.reason}` : ''}`,
+  DELIVERY_MODE_CHANGED_TO_SHIPPING: (p) =>
+    `Cambiado de Recojo en tienda a Envío${p.reason ? ` — ${p.reason}` : ''}`,
+  BSALE_DISPATCH_VOIDED_AND_REVERTED: (p) =>
+    `Despacho BSale${p.previousDispatchSerial ? ` ${p.previousDispatchSerial}` : ''} anulado y pedido retrocedido${p.reason ? ` — ${p.reason}` : ''}`,
   ORDER_FRAUD_HELD: (p) =>
     `Pedido retenido por contracargo${p.reason ? ` — ${p.reason}` : ''}`,
   ORDER_FRAUD_RELEASED: () => 'Retención por contracargo liberada',

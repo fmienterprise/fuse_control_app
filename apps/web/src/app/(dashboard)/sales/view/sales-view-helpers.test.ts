@@ -3,7 +3,9 @@ import assert from 'node:assert/strict';
 import {
   buildOlvaTrackingUrl,
   canRevertShippingFlow,
+  canSwitchPickupToShipping,
   canSwitchShippingToPickup,
+  canVoidDispatchAndRevert,
   composeClientMessage,
   deriveOrderPaymentStatus,
   detectChannelBrand,
@@ -1206,6 +1208,67 @@ test('Pre-dispatch controls · canSwitchShippingToPickup allows doc 45/50 before
       shippingFlowState: null,
       deliveryMode: 'store_pickup',
       isPickup: false,
+    }),
+    false,
+  );
+});
+
+test('Pre-dispatch & admin controls · canSwitchPickupToShipping works for doc 49 AND doc 51 (RT LN) and canVoidDispatchAndRevert is ADMIN-only', () => {
+  // TK09-1110 (doc 51 BSale Redes RT LN) in phase 1 or PREPARED -> allowed
+  assert.equal(
+    canSwitchPickupToShipping({ documentTypeId: 51, shippingFlowState: null, isPickup: true }),
+    true,
+  );
+  assert.equal(
+    canSwitchPickupToShipping({ documentTypeId: 49, shippingFlowState: 'PREPARED', isPickup: true }),
+    true,
+  );
+  // Delivered / voided / shipping orders -> blocked
+  assert.equal(
+    canSwitchPickupToShipping({
+      documentTypeId: 51,
+      shippingFlowState: 'DELIVERED_STORE',
+      isPickup: true,
+    }),
+    false,
+  );
+  assert.equal(
+    canSwitchPickupToShipping({ documentTypeId: 45, shippingFlowState: null, isPickup: false }),
+    false,
+  );
+
+  // Switched doc 51 -> shipping_override can revert back to pickup even in phase 1
+  assert.equal(
+    canRevertShippingFlow({
+      documentTypeId: 51,
+      deliveryMode: 'shipping_override',
+      shippingFlowState: null,
+    }),
+    true,
+  );
+
+  // Admin-only DC01 void & revert
+  assert.equal(
+    canVoidDispatchAndRevert({
+      shippingFlowState: 'DISPATCHED',
+      shippingDispatchSerial: 'DC01-5251',
+      userRole: 'Op',
+    }),
+    false,
+  );
+  assert.equal(
+    canVoidDispatchAndRevert({
+      shippingFlowState: 'DISPATCHED',
+      shippingDispatchSerial: 'DC01-5251',
+      userRole: 'Ow',
+    }),
+    true,
+  );
+  assert.equal(
+    canVoidDispatchAndRevert({
+      shippingFlowState: 'PREPARED',
+      shippingDispatchSerial: null,
+      userRole: 'Sa',
     }),
     false,
   );

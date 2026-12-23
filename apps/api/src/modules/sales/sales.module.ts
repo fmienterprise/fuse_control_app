@@ -30,6 +30,8 @@ import { DeliverStoreFlowAction } from '../shipping/flow-actions/deliver-store.f
 import { DispatchFlowAction } from '../shipping/flow-actions/dispatch.flow-action';
 import { RevertFlowAction } from '../shipping/flow-actions/revert-flow.flow-action';
 import { SwitchToPickupFlowAction } from '../shipping/flow-actions/switch-to-pickup.flow-action';
+import { SwitchToShippingFlowAction } from '../shipping/flow-actions/switch-to-shipping.flow-action';
+import { VoidDispatchAndRevertFlowAction } from '../shipping/flow-actions/void-dispatch-and-revert.flow-action';
 import { CustomerNotificationService } from '../shipping/flow-actions/customer-notification.service';
 import { OrderObservationsService } from './application/order-observations.service';
 import { AuditLogWriter } from '../../shared/infrastructure/audit-log.writer';
@@ -67,6 +69,8 @@ import { BsaleShippingReader } from '../../shared/adapters/bsale/bsale-shipping.
     DispatchFlowAction,
     RevertFlowAction,
     SwitchToPickupFlowAction,
+    SwitchToShippingFlowAction,
+    VoidDispatchAndRevertFlowAction,
     CustomerNotificationService,
     IngestPaidOrderUseCase,
     IngestBsaleDocumentUseCase,

@@ -3,6 +3,7 @@ import { AuthUser } from '@fuse/shared-types';
 import { PrismaService } from '../../../shared/infrastructure/prisma.service';
 import { AuditLogWriter } from '../../../shared/infrastructure/audit-log.writer';
 import { ERP_PORT, IErpPort } from '../../../shared/ports/erp.port';
+import { isOperationalShipping } from '../../../shared/utils/bsale-document-type';
 import {
   formatFechaEs,
   loadSalesFlowOrder,
@@ -74,11 +75,11 @@ export class DispatchFlowAction {
     // despacha (400 con mensaje de negocio, antes de cualquier escritura).
     await assertNotFraudHeld(this.prisma, order.id);
 
-    // Doc 50 (VENTA WEB ENVIO) y doc 45 (VENTA ENVIO) son envíos con courier;
-    // recojo (49/51) y venta en tienda no se despachan por esta vía.
-    if (![45, 50].includes(Number(order.documentTypeId))) {
+    // Doc 50 (VENTA WEB ENVIO), doc 45 (VENTA ENVIO) y recojos 49/51 cambiados
+    // operativamente a envío (delivery_mode = shipping_override/home_delivery/courier_branch).
+    if (!isOperationalShipping(order.documentTypeId, order.delivery_mode)) {
       throw new BadRequestException(
-        `${order.orderNumber} no es un envío con courier (documento 45 o 50): el despacho aplica solo a envíos.`,
+        `${order.orderNumber} no es un envío con courier (documento 45/50 ni cambiado a Envío): el despacho aplica solo a envíos.`,
       );
     }
 
@@ -197,9 +198,9 @@ export class DispatchFlowAction {
     const order = await loadSalesFlowOrder(this.prisma, orderId);
     await assertNotFraudHeld(this.prisma, order.id);
 
-    if (![45, 50].includes(Number(order.documentTypeId))) {
+    if (!isOperationalShipping(order.documentTypeId, order.delivery_mode)) {
       throw new BadRequestException(
-        `${order.orderNumber} no es un envío con courier (documento 45 o 50): no aplica despacho BSale.`,
+        `${order.orderNumber} no es un envío con courier (documento 45/50 ni cambiado a Envío): no aplica despacho BSale.`,
       );
     }
     if (order.shipping_flow_state !== SALES_FLOW_STATES.DISPATCHED) {

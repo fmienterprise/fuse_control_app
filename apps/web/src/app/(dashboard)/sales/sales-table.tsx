@@ -11,6 +11,7 @@ import {
   isBsaleVoidedOrder,
   isDirectStoreSale,
   isOperationalPickup,
+  isOperationalShipping,
   isPickupDocumentType,
   type SalesOrderStatusInput,
   type FiscalOrderStatusBadge,
@@ -194,8 +195,7 @@ export function deriveOriginBadge(order: {
 export function isShippingModality(
   order: Pick<OrderRecord, 'documentTypeId' | 'channel'> & { deliveryMode?: string | null },
 ): boolean {
-  if (isOperationalPickup(order.documentTypeId, order.deliveryMode)) return false;
-  return order.documentTypeId === 45 || order.documentTypeId === 50;
+  return isOperationalShipping(order.documentTypeId, order.deliveryMode);
 }
 
 /**
