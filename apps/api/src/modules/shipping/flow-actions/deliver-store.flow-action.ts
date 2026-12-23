@@ -3,7 +3,7 @@ import { AuthUser } from '@fuse/shared-types';
 import { PrismaService } from '../../../shared/infrastructure/prisma.service';
 import { AuditLogWriter } from '../../../shared/infrastructure/audit-log.writer';
 import { ERP_PORT, IErpPort } from '../../../shared/ports/erp.port';
-import { isPickupDocumentType } from '../../../shared/utils/bsale-document-type';
+import { isOperationalPickup } from '../../../shared/utils/bsale-document-type';
 import {
   formatFechaEs,
   loadSalesFlowOrder,
@@ -52,9 +52,9 @@ export class DeliverStoreFlowAction {
   ): Promise<DeliverStoreResult> {
     const order = await loadSalesFlowOrder(this.prisma, orderId);
 
-    if (!isPickupDocumentType(order.documentTypeId)) {
+    if (!isOperationalPickup(order.documentTypeId, order.delivery_mode)) {
       throw new BadRequestException(
-        `${order.orderNumber} no es recojo en tienda (documento RT 49/51): la entrega en mostrador aplica solo a recojos.`,
+        `${order.orderNumber} no es recojo en tienda (documento RT 49/51 ni cambiado a Recojo en tienda): la entrega en mostrador aplica solo a recojos.`,
       );
     }
 

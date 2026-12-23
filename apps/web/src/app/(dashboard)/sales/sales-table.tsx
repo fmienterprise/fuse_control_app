@@ -10,6 +10,7 @@ import {
   deriveOperationalShippingStatus,
   isBsaleVoidedOrder,
   isDirectStoreSale,
+  isOperationalPickup,
   isPickupDocumentType,
   type SalesOrderStatusInput,
   type FiscalOrderStatusBadge,
@@ -190,7 +191,10 @@ export function deriveOriginBadge(order: {
   };
 }
 
-export function isShippingModality(order: Pick<OrderRecord, 'documentTypeId' | 'channel'>): boolean {
+export function isShippingModality(
+  order: Pick<OrderRecord, 'documentTypeId' | 'channel'> & { deliveryMode?: string | null },
+): boolean {
+  if (isOperationalPickup(order.documentTypeId, order.deliveryMode)) return false;
   return order.documentTypeId === 45 || order.documentTypeId === 50;
 }
 
@@ -204,10 +208,10 @@ export function resolveDisplayCarrier(order: OrderRecord): 'shalom' | 'olva' {
 }
 
 export function isPickupOrStoreModality(
-  order: Pick<OrderRecord, 'documentTypeId' | 'channel'>,
+  order: Pick<OrderRecord, 'documentTypeId' | 'channel'> & { deliveryMode?: string | null },
 ): boolean {
   if (isShippingModality(order)) return false;
-  if (isPickupDocumentType(order.documentTypeId)) return true;
+  if (isOperationalPickup(order.documentTypeId, order.deliveryMode)) return true;
   if (String(order.channel ?? '').toUpperCase() === 'TIENDA') return true;
   return true;
 }
@@ -855,7 +859,7 @@ function renderModalityBadge(order: OrderRecord, compact = false) {
   if (!isShipping) {
     const isDirectStore =
       normalizeOrderChannel(order.channel, normalizeOrderSource(order.source)) === 'TIENDA' &&
-      !isPickupDocumentType(order.documentTypeId);
+      !isOperationalPickup(order.documentTypeId, order.deliveryMode);
     return (
       <span
         className={`${sizeClass} bg-[#072C2C] text-[#00D4AA] rounded font-bold`}

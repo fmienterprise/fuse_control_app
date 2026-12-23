@@ -979,3 +979,50 @@ export function resolvePreselectedZona(
 ): 'lima' | 'provincia' {
   return isProvinciaDestination(order, destinationProvince) ? 'provincia' : 'lima';
 }
+
+const PRE_DISPATCH_REVERTABLE_STATES = new Set(['QUOTE_CONFIRMED', 'GUIDE_EMITTED', 'PREPARED']);
+const FINAL_FLOW_STATES = new Set(['DISPATCHED', 'DELIVERED_STORE']);
+
+export interface PreDispatchFlowGuardInput {
+  shippingFlowState?: string | null;
+  shippingDispatchSerial?: string | null;
+  isBsaleVoided?: boolean;
+  isDirectStore?: boolean;
+  isBsaleNoFlow?: boolean;
+  deliveryMode?: string | null;
+  documentTypeId?: number | null;
+  isPickup?: boolean;
+}
+
+/**
+ * True when the operator may revert the operational shipping/pickup flow back
+ * to phase 1 (pre-quote / pre-prepare). Strictly forbidden once dispatched or
+ * delivered in store (BSale DC01 cross) or on voided/no-flow sales.
+ */
+export function canRevertShippingFlow(input: PreDispatchFlowGuardInput): boolean {
+  if (input.isBsaleVoided || input.isDirectStore || input.isBsaleNoFlow) return false;
+  if (String(input.shippingDispatchSerial ?? '').trim()) return false;
+  const flow = String(input.shippingFlowState ?? '').trim();
+  if (FINAL_FLOW_STATES.has(flow)) return false;
+  const switchedToPickup =
+    String(input.deliveryMode ?? '').trim().toLowerCase() === 'store_pickup' &&
+    input.documentTypeId !== 49 &&
+    input.documentTypeId !== 51;
+  return PRE_DISPATCH_REVERTABLE_STATES.has(flow) || switchedToPickup;
+}
+
+/**
+ * True when an active shipping order (doc 45 or 50) still before BSale
+ * dispatch may be operationally switched to Store Pickup without voiding its
+ * fiscal document.
+ */
+export function canSwitchShippingToPickup(input: PreDispatchFlowGuardInput): boolean {
+  if (input.isBsaleVoided || input.isDirectStore || input.isBsaleNoFlow) return false;
+  if (input.isPickup) return false;
+  if (String(input.deliveryMode ?? '').trim().toLowerCase() === 'store_pickup') return false;
+  if (input.documentTypeId !== 45 && input.documentTypeId !== 50) return false;
+  if (String(input.shippingDispatchSerial ?? '').trim()) return false;
+  const flow = String(input.shippingFlowState ?? '').trim();
+  if (FINAL_FLOW_STATES.has(flow)) return false;
+  return true;
+}

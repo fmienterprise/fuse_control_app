@@ -35,6 +35,8 @@ export interface SalesOrderStatusInput {
   shippingFlowState?: string | null;
   shippingCarrier?: string | null;
   shippingGuideNumber?: string | null;
+  /** Operational delivery override (e.g. 'store_pickup', 'courier_branch', 'home_delivery'). */
+  deliveryMode?: string | null;
   /** Correlativo real del DESPACHO BSale (doc 47), p.ej. `DC01-5158`. */
   shippingDispatchSerial?: string | null;
   shippingSecurityCode?: string | null;
@@ -81,6 +83,21 @@ export function isPickupDocumentType(documentTypeId: number | null | undefined):
 }
 
 /**
+ * True when an order operates as store pickup: either born as an RT BSale
+ * document (49/51) OR operationally switched from shipping to store pickup
+ * pre-dispatch (`deliveryMode === 'store_pickup'`), without altering `documentTypeId`.
+ */
+export function isOperationalPickup(
+  documentTypeId: number | null | undefined,
+  deliveryMode?: string | null,
+): boolean {
+  return (
+    isPickupDocumentType(documentTypeId) ||
+    String(deliveryMode ?? '').trim().toLowerCase() === 'store_pickup'
+  );
+}
+
+/**
  * Venta en Tienda (mostrador): venta BSale con canal `TIENDA` cuyo documento
  * no es recojo (49/51). Se entrega en el momento de la compra: no tiene
  * flujo operativo de envío ni recojo y su estado operativo queda vacío (S17).
@@ -90,17 +107,23 @@ export function isDirectStoreSale(
   order: Pick<SalesOrderStatusInput, 'documentTypeId'> & {
     source?: string | null;
     channel?: string | null;
+    deliveryMode?: string | null;
   },
 ): boolean {
   if (String(order.source ?? 'SHOPIFY').toUpperCase() !== 'BSALE') return false;
   return (
     String(order.channel ?? '').trim().toUpperCase() === 'TIENDA' &&
-    !isPickupDocumentType(order.documentTypeId)
+    !isOperationalPickup(order.documentTypeId, order.deliveryMode)
   );
 }
 
-function resolveCarrier(order: Pick<SalesOrderStatusInput, 'documentTypeId' | 'shippingCarrier' | 'shippingServiceVariantId'>): 'recojo' | 'shalom' | 'olva' {
-  if (isPickupDocumentType(order.documentTypeId)) return 'recojo';
+function resolveCarrier(
+  order: Pick<
+    SalesOrderStatusInput,
+    'documentTypeId' | 'shippingCarrier' | 'shippingServiceVariantId' | 'deliveryMode'
+  >,
+): 'recojo' | 'shalom' | 'olva' {
+  if (isOperationalPickup(order.documentTypeId, order.deliveryMode)) return 'recojo';
   const persisted = String(order.shippingCarrier ?? '').trim().toLowerCase();
   if (persisted === 'shalom') return 'shalom';
   if (persisted === 'olva') return 'olva';

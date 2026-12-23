@@ -26,6 +26,7 @@ export interface SalesFlowOrderRow {
   quote_zona: string | null;
   quote_tariff_pen: string | null;
   customer_address: string | null;
+  delivery_mode?: string | null;
 }
 
 /** Estados del flujo de despacho (separados del fiscal OrderState). */
@@ -58,7 +59,7 @@ export async function loadSalesFlowOrder(
              shipping_flow_state, shipping_carrier, shipping_guide_number,
              "responsibleName", "responsibleAt",
              quote_bulto, quote_zona, quote_tariff_pen,
-             customer_address
+             customer_address, delivery_mode
         FROM orders_journal
        WHERE id = ${orderId}::uuid
     `;

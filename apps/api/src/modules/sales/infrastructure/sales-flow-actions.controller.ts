@@ -9,6 +9,14 @@ import {
 import { PrepareFlowAction } from '../../shipping/flow-actions/prepare.flow-action';
 import { DeliverStoreFlowAction } from '../../shipping/flow-actions/deliver-store.flow-action';
 import { DispatchFlowAction } from '../../shipping/flow-actions/dispatch.flow-action';
+import {
+  RevertFlowAction,
+  RevertFlowInput,
+} from '../../shipping/flow-actions/revert-flow.flow-action';
+import {
+  SwitchToPickupFlowAction,
+  SwitchToPickupInput,
+} from '../../shipping/flow-actions/switch-to-pickup.flow-action';
 
 /**
  * T15 — Acciones REALES del flujo de envíos/recojos (Panel operativo).
@@ -24,6 +32,8 @@ export class SalesFlowActionsController {
     private readonly prepareAction: PrepareFlowAction,
     private readonly deliverStoreAction: DeliverStoreFlowAction,
     private readonly dispatchAction: DispatchFlowAction,
+    private readonly revertFlowAction: RevertFlowAction,
+    private readonly switchToPickupAction: SwitchToPickupFlowAction,
   ) {}
 
   /** Confirma la cotización acordada con el cliente (courier + bulto + zona + tarifa). */
@@ -68,5 +78,27 @@ export class SalesFlowActionsController {
     @CurrentUser() user: AuthUser,
   ) {
     return this.dispatchAction.execute(orderId, body, user);
+  }
+
+  /** Retrocede un pedido pre-despacho a su fase inicial (sin cruce con BSale). */
+  @Post('orders/:orderId/revert-flow')
+  @HttpCode(HttpStatus.OK)
+  async revertFlow(
+    @Param('orderId') orderId: string,
+    @Body() body: RevertFlowInput,
+    @CurrentUser() user: AuthUser,
+  ) {
+    return this.revertFlowAction.execute(orderId, body, user);
+  }
+
+  /** Cambia operativamente un envío pre-despacho (45/50) a Recojo en tienda sin anular BSale. */
+  @Post('orders/:orderId/switch-to-pickup')
+  @HttpCode(HttpStatus.OK)
+  async switchToPickup(
+    @Param('orderId') orderId: string,
+    @Body() body: SwitchToPickupInput,
+    @CurrentUser() user: AuthUser,
+  ) {
+    return this.switchToPickupAction.execute(orderId, body, user);
   }
 }

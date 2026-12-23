@@ -2,7 +2,7 @@ import { BadRequestException, Injectable } from '@nestjs/common';
 import { AuthUser } from '@fuse/shared-types';
 import { PrismaService } from '../../../shared/infrastructure/prisma.service';
 import { AuditLogWriter } from '../../../shared/infrastructure/audit-log.writer';
-import { isPickupDocumentType } from '../../../shared/utils/bsale-document-type';
+import { isOperationalPickup } from '../../../shared/utils/bsale-document-type';
 import {
   courierLabel,
   loadSalesFlowOrder,
@@ -84,7 +84,7 @@ export class ConfirmQuoteFlowAction {
       throw new BadRequestException('tariffPen es obligatorio para confirmar la cotización.');
     }
 
-    const isRecojo = isPickupDocumentType(order.documentTypeId);
+    const isRecojo = isOperationalPickup(order.documentTypeId, order.delivery_mode);
     if (isRecojo && courier !== 'recojo') {
       throw new BadRequestException(
         `${order.orderNumber} es recojo en tienda (documento 49): no tiene courier de paquetería.`,

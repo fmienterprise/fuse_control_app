@@ -2,6 +2,8 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
   buildOlvaTrackingUrl,
+  canRevertShippingFlow,
+  canSwitchShippingToPickup,
   composeClientMessage,
   deriveOrderPaymentStatus,
   detectChannelBrand,
@@ -1144,4 +1146,67 @@ test('Olva Tienda/Agente · findBestOlvaOfficeMatch auto-suggests unique/strong 
     null,
   );
   assert.equal(findBestOlvaOfficeMatch(offices, ''), null);
+});
+
+test('Pre-dispatch controls · canRevertShippingFlow allows only QUOTE_CONFIRMED/GUIDE_EMITTED/PREPARED or switched store_pickup without DC01', () => {
+  assert.equal(canRevertShippingFlow({ shippingFlowState: null }), false);
+  assert.equal(canRevertShippingFlow({ shippingFlowState: 'QUOTE_CONFIRMED' }), true);
+  assert.equal(canRevertShippingFlow({ shippingFlowState: 'GUIDE_EMITTED' }), true);
+  assert.equal(canRevertShippingFlow({ shippingFlowState: 'PREPARED' }), true);
+  assert.equal(canRevertShippingFlow({ shippingFlowState: 'DISPATCHED' }), false);
+  assert.equal(canRevertShippingFlow({ shippingFlowState: 'DELIVERED_STORE' }), false);
+  assert.equal(
+    canRevertShippingFlow({ shippingFlowState: 'PREPARED', shippingDispatchSerial: 'DC01-5251' }),
+    false,
+  );
+  assert.equal(
+    canRevertShippingFlow({ shippingFlowState: 'PREPARED', isBsaleVoided: true }),
+    false,
+  );
+  // Switched operationally from doc 45 shipping to store_pickup can revert even in phase 1
+  assert.equal(
+    canRevertShippingFlow({
+      shippingFlowState: null,
+      deliveryMode: 'store_pickup',
+      documentTypeId: 45,
+    }),
+    true,
+  );
+});
+
+test('Pre-dispatch controls · canSwitchShippingToPickup allows doc 45/50 before dispatch and blocks RT/dispatched/voided', () => {
+  assert.equal(
+    canSwitchShippingToPickup({ documentTypeId: 45, shippingFlowState: 'PREPARED', isPickup: false }),
+    true,
+  );
+  assert.equal(
+    canSwitchShippingToPickup({ documentTypeId: 50, shippingFlowState: null, isPickup: false }),
+    true,
+  );
+  assert.equal(
+    canSwitchShippingToPickup({ documentTypeId: 49, shippingFlowState: null, isPickup: true }),
+    false,
+  );
+  assert.equal(
+    canSwitchShippingToPickup({ documentTypeId: 45, shippingFlowState: 'DISPATCHED', isPickup: false }),
+    false,
+  );
+  assert.equal(
+    canSwitchShippingToPickup({
+      documentTypeId: 45,
+      shippingFlowState: 'PREPARED',
+      shippingDispatchSerial: 'DC01-5251',
+      isPickup: false,
+    }),
+    false,
+  );
+  assert.equal(
+    canSwitchShippingToPickup({
+      documentTypeId: 45,
+      shippingFlowState: null,
+      deliveryMode: 'store_pickup',
+      isPickup: false,
+    }),
+    false,
+  );
 });

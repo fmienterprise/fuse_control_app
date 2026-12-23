@@ -2,6 +2,7 @@ import { BadRequestException, Injectable, Optional } from '@nestjs/common';
 import { AuthUser } from '@fuse/shared-types';
 import { PrismaService } from '../../../shared/infrastructure/prisma.service';
 import { AuditLogWriter } from '../../../shared/infrastructure/audit-log.writer';
+import { isOperationalPickup } from '../../../shared/utils/bsale-document-type';
 import { loadSalesFlowOrder, SALES_FLOW_STATES } from './sales-flow-persistence';
 import { CustomerNotificationService, CustomerNotificationResult } from './customer-notification.service';
 
@@ -83,7 +84,7 @@ export class PrepareFlowAction {
 
     // Recojo listo: Shopify envía el correo «Ready For Pickup» al email real
     // del checkout. La notificación nunca revierte el alistado ya persistido.
-    const customerNotification = [49, 51].includes(Number(order.documentTypeId))
+    const customerNotification = isOperationalPickup(order.documentTypeId, order.delivery_mode)
       ? await this.customerNotifications?.notifyReadyForPickup(order)
       : undefined;
 

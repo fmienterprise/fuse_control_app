@@ -41,6 +41,8 @@ import { Button } from '@/components/ui/button';
 import { ConfirmationDialog } from '@/components/ui/ConfirmationDialog';
 import {
   buildOlvaTrackingUrl,
+  canRevertShippingFlow,
+  canSwitchShippingToPickup,
   composeClientMessage,
   deriveOrderPaymentStatus,
   detectChannelBrand,
@@ -101,6 +103,7 @@ import type {
 import {
   isBsaleVoidedOrder,
   isDirectStoreSale,
+  isOperationalPickup,
   isPickupDocumentType,
 } from '@/lib/shipping/sales-operational-status';
 import dynamic from 'next/dynamic';
@@ -885,7 +888,11 @@ function extractFallbackInstagram(raw?: string | null): string | null {
 }
 
 function modalidadLabel(order: OrderRecord, destinationProvince?: string | null): string {
-  if (isPickupDocumentType(order.documentTypeId)) return 'Recojo en Tienda (S/ 0)';
+  if (isOperationalPickup(order.documentTypeId, order.deliveryMode)) {
+    return isPickupDocumentType(order.documentTypeId)
+      ? 'Recojo en Tienda (S/ 0)'
+      : 'Recojo en Tienda (cambiado desde Envío)';
+  }
   return isProvinciaDestination(order, destinationProvince)
     ? 'Envío a Provincia'
     : 'Envío a Lima';
@@ -1086,7 +1093,7 @@ function derivePhase(
   shipment: ShipmentLite | null,
   carrier: 'recojo' | 'shalom' | 'olva',
 ): PhaseInfo {
-  const isRecojo = isPickupDocumentType(order.documentTypeId);
+  const isRecojo = isOperationalPickup(order.documentTypeId, order.deliveryMode);
   const held = shipment?.status === 'held';
   const flowState = order.shippingFlowState || null;
   const hasGuide = Boolean(order.shippingGuideNumber);
@@ -1151,8 +1158,17 @@ export default function SalesViewPage() {
   const [obsToDelete, setObsToDelete] = useState<ObservationItem | null>(null);
   // T15 — diálogo de acción de flujo (confirmar cotización / emitir guía /
   // alistado / entrega en mostrador / despacho) sobre el ConfirmationDialog success.
-  type FlowActionKind = 'confirm-quote' | 'emit-guide' | 'prepare' | 'deliver-store' | 'dispatch';
+  type FlowActionKind =
+    | 'confirm-quote'
+    | 'emit-guide'
+    | 'prepare'
+    | 'deliver-store'
+    | 'dispatch'
+    | 'revert-flow'
+    | 'switch-to-pickup';
   const [flowDialog, setFlowDialog] = useState<FlowActionKind | null>(null);
+  const [flowReasonInput, setFlowReasonInput] = useState('');
+  const [revertRestoreShipping, setRevertRestoreShipping] = useState(false);
   const [actionBusy, setActionBusy] = useState(false);
   const [actionError, setActionError] = useState<string | null>(null);
   // Guía emitida desde este panel (resultado visible en la tarjeta Guía · PIN)
@@ -1609,7 +1625,7 @@ export default function SalesViewPage() {
     if (olvaManualOfficeRef.current && olvaManualOfficeRef.current !== order.id) {
       olvaManualOfficeRef.current = null;
     }
-    if (isPickupDocumentType(order.documentTypeId)) return;
+    if (isOperationalPickup(order.documentTypeId, order.deliveryMode)) return;
 
     const persistedCarrier: CarrierChoice | null =
       order.shippingCarrier === 'shalom' || order.shippingCarrier === 'olva'
@@ -1646,7 +1662,7 @@ export default function SalesViewPage() {
 
   // Carga perezosa del catálogo oficial de Tiendas/Agentes Olva (428 sedes) y caché en estado.
   useEffect(() => {
-    if (!order || isPickupDocumentType(order.documentTypeId)) return;
+    if (!order || isOperationalPickup(order.documentTypeId, order.deliveryMode)) return;
     const persistedCarrier: CarrierChoice | null =
       order.shippingCarrier === 'shalom' || order.shippingCarrier === 'olva'
         ? order.shippingCarrier
@@ -1717,7 +1733,7 @@ export default function SalesViewPage() {
   // tanto al cotizar con Olva (Fase 1) como al abrir el diálogo de emisión.
   useEffect(() => {
     if (!order || !shipment) return;
-    if (isPickupDocumentType(order.documentTypeId) || shipment.carrier === 'recojo') return;
+    if (isOperationalPickup(order.documentTypeId, order.deliveryMode) || shipment.carrier === 'recojo') return;
     const persistedCarrier: CarrierChoice | null =
       order.shippingCarrier === 'shalom' || order.shippingCarrier === 'olva'
         ? order.shippingCarrier
@@ -1769,7 +1785,7 @@ export default function SalesViewPage() {
 
   // Auto-selección de modalidad de pago del flete según si el pedido ya incluye pago de envío
   useEffect(() => {
-    if (!order?.id || isPickupDocumentType(order.documentTypeId)) return;
+    if (!order?.id || isOperationalPickup(order.documentTypeId, order.deliveryMode)) return;
     if (shippingPaymentModeManualRef.current === order.id) return;
     const allLines = order.lines || [];
     const shipLines = allLines.filter((l) => l.isShippingService);
@@ -1796,7 +1812,7 @@ export default function SalesViewPage() {
 
   // Cotización en vivo de Olva (POST /api/shipping/quote → olva_calculate_shipping con partner_rate=true)
   useEffect(() => {
-    if (!order || !shipment || isPickupDocumentType(order.documentTypeId)) return;
+    if (!order || !shipment || isOperationalPickup(order.documentTypeId, order.deliveryMode)) return;
     const persistedCarrier: CarrierChoice | null =
       order.shippingCarrier === 'shalom' || order.shippingCarrier === 'olva'
         ? order.shippingCarrier
@@ -1978,7 +1994,7 @@ export default function SalesViewPage() {
     let alive = true;
     const orderNumber = order?.orderNumber;
     const guide = String(order?.shippingGuideNumber ?? '').trim();
-    if (!order || isPickupDocumentType(order.documentTypeId) || !orderNumber || !guide) {
+    if (!order || isOperationalPickup(order.documentTypeId, order.deliveryMode) || !orderNumber || !guide) {
       setCourierDocStatus(null);
       return;
     }
@@ -2004,7 +2020,7 @@ export default function SalesViewPage() {
     let alive = true;
     const o = order;
     const eligible = Boolean(
-      o && !isPickupDocumentType(o.documentTypeId) && o.shippingGuideNumber && o.shippingFlowState === 'DISPATCHED',
+      o && !isOperationalPickup(o.documentTypeId, o.deliveryMode) && o.shippingGuideNumber && o.shippingFlowState === 'DISPATCHED',
     );
     if (!eligible) {
       setTracking(null);
@@ -2396,7 +2412,9 @@ export default function SalesViewPage() {
         ? order.shippingCarrier
         : null;
     const carrier: string =
-      isPickupDocumentType(order.documentTypeId) ? 'recojo' : courierChoice ?? persisted ?? preselectedCarrier(order, shipment);
+      isOperationalPickup(order.documentTypeId, order.deliveryMode)
+        ? 'recojo'
+        : courierChoice ?? persisted ?? preselectedCarrier(order, shipment);
     const message = composeClientMessage(
       {
         ...order,
@@ -2672,7 +2690,9 @@ export default function SalesViewPage() {
   const editConfirmDisabled =
     editDocRequiresVoid && (editDocFlowBlocked || !changeDocReason.trim());
 
-  const isRecojo = isPickupDocumentType(order.documentTypeId);
+  const isRecojo = isOperationalPickup(order.documentTypeId, order.deliveryMode);
+  const isSwitchedToPickup =
+    isRecojo && !isPickupDocumentType(order.documentTypeId);
   const products = (order.lines || []).filter((l) => !l.isShippingService);
 
   // T17 — contrato de la tarjeta «Guía · PIN de recojo»:
@@ -3290,6 +3310,41 @@ export default function SalesViewPage() {
     // El responsable ya está persistido desde el alistado (HU-010)
     void runFlowAction('dispatch', { responsibleName: (order.responsibleName || '').trim() });
   };
+
+  const confirmRevertFlowAction = () => {
+    void runFlowAction('revert-flow', {
+      reason: flowReasonInput.trim(),
+      restoreShipping: revertRestoreShipping,
+    });
+  };
+
+  const confirmSwitchToPickupAction = () => {
+    void runFlowAction('switch-to-pickup', {
+      reason: flowReasonInput.trim(),
+    });
+  };
+
+  const showRevertFlowButton = canRevertShippingFlow({
+    shippingFlowState: order.shippingFlowState,
+    shippingDispatchSerial: order.shippingDispatchSerial,
+    isBsaleVoided,
+    isDirectStore,
+    isBsaleNoFlow: isBsaleOnlyNoFlow,
+    deliveryMode: order.deliveryMode,
+    documentTypeId: order.documentTypeId,
+    isPickup: isRecojo,
+  });
+
+  const showSwitchToPickupButton = canSwitchShippingToPickup({
+    shippingFlowState: order.shippingFlowState,
+    shippingDispatchSerial: order.shippingDispatchSerial,
+    isBsaleVoided,
+    isDirectStore,
+    isBsaleNoFlow: isBsaleOnlyNoFlow,
+    deliveryMode: order.deliveryMode,
+    documentTypeId: order.documentTypeId,
+    isPickup: isRecojo,
+  });
 
   /**
    * Emisión REAL de la guía — POST /api/shipping/shipments/:orderNumber/emit-guide.
@@ -5662,14 +5717,60 @@ export default function SalesViewPage() {
           aria-label="Fases del flujo"
           className="bg-white border border-op-border rounded-xl p-5"
         >
-          <div className="flex items-baseline justify-between gap-3 mb-2">
-            <h2 className={cardH2}>
-              {isRecojo ? 'Flujo de Recojo en Tienda' : 'Flujo de Envío'}
-            </h2>
-            <p className="text-[11px] text-op-muted">
-              {isRecojo ? 'Fases del flujo de recojo' : 'Fases del flujo de envío'} · Fase{' '}
-              {phase.n} de {phase.total}
-            </p>
+          <div className="flex flex-wrap items-center justify-between gap-2 mb-2">
+            <div className="flex flex-wrap items-center gap-2">
+              <h2 className={cardH2}>
+                {isRecojo ? 'Flujo de Recojo en Tienda' : 'Flujo de Envío'}
+              </h2>
+              {isSwitchedToPickup ? (
+                <span className="inline-flex items-center px-2 py-0.5 rounded-full text-[10px] font-semibold bg-amber-50 text-amber-800 border border-amber-200">
+                  Cambiado desde Envío · BSale sin cambios
+                </span>
+              ) : null}
+            </div>
+            <div className="flex flex-wrap items-center gap-2">
+              {showSwitchToPickupButton ? (
+                <button
+                  type="button"
+                  data-testid="btn-switch-to-pickup-pre-dispatch"
+                  disabled={actionBusy}
+                  onClick={() => {
+                    setActionError(null);
+                    setFlowReasonInput('');
+                    setFlowDialog('switch-to-pickup');
+                  }}
+                  className={`h-7 px-2.5 rounded-lg border border-op-border bg-white hover:bg-op-bg text-[11px] font-semibold text-op-text inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50 ${focusCls}`}
+                >
+                  <ArrowLeftRight size={12} aria-hidden="true" />
+                  Cambiar a Recojo en tienda
+                </button>
+              ) : null}
+              {showRevertFlowButton ? (
+                <button
+                  type="button"
+                  data-testid="btn-revert-flow"
+                  disabled={actionBusy}
+                  onClick={() => {
+                    setActionError(null);
+                    setFlowReasonInput('');
+                    setRevertRestoreShipping(isSwitchedToPickup && !order.shippingFlowState);
+                    setFlowDialog('revert-flow');
+                  }}
+                  className={`h-7 px-2.5 rounded-lg border border-amber-300 bg-amber-50/70 hover:bg-amber-100 text-[11px] font-semibold text-amber-900 inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50 ${focusCls}`}
+                >
+                  <RefreshCw size={12} aria-hidden="true" />
+                  {isSwitchedToPickup && !order.shippingFlowState
+                    ? 'Volver a Envío'
+                    : isRecojo
+                      ? 'Retroceder flujo'
+                      : 'Retroceder a cotización'}
+                </button>
+              ) : null}
+              <p className="text-[11px] text-op-muted">
+                {isRecojo ? 'Fases del flujo de recojo' : 'Fases del flujo de envío'} · Fase{' '}
+                {phase.n} de {phase.total}
+              </p>
+            </div>
           </div>
           <p
             data-testid="flow-context-note"
@@ -7706,6 +7807,121 @@ export default function SalesViewPage() {
             variant="success"
             isLoading={actionBusy}
           />
+        ) : null}
+
+        {/* Retroceder flujo pre-despacho (sin cruce con BSale) */}
+        {flowDialog === 'revert-flow' ? (
+          <ConfirmationDialog
+            isOpen
+            onClose={() => setFlowDialog(null)}
+            onConfirm={confirmRevertFlowAction}
+            title={
+              revertRestoreShipping
+                ? 'Volver al flujo de Envío'
+                : isRecojo
+                  ? 'Retroceder flujo de recojo'
+                  : 'Retroceder a cotización'
+            }
+            message={
+              <>
+                Se regresará <strong>{order.orderNumber}</strong> a la fase inicial sin tocar su
+                comprobante en BSale (se conservan los datos y dirección del cliente).
+                {order.shippingGuideNumber ? (
+                  <>
+                    {' '}
+                    Recuerda anular o descartar la guía anterior{' '}
+                    <strong>{formattedGuideNumber}</strong> en{' '}
+                    <strong>{carrierLabel(envioCarrier)}</strong>.
+                  </>
+                ) : null}
+              </>
+            }
+            confirmText={revertRestoreShipping ? 'Volver a Envío' : 'Confirmar retroceso'}
+            cancelText="Cancelar"
+            variant="warning"
+            isLoading={actionBusy}
+            confirmDisabled={flowReasonInput.trim().length < 5}
+          >
+            <label
+              htmlFor="revert-flow-reason"
+              className="block text-[11px] uppercase tracking-wider text-op-muted font-semibold mb-1.5"
+            >
+              Motivo del retroceso *
+            </label>
+            <input
+              id="revert-flow-reason"
+              data-testid="revert-flow-reason-input"
+              value={flowReasonInput}
+              onChange={(e) => setFlowReasonInput(e.target.value)}
+              placeholder="Ej. Rótulo vencido, cambio de dirección o agencia"
+              autoComplete="off"
+              className="w-full h-9 border border-op-border rounded-lg px-3 text-[13px] text-op-text bg-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#2563EB] focus-visible:ring-offset-2"
+            />
+            {isSwitchedToPickup && order.shippingFlowState ? (
+              <label className="mt-3 flex items-center gap-2 text-[12px] text-op-text cursor-pointer select-none">
+                <input
+                  type="checkbox"
+                  checked={revertRestoreShipping}
+                  onChange={(e) => setRevertRestoreShipping(e.target.checked)}
+                  className="h-4 w-4 rounded border-op-border"
+                />
+                <span>También volver este pedido a modalidad Envío (Shalom / Olva)</span>
+              </label>
+            ) : null}
+            <p className="text-[10px] text-op-muted mt-1.5">
+              Mínimo 5 caracteres. Quedará registrado en el historial con tu nombre y hora.
+            </p>
+          </ConfirmationDialog>
+        ) : null}
+
+        {/* Cambiar operativamente un envío pre-despacho a Recojo en tienda */}
+        {flowDialog === 'switch-to-pickup' ? (
+          <ConfirmationDialog
+            isOpen
+            onClose={() => setFlowDialog(null)}
+            onConfirm={confirmSwitchToPickupAction}
+            title="Cambiar a Recojo en tienda"
+            message={
+              <>
+                <strong>{order.orderNumber}</strong> pasará al flujo de{' '}
+                <strong>Recojo en tienda</strong> (alistado + entrega en mostrador con DNI físico y
+                evidencia) sin anular el comprobante en BSale.
+                {order.shippingGuideNumber ? (
+                  <>
+                    {' '}
+                    La guía actual <strong>{formattedGuideNumber}</strong> se descartará en FUSE
+                    (recuerda anularla o descartarla en {carrierLabel(envioCarrier)}).
+                  </>
+                ) : null}
+                {' '}Si el cliente pagó envío, gestiona la devolución o saldo del flete aparte en
+                tienda.
+              </>
+            }
+            confirmText="Cambiar a Recojo en tienda"
+            cancelText="Cancelar"
+            variant="warning"
+            isLoading={actionBusy}
+            confirmDisabled={flowReasonInput.trim().length < 5}
+          >
+            <label
+              htmlFor="switch-pickup-reason"
+              className="block text-[11px] uppercase tracking-wider text-op-muted font-semibold mb-1.5"
+            >
+              Motivo del cambio *
+            </label>
+            <input
+              id="switch-pickup-reason"
+              data-testid="switch-pickup-reason-input"
+              value={flowReasonInput}
+              onChange={(e) => setFlowReasonInput(e.target.value)}
+              placeholder="Ej. Cliente solicitó recoger en tienda en lugar de envío"
+              autoComplete="off"
+              className="w-full h-9 border border-op-border rounded-lg px-3 text-[13px] text-op-text bg-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#2563EB] focus-visible:ring-offset-2"
+            />
+            <p className="text-[10px] text-op-muted mt-1.5">
+              Mínimo 5 caracteres. Quedará registrado en el historial con tu nombre y hora.
+            </p>
+          </ConfirmationDialog>
         ) : null}
 
         {swapModalOpen && order ? (

@@ -84,8 +84,8 @@ test('void confirmations show the BSale serial, not the internal document id', (
 
 test('RT LN (documento 51) se trata como recojo y una venta BSale sin flujo no ofrece envío', () => {
   // Un único predicado compartido decide recojo (49 y 51); nunca comparar 49 a mano.
-  assert.match(source, /import \{[^}]*isPickupDocumentType[^}]*\} from '@\/lib\/shipping\/sales-operational-status'/);
-  assert.match(source, /const isRecojo = isPickupDocumentType\(order\.documentTypeId\);/);
+  assert.match(source, /import \{[^}]*isOperationalPickup[^}]*isPickupDocumentType[^}]*\} from '@\/lib\/shipping\/sales-operational-status'/);
+  assert.match(source, /const isRecojo = isOperationalPickup\(order\.documentTypeId, order\.deliveryMode\);/);
   assert.doesNotMatch(source, /order\.documentTypeId === 49/);
   assert.doesNotMatch(source, /order\.documentTypeId !== 49/);
 

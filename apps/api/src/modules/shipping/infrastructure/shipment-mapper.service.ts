@@ -9,7 +9,7 @@ import {
 } from '../flow-actions/emission-details.provider';
 import { OLVA_ORIGIN_DISPLAY_LABEL } from '../../../shared/adapters/olva/olva-shipping.adapter';
 import { resolveBsaleAddress } from '../../../shared/adapters/bsale/bsale-address';
-import { isPickupDocumentType } from '../../../shared/utils/bsale-document-type';
+import { isOperationalPickup, isPickupDocumentType } from '../../../shared/utils/bsale-document-type';
 
 // Punto de origen oficial: TIENDA FUSE (Almacén Lima Norte · Oficina 3)
 // Calle Manuel Ascencio Segura 307, Los Olivos, Lima 39 (Coordenadas Google Maps)
@@ -934,11 +934,11 @@ export function modalityCarrier(order: CarrierResolutionOrder): CarrierValue {
  * Lanza BadRequestException (400) ante un conflicto persistido vs. solicitado.
  */
 export function assignCarrier(
-  order: CarrierResolutionOrder,
+  order: CarrierResolutionOrder & { delivery_mode?: string | null },
   requested?: string | null,
 ): CarrierValue {
-  // Recojo en tienda no lleva courier de paquetería: manda el documento.
-  if (isPickupDocumentType(order.documentTypeId)) return 'recojo';
+  // Recojo en tienda no lleva courier de paquetería: manda el documento o el override operativo.
+  if (isOperationalPickup(order.documentTypeId, order.delivery_mode)) return 'recojo';
 
   const persisted = normalizeCarrier(order.shipping_carrier);
   const ask = normalizeCarrier(requested);
@@ -1244,7 +1244,8 @@ export class ShipmentMapperService {
     const shipments = dbOrders.map((order) => {
       const isProvincia = order.shippingServiceVariantId === 454;
       const isLimaEnvio = order.shippingServiceVariantId === 453;
-      const isRecojo = isPickupDocumentType(order.documentTypeId);
+      const deliveryChoice = deliveryChoices.get(order.id) ?? null;
+      const isRecojo = isOperationalPickup(order.documentTypeId, deliveryChoice?.deliveryMode);
 
       const destinationInfo = destinations[order.orderNumber] ?? {};
       const persistedContact = persistedContacts.get(order.id);
@@ -1271,7 +1272,6 @@ export class ShipmentMapperService {
       // Elección del cliente en la pantalla intermedia (P2 atributos >
       // P3 Address2 estricto), persistida en la ingesta: manda sobre el hint
       // legado. Sin elección → hint de siempre (AGENCIA BSale/texto libre).
-      const deliveryChoice = deliveryChoices.get(order.id) ?? null;
       const customerCarrierHint = persistedContact?.carrierHint || null;
       const preferredCarrier =
         deliveryChoice?.courier ??
@@ -1284,6 +1284,7 @@ export class ShipmentMapperService {
       const persistedCarrier = persistedCarriers.get(order.id) ?? null;
       const carrier = assignCarrier({
         ...order,
+        delivery_mode: deliveryChoice?.deliveryMode ?? null,
         shipping_carrier: persistedCarrier ?? (!isRecojo ? preferredCarrier : null),
         shippingTitle: destinationInfo.shippingTitle ?? null,
       });
