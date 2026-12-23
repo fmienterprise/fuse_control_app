@@ -6575,7 +6575,7 @@ export default function SalesViewPage() {
                   </button>
                 ) : null}
 
-                {!isBsaleVoided && isRecojo && isPickupDocumentType(order.documentTypeId) && !phase.done && !order.shippingFlowState ? (
+                {!isBsaleVoided && isRecojo && order.documentTypeId === 49 && canSwapOrReissue ? (
                   <button
                     type="button"
                     data-testid="btn-convert-rt-to-shipping"
@@ -6589,7 +6589,7 @@ export default function SalesViewPage() {
                   </button>
                 ) : null}
 
-                {!isBsaleVoided && !isRecojo && canSwapOrReissue ? (
+                {!isBsaleVoided && !isRecojo && order.documentTypeId === 50 && canSwapOrReissue ? (
                   <button
                     type="button"
                     data-testid="btn-convert-shipping-to-rt"

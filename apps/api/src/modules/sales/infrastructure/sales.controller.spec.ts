@@ -973,6 +973,24 @@ describe('SalesController.convertToShipping — conversión RT (49) a Envío (50
         actor,
       ),
     ).rejects.toThrow(/ALREADY_SHIPPING/);
+
+    const bsaleRedesRt = { ...emittedRt, shopifyOrderId: null, source: 'BSALE', documentTypeId: 51 };
+    const { controller: redesRtCtrl, bsaleErp: redesErp } = makeController(bsaleRedesRt);
+    await expect(
+      redesRtCtrl.convertToShipping(
+        'BSALE-20944',
+        { reason: 'Cliente pidió envío', shippingAddress: 'Los carrizos 169' },
+        actor,
+      ),
+    ).rejects.toThrow(/BSALE_REDES_USE_OPERATIONAL_SWITCH/);
+    expect(redesErp.getDocumentVoidState).not.toHaveBeenCalled();
+
+    const bsaleRedesShipping = { ...emittedRt, shopifyOrderId: null, source: 'BSALE', documentTypeId: 45 };
+    const { controller: redesShipCtrl, bsaleErp: redesShipErp } = makeController(bsaleRedesShipping);
+    await expect(
+      redesShipCtrl.convertToPickup('BSALE-20945', { reason: 'Cliente prefiere recoger' }, actor),
+    ).rejects.toThrow(/BSALE_REDES_USE_OPERATIONAL_SWITCH/);
+    expect(redesShipErp.getDocumentVoidState).not.toHaveBeenCalled();
   });
 
   it('convierte RT emitido a Envío: rota salesId (-R1), limpia BSale, agrega línea de envío y registra observación', async () => {

@@ -1525,14 +1525,19 @@ export class SalesController {
       throw new NotFoundException(`ORDER_NOT_FOUND: no existe la orden ${shopifyOrderId}`);
     }
 
+    if (order.documentTypeId === 51) {
+      throw new BadRequestException(
+        `BSALE_REDES_USE_OPERATIONAL_SWITCH: la orden ${order.orderNumber} es de BSale Redes (doc 51) y FUSE Control solo re-emite documentos Web (49/50). Usa «Cambiar a Envío (Shalom / Olva)» sin anular en BSale, o emite el nuevo TK05 directamente en BSale.`,
+      );
+    }
     if (order.documentTypeId === 50 || order.documentTypeId === 45) {
       throw new BadRequestException(
         `ALREADY_SHIPPING: la orden ${order.orderNumber} ya es un envío (documento ${order.documentTypeId}).`,
       );
     }
-    if (!isPickupDocumentType(order.documentTypeId)) {
+    if (order.documentTypeId !== 49) {
       throw new BadRequestException(
-        `INVALID_DOCUMENT_TYPE: la orden ${order.orderNumber} tiene tipo de documento ${order.documentTypeId}; solo los recojos en tienda (49/51) pueden convertirse a envío.`,
+        `INVALID_DOCUMENT_TYPE: la orden ${order.orderNumber} tiene tipo de documento ${order.documentTypeId}; solo los recojos Web (49) pueden re-emitirse como envío (50) desde FUSE Control.`,
       );
     }
 
@@ -1624,7 +1629,7 @@ export class SalesController {
     );
 
     const updateData: Record<string, any> = {
-      documentTypeId: order.documentTypeId === 51 ? 45 : 50,
+      documentTypeId: 50,
       ...(hasPositiveShipping ? { shippingServiceVariantId: shippingVariantId } : {}),
       ...(nextGrossTotalPen !== undefined ? { grossTotalPen: nextGrossTotalPen } : {}),
       ...(previousDocId
@@ -1661,6 +1666,21 @@ export class SalesController {
 
     const results = await this.prisma.$transaction(ops);
     const updated = results[results.length - 1];
+
+    try {
+      if (typeof (this.prisma as any).$executeRaw === 'function') {
+        await (this.prisma as any).$executeRaw`
+          UPDATE orders_journal
+             SET customer_address = ${trimmedAddress},
+                 customer_district = COALESCE(${trimmedDistrict}, customer_district),
+                 customer_province = COALESCE(${trimmedProvince}, customer_province),
+                 shipping_carrier = COALESCE(${shippingCarrier}, shipping_carrier)
+           WHERE id = ${order.id}::uuid
+        `;
+      }
+    } catch {
+      // Columnas de envío opcionales
+    }
 
     try {
       await this.prisma.auditLog.create({
@@ -1728,14 +1748,19 @@ export class SalesController {
       throw new NotFoundException(`ORDER_NOT_FOUND: no existe la orden ${shopifyOrderId}`);
     }
 
+    if (order.documentTypeId === 45) {
+      throw new BadRequestException(
+        `BSALE_REDES_USE_OPERATIONAL_SWITCH: la orden ${order.orderNumber} es de BSale Redes (doc 45) y FUSE Control solo re-emite documentos Web (49/50). Usa «Cambiar a Recojo en tienda» sin anular en BSale, o emite el nuevo TK09 directamente en BSale.`,
+      );
+    }
     if (isPickupDocumentType(order.documentTypeId)) {
       throw new BadRequestException(
         `ALREADY_PICKUP: la orden ${order.orderNumber} ya es un recojo en tienda (documento RT 49/51).`,
       );
     }
-    if (order.documentTypeId !== 50 && order.documentTypeId !== 45) {
+    if (order.documentTypeId !== 50) {
       throw new BadRequestException(
-        `INVALID_DOCUMENT_TYPE: la orden ${order.orderNumber} tiene tipo de documento ${order.documentTypeId}; solo los envíos (45/50) pueden convertirse a recojo en tienda.`,
+        `INVALID_DOCUMENT_TYPE: la orden ${order.orderNumber} tiene tipo de documento ${order.documentTypeId}; solo los envíos Web (50) pueden re-emitirse como recojo en tienda (49) desde FUSE Control.`,
       );
     }
 
@@ -1799,7 +1824,7 @@ export class SalesController {
     );
 
     const updateData: Record<string, any> = {
-      documentTypeId: order.documentTypeId === 45 ? 51 : 49,
+      documentTypeId: 49,
       shippingServiceVariantId: null,
       ...(nextGrossTotalPen !== undefined ? { grossTotalPen: nextGrossTotalPen } : {}),
       ...(previousDocId
