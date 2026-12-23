@@ -267,6 +267,84 @@ describe('ConfirmQuoteFlowAction — POST /api/sales/orders/:orderId/confirm-quo
       ]),
     );
   });
+
+  it('Olva Tienda/Agente (olvaDeliveryType=O) persiste delivery_mode=courier_branch + oficina y permite confirmar sin deliveryAddress usando oficina como respaldo', async () => {
+    const result = await action.execute(
+      'uuid-#1727',
+      {
+        courier: 'olva',
+        bulto: 'caja_xs',
+        zona: 'lima',
+        tariffPen: 'S/ 10.50',
+        olvaDeliveryType: 'O',
+        olvaOfficeId: '755',
+        olvaOfficeName: 'OLVA REAL PLAZA SANTA CLARA',
+        olvaOfficeAddress: 'AV. NICOLAS AYLLON 8694',
+      },
+      user,
+    );
+
+    expect(result.success).toBe(true);
+    expect(prisma.$executeRaw).toHaveBeenCalledTimes(1);
+    const sql = sqlOf(prisma.$executeRaw);
+    expect(sql).toContain("delivery_mode = 'courier_branch'");
+    expect(sql).toContain("delivery_courier = 'olva'");
+    expect(sql).toContain('delivery_branch_id');
+    expect(sql).toContain('delivery_branch_name');
+    expect(sql).toContain('delivery_branch_address');
+    expect(argsOf(prisma.$executeRaw)).toEqual(
+      expect.arrayContaining([
+        '755',
+        'OLVA REAL PLAZA SANTA CLARA',
+        'AV. NICOLAS AYLLON 8694',
+      ]),
+    );
+  });
+
+  it('Olva Tienda/Agente (olvaDeliveryType=O) sin olvaOfficeId rechaza con BadRequestException sin persistir', async () => {
+    await expect(
+      action.execute(
+        'uuid-#1727',
+        {
+          courier: 'olva',
+          bulto: 'caja_xs',
+          zona: 'lima',
+          tariffPen: 'S/ 10.50',
+          deliveryAddress: 'Av. Los Olivos 123',
+          olvaDeliveryType: 'O',
+          olvaOfficeId: '   ',
+        },
+        user,
+      ),
+    ).rejects.toThrow(BadRequestException);
+
+    expect(prisma.$executeRaw).not.toHaveBeenCalled();
+    expect(audit.write).not.toHaveBeenCalled();
+  });
+
+  it('Olva Domicilio (olvaDeliveryType=D) persiste delivery_mode=home_delivery y limpia delivery_branch_* a NULL', async () => {
+    const result = await action.execute(
+      'uuid-#1727',
+      {
+        courier: 'olva',
+        bulto: 'caja_xs',
+        zona: 'lima',
+        tariffPen: 'S/ 13.00',
+        deliveryAddress: 'Av. Los Olivos 123, Lima',
+        olvaDeliveryType: 'D',
+      },
+      user,
+    );
+
+    expect(result.success).toBe(true);
+    expect(prisma.$executeRaw).toHaveBeenCalledTimes(1);
+    const sql = sqlOf(prisma.$executeRaw);
+    expect(sql).toContain("delivery_mode = 'home_delivery'");
+    expect(sql).toContain("delivery_courier = 'olva'");
+    expect(sql).toContain('delivery_branch_id = NULL');
+    expect(sql).toContain('delivery_branch_name = NULL');
+    expect(sql).toContain('delivery_branch_address = NULL');
+  });
 });
 
 describe('PrepareFlowAction (HU-010) — POST /api/sales/orders/:orderId/prepare', () => {

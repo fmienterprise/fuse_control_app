@@ -1352,13 +1352,20 @@ export class ShipmentMapperService {
       const homeDestination =
         bsaleDeliveryAddress || [streetAddress, locationLine].filter(Boolean).join(' · ');
 
+      const isOlvaBranch =
+        carrier === 'olva' && deliveryChoice?.deliveryMode === 'courier_branch';
+      const olvaBranchLabel =
+        isOlvaBranch && deliveryChoice?.branchName
+          ? `${deliveryChoice.branchName}${deliveryChoice.branchId ? ` (oficina ${deliveryChoice.branchId})` : ''}`
+          : null;
+
       const destination = isRecojo
         ? 'Tienda FUSE · Los Olivos (Oficina 3)'
         : carrier === 'shalom' && realAgency
           ? `${realAgency.name} · ${city || province || realAgency.district} (agencia ${realAgency.id})`
           : carrier === 'shalom' && shalomAgencyCount > 1
             ? `Sede por confirmar · ${shalomLocationLabel} (${shalomAgencyCount} sedes Shalom)`
-            : homeDestination || 'Destino: pendiente';
+            : olvaBranchLabel || homeDestination || 'Destino: pendiente';
 
       // Estado REAL — solo el flujo real manda:
       //   · sin guía emitida (envío) → PENDIENTE honesto («por emitir»),
@@ -1429,15 +1436,18 @@ export class ShipmentMapperService {
       //   · recojo en tienda → clave de presentación por DNI (dato real del
       //     cliente; es la convención del mostrador, no un dato de courier);
       //   · envío sin guía → null: «PIN: se genera con la guía»;
-      //   · OLVA (envío a domicilio) → SIEMPRE null: no existe PIN en Olva,
-      //     ni aunque una fila vieja guarde un security_code.
+      //   · OLVA a domicilio → SIEMPRE null: no existe PIN en domicilio,
+      //     ni aunque una fila vieja guarde un security_code;
+      //   · OLVA Tienda / Agente (delivery_mode = 'courier_branch') → SÍ
+      //     conserva su clave real de recojo (4 dígitos).
       const cleanDoc = (order.customerDniRuc || '').replace(/\D/g, '');
       const securityCodeRaw: string | null = hasRealGuide
         ? realGuide.shipping_security_code || null
         : isRecojo
           ? cleanDoc.slice(-4) || null
           : null;
-      const securityCode: string | null = carrier === 'olva' ? null : securityCodeRaw;
+      const securityCode: string | null =
+        carrier === 'olva' && !isOlvaBranch ? null : securityCodeRaw;
 
       // Número de guía — SOLO el real. Sin guía → null (la tarjeta muestra
       // «Guía: pendiente de emisión»). El formato derivado del NÚMERO DEL

@@ -1,5 +1,6 @@
 import { BadRequestException, NotFoundException } from '@nestjs/common';
 import { ShippingController } from './shipping.controller';
+import { OlvaRegistryClient } from '../../../shared/adapters/olva/olva-registry.client';
 
 const BASE_ORDER = {
   id: '11111111-1111-4111-8111-111111111111',
@@ -16,6 +17,7 @@ function makeController(opts?: {
   queryRawRows?: any[];
   emissionDetailsProvider?: { getDetails: jest.Mock } | undefined;
   audit?: { write: jest.Mock } | undefined;
+  olvaRegistry?: { stores?: jest.Mock; quoteViaRegistry?: jest.Mock; ubigeos?: jest.Mock };
 }) {
   const orders = opts?.orders ?? [BASE_ORDER];
   const prisma = {
@@ -32,7 +34,7 @@ function makeController(opts?: {
     {} as any,
     {} as any,
     {} as any,
-    {} as any,
+    (opts?.olvaRegistry ?? {}) as any,
     {} as any,
     prisma as any,
     {} as any,
@@ -218,6 +220,225 @@ describe('ShippingController — Olva Chrome extension endpoints (S8 / T8a)', ()
 
       await expect(controller.getOlvaPrefill('#9999')).rejects.toThrow(NotFoundException);
     });
+
+    it('returns deliveryType O with office metadata and 4-digit pickupPin when order is courier_branch', async () => {
+      process.env.FUSE_SENDER_NAME = 'FUSE APPAREL S.A.C.';
+      process.env.FUSE_SENDER_DOCUMENT = '20611213388';
+      process.env.FUSE_SENDER_PHONE = '997556605';
+
+      const { controller } = makeController({
+        queryRawRows: [
+          {
+            shipping_guide_number: null,
+            customer_address: 'OLVA REAL PLAZA SANTA CLARA',
+            customer_district: 'Ate',
+            customer_province: 'Lima',
+            customer_phone: '949167087',
+            quote_bulto: 'caja_xs',
+            delivery_mode: 'courier_branch',
+            delivery_branch_id: '755',
+            delivery_branch_name: 'OLVA REAL PLAZA SANTA CLARA',
+            delivery_branch_address: 'AV. NICOLAS AYLLON 8694',
+            shipping_security_code: '4829',
+          },
+        ],
+      });
+
+      const res = await controller.getOlvaPrefill('#1750');
+
+      expect(res.destination).toEqual({
+        address: 'OLVA REAL PLAZA SANTA CLARA',
+        reference: '',
+        district: 'Ate',
+        province: 'Lima',
+        deliveryType: 'O',
+        officeId: '755',
+        officeName: 'OLVA REAL PLAZA SANTA CLARA',
+        officeAddress: 'AV. NICOLAS AYLLON 8694',
+      });
+      expect(res.pickupPin).toBe('4829');
+    });
+  });
+
+  describe('OlvaRegistryClient — stores() & quoteViaRegistry(officeId)', () => {
+    it('stores() requests Olva Tienda/Agente destinations catalog', async () => {
+      const fetchImpl = jest.fn(async (url: any) => {
+        const href = String(url);
+        const respond = (body: any) => ({
+          ok: true,
+          status: 200,
+          headers: { get: () => null },
+          text: async () => JSON.stringify(body),
+          json: async () => body,
+        });
+        if (href.includes('/v1/token')) {
+          return respond({ access_token: 'tok-stores', expires_in: 900 });
+        }
+        return respond({ data: [{ office_id: '755', office_name: 'OLVA REAL PLAZA SANTA CLARA' }] });
+      });
+      const client = new OlvaRegistryClient(undefined, fetchImpl as any);
+
+      const res = await client.stores();
+
+      expect(res.data).toHaveLength(1);
+      expect(fetchImpl).toHaveBeenCalledWith(
+        expect.stringContaining('/v1/shipping-records/destinations?mode=store&modality=package&ubigeo_code=150103'),
+        expect.objectContaining({ method: 'GET' }),
+      );
+    });
+
+    it('quoteViaRegistry forwards officeId inside addItem destination only when deliveryType is O', async () => {
+      const client = Object.create(OlvaRegistryClient.prototype) as OlvaRegistryClient;
+      const addItem = jest.fn().mockResolvedValue({ pricing: { amount: 10.5 } });
+      const deleteCart = jest.fn().mockResolvedValue(undefined);
+      Object.assign(client, {
+        createCart: jest.fn().mockResolvedValue({ session_id: 'cart-o' }),
+        setOrigin: jest.fn().mockResolvedValue(undefined),
+        setWhoPays: jest.fn().mockResolvedValue(undefined),
+        addItem,
+        deleteCart,
+      });
+
+      const resO = await client.quoteViaRegistry({
+        destinationUbigeo: '150103',
+        destinationUbigeoId: '1394',
+        deliveryType: 'O',
+        officeId: ' 755 ',
+      });
+
+      expect(resO.amountPen).toBe(10.5);
+      expect(addItem.mock.calls[0][1].destination).toEqual(
+        expect.objectContaining({ deliveryType: 'O', officeId: '755' }),
+      );
+
+      await client.quoteViaRegistry({
+        destinationUbigeo: '150103',
+        destinationUbigeoId: '1394',
+        deliveryType: 'D',
+        officeId: '755',
+      });
+      expect(addItem.mock.calls[1][1].destination.officeId).toBeUndefined();
+    });
+  });
+
+  describe('GET /shipping/couriers/olva-offices', () => {
+    const SAMPLE_STORES = [
+      {
+        office_id: '755',
+        office_code: '0150103-01',
+        office_name: 'OLVA REAL PLAZA SANTA CLARA',
+        office_address: 'AV. NICOLAS AYLLON 8694',
+        ubigeo_id: '1394',
+        ubigeo_code: '150103',
+        department: 'LIMA',
+        province: 'LIMA',
+        district: 'ATE',
+        office_type: 'TIENDA',
+        pickup_shipment: true,
+        delivery_type: 'O',
+      },
+      {
+        office_id: '101',
+        office_code: '0040101-01',
+        office_name: 'AGENTE AREQUIPA CENTRO',
+        office_address: 'CALLE MERCADERES 200',
+        ubigeo_id: '355',
+        ubigeo_code: '040101',
+        department: 'AREQUIPA',
+        province: 'AREQUIPA',
+        district: 'AREQUIPA',
+        office_type: 'AGENTE',
+        pickup_shipment: true,
+        delivery_type: 'O',
+      },
+      {
+        office_id: '999',
+        office_code: 'NO-PICKUP',
+        office_name: 'ALMACEN SOLO RECEPCION',
+        office_address: 'AV. INDUSTRIAL 100',
+        ubigeo_id: '1394',
+        ubigeo_code: '150103',
+        department: 'LIMA',
+        province: 'LIMA',
+        district: 'ATE',
+        office_type: 'TIENDA',
+        pickup_shipment: false,
+      },
+      {
+        office_id: '',
+        office_name: 'INVALIDA SIN ID',
+        pickup_shipment: true,
+      },
+    ];
+
+    it('loads Olva stores, filters pickup_shipment !== false & valid office_id, maps/sorts by label, and caches 12h', async () => {
+      const stores = jest.fn().mockResolvedValue({ data: SAMPLE_STORES });
+      const { controller } = makeController({ olvaRegistry: { stores } });
+
+      const first = await controller.getOlvaOffices();
+      const second = await controller.getOlvaOffices(undefined, '150103');
+
+      expect(stores).toHaveBeenCalledTimes(1);
+      expect(first.total).toBe(2);
+      expect(first.items[0]).toEqual({
+        officeId: '101',
+        officeCode: '0040101-01',
+        name: 'AGENTE AREQUIPA CENTRO',
+        address: 'CALLE MERCADERES 200',
+        ubigeoId: '355',
+        ubigeoCode: '040101',
+        department: 'AREQUIPA',
+        province: 'AREQUIPA',
+        district: 'AREQUIPA',
+        officeType: 'AGENTE',
+        label: 'AGENTE AREQUIPA CENTRO · AREQUIPA, AREQUIPA',
+        searchKey: expect.stringContaining('mercaderes'),
+      });
+      expect(first.items[1].officeId).toBe('755');
+      expect(first.items[1].label).toBe('OLVA REAL PLAZA SANTA CLARA · ATE, LIMA');
+
+      expect(second.total).toBe(1);
+      expect(second.items[0].officeId).toBe('755');
+    });
+
+    it('filters Olva offices by free-text query across name/address/district/ubigeo', async () => {
+      const stores = jest.fn().mockResolvedValue({ data: SAMPLE_STORES });
+      const { controller } = makeController({ olvaRegistry: { stores } });
+
+      const res = await controller.getOlvaOffices('santa clara');
+
+      expect(res.total).toBe(1);
+      expect(res.items[0].officeId).toBe('755');
+    });
+  });
+
+  describe('POST /shipping/quote with Olva officeId (mode O)', () => {
+    it('forwards officeId to quoteViaRegistry when deliveryType is O', async () => {
+      const quoteViaRegistry = jest.fn().mockResolvedValue({
+        amountPen: 11.5,
+        deliveryType: 'O',
+        originUbigeo: '150112',
+        destinationUbigeo: '150103',
+        source: 'olva',
+      });
+      const { controller } = makeController({ olvaRegistry: { quoteViaRegistry } });
+
+      const res = await controller.quote({
+        carrier: 'olva',
+        destinationUbigeo: '150103',
+        deliveryType: 'O',
+        officeId: '755',
+      });
+
+      expect(res.amountPen).toBe(11.5);
+      expect(quoteViaRegistry).toHaveBeenCalledWith(
+        expect.objectContaining({
+          destinationUbigeo: '150103',
+          deliveryType: 'O',
+          officeId: '755',
+        }),
+      );
+    });
   });
 
   describe('POST /shipping/shipments/:orderNumber/attach-olva-guide', () => {
@@ -245,6 +466,7 @@ describe('ShippingController — Olva Chrome extension endpoints (S8 / T8a)', ()
         orderNumber: '#1750',
         guideNumber: '46001234-26',
         hasPdf: true,
+        pickupPin: null,
       });
 
       // 1st $executeRaw: persistGuideRecord UPDATE; 2nd $executeRaw: quote_tariff_pen UPDATE
@@ -268,9 +490,81 @@ describe('ShippingController — Olva Chrome extension endpoints (S8 / T8a)', ()
           guideNumber: '46001234-26',
           costPen: 7.5,
           hasPdf: true,
+          hasPickupPin: false,
           originLabel: 'OLVA LIMA (Independencia)',
         },
       });
+    });
+
+    it('persists 4-digit pickupPin and Olva Tienda/Agente metadata when deliveryType is O', async () => {
+      const { controller, prisma, audit } = makeController();
+      const user = { id: 'user-2', role: 'OPERATOR' } as any;
+
+      const res = await controller.attachOlvaGuideFromExtension(
+        '#1750',
+        {
+          guideNumber: '46002222-26',
+          pdfBase64: 'JVBERi0xLjQK',
+          pickupPin: ' 7391 ',
+          deliveryType: 'O',
+          officeId: '755',
+          officeName: 'OLVA REAL PLAZA SANTA CLARA',
+          officeAddress: 'AV. NICOLAS AYLLON 8694',
+        },
+        user,
+      );
+
+      expect(res).toEqual({
+        success: true,
+        carrier: 'olva',
+        orderId: BASE_ORDER.id,
+        orderNumber: '#1750',
+        guideNumber: '46002222-26',
+        hasPdf: true,
+        pickupPin: '7391',
+      });
+
+      const sqls = prisma.$executeRaw.mock.calls.map((c: any[]) =>
+        Array.isArray(c[0]) ? c[0].join('?') : String(c[0]),
+      );
+      const pinAndBranchIdx = sqls.findIndex(
+        (s) => s.includes('COALESCE') && s.includes('shipping_security_code') && s.includes('courier_branch'),
+      );
+      expect(pinAndBranchIdx).toBeGreaterThanOrEqual(0);
+      const branchArgs = prisma.$executeRaw.mock.calls[pinAndBranchIdx].slice(1);
+      expect(branchArgs).toEqual(
+        expect.arrayContaining([
+          '7391',
+          '755',
+          'OLVA REAL PLAZA SANTA CLARA',
+          'AV. NICOLAS AYLLON 8694',
+        ]),
+      );
+
+      expect(audit.write).toHaveBeenCalledWith(
+        expect.objectContaining({
+          actionCode: 'OLVA_GUIDE_ATTACHED_FROM_EXTENSION',
+          payloadDiff: expect.objectContaining({
+            hasPickupPin: true,
+          }),
+        }),
+      );
+    });
+
+    it('ignores invalid non-4-digit pickupPin and returns pickupPin: null', async () => {
+      const { controller, audit } = makeController();
+
+      const res = await controller.attachOlvaGuideFromExtension('#1750', {
+        guideNumber: '46003333-26',
+        pickupPin: '12ab',
+      });
+
+      expect(res.pickupPin).toBeNull();
+      expect(audit.write).toHaveBeenCalledWith(
+        expect.objectContaining({
+          payloadDiff: expect.objectContaining({ hasPickupPin: false }),
+        }),
+      );
     });
 
     it('adds data:application/pdf;base64, prefix when raw base64 is provided', async () => {

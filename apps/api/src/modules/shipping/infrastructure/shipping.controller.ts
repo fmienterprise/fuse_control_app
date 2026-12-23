@@ -234,6 +234,7 @@ class EmitGuideRequestDto extends EmitGuideDto {
 export class ShippingController {
   private readonly logger = new Logger(ShippingController.name);
   private olvaUbigeosCache: { at: number; data: any[] } | null = null;
+  private olvaOfficesCache: { at: number; data: any[] } | null = null;
 
   constructor(
     private readonly mapper: ShipmentMapperService,
@@ -324,6 +325,7 @@ export class ShippingController {
       widthCm?: number;
       heightCm?: number;
       deliveryType?: 'D' | 'O';
+      officeId?: string;
       shipmentType?: '1' | '2';
       partnerRate?: boolean;
     },
@@ -365,6 +367,7 @@ export class ShippingController {
 
     const resolvedOriginUbigeo =
       String(body?.originUbigeo ?? '').trim() || FUSE_OLVA_ORIGIN_UBIGEO;
+    const cleanOfficeId = String(body?.officeId ?? '').trim();
     const quoteParams = {
       originUbigeo: resolvedOriginUbigeo,
       destinationUbigeo,
@@ -384,7 +387,10 @@ export class ShippingController {
       // Olva (sin sgcaptcha en VPS, con RUC FUSE + SEDE LIMA / Independencia).
       const quote =
         typeof this.olvaRegistry?.quoteViaRegistry === 'function'
-          ? await this.olvaRegistry.quoteViaRegistry(quoteParams)
+          ? await this.olvaRegistry.quoteViaRegistry({
+              ...quoteParams,
+              ...(body?.deliveryType === 'O' && cleanOfficeId ? { officeId: cleanOfficeId } : {}),
+            })
           : await quoteOlvaOfficial(quoteParams);
       return { success: true, carrier: 'olva', ...quote };
     } catch (err: any) {
@@ -1386,6 +1392,91 @@ export class ShippingController {
     };
   }
 
+  /**
+   * Catálogo oficial de tiendas y agentes Olva (~428 oficinas en todo el Perú,
+   * cacheado 12h) para envíos en modalidad Tienda/Agente (`delivery_type: 'O'`).
+   */
+  @Get('couriers/olva-offices')
+  async getOlvaOffices(
+    @Query('query') query?: string,
+    @Query('ubigeoCode') ubigeoCode?: string,
+  ) {
+    const TTL_MS = 12 * 60 * 60 * 1000;
+    let raw: any[] = [];
+    if (this.olvaOfficesCache && Date.now() - this.olvaOfficesCache.at < TTL_MS) {
+      raw = this.olvaOfficesCache.data;
+    } else {
+      const res = await this.olvaRegistry.stores();
+      raw = Array.isArray(res?.data) ? res.data : [];
+      if (raw.length > 0) {
+        this.olvaOfficesCache = { at: Date.now(), data: raw };
+      }
+    }
+
+    const norm = (value: unknown): string =>
+      String(value ?? '')
+        .normalize('NFKD')
+        .replace(/[\u0300-\u036f]/g, '')
+        .toLowerCase()
+        .trim();
+
+    const cleanUbigeo = String(ubigeoCode ?? '').trim();
+    const queryTokens = norm(query)
+      .split(/\s+/)
+      .filter(Boolean);
+
+    const items = raw
+      .filter(
+        (o: any) =>
+          Boolean(String(o?.office_id ?? '').trim()) && o?.pickup_shipment !== false,
+      )
+      .map((o: any) => {
+        const officeId = String(o.office_id).trim();
+        const officeCode = String(o.office_code ?? '').trim();
+        const name = String(o.office_name ?? '').trim();
+        const address = String(o.office_address ?? '').trim();
+        const ubigeoId = String(o.ubigeo_id ?? '').trim();
+        const officeUbigeoCode = String(o.ubigeo_code ?? '').trim();
+        const department = String(o.department ?? '').trim();
+        const province = String(o.province ?? '').trim();
+        const district = String(o.district ?? '').trim();
+        const officeType = String(o.office_type ?? '').trim();
+        const location = [district, department].filter(Boolean).join(', ');
+        const label = location ? `${name} · ${location}` : name;
+        const searchKey = norm(
+          [name, address, district, province, department, officeCode, officeUbigeoCode]
+            .filter(Boolean)
+            .join(' '),
+        );
+        return {
+          officeId,
+          officeCode,
+          name,
+          address,
+          ubigeoId,
+          ubigeoCode: officeUbigeoCode,
+          department,
+          province,
+          district,
+          officeType,
+          label,
+          searchKey,
+        };
+      })
+      .filter((item) => (!cleanUbigeo ? true : item.ubigeoCode === cleanUbigeo))
+      .filter((item) =>
+        queryTokens.length === 0
+          ? true
+          : queryTokens.every((token) => item.searchKey.includes(token)),
+      )
+      .sort((a, b) => a.label.localeCompare(b.label, 'es'));
+
+    return {
+      total: items.length,
+      items,
+    };
+  }
+
   @Post('shipments/:orderNumber/emit-guide')
   async emitGuideForOrder(
     @Param('orderNumber') orderNumber: string,
@@ -1551,7 +1642,8 @@ export class ShippingController {
     try {
       if (typeof (this.prisma as any)?.$queryRaw === 'function') {
         const rows: any[] = await this.prisma.$queryRaw`
-          SELECT shipping_guide_number, customer_address, customer_district, customer_province, customer_phone, quote_bulto
+          SELECT shipping_guide_number, customer_address, customer_district, customer_province, customer_phone, quote_bulto,
+                 delivery_mode, delivery_branch_id, delivery_branch_name, delivery_branch_address, shipping_security_code
             FROM orders_journal
            WHERE id = ${order.id}::uuid
         `;
@@ -1625,6 +1717,16 @@ export class ShippingController {
     ).trim();
     const existingGuideNumber = rawExistingGuide || null;
 
+    const deliveryType: 'O' | 'D' =
+      extraRow?.delivery_mode === 'courier_branch' ? 'O' : 'D';
+    const officeId = String(extraRow?.delivery_branch_id ?? '').trim() || null;
+    const officeName = String(extraRow?.delivery_branch_name ?? '').trim() || null;
+    const officeAddress = String(extraRow?.delivery_branch_address ?? '').trim() || null;
+    const includeOffice = deliveryType === 'O' || Boolean(officeId);
+    const rawSecurityCode = String(extraRow?.shipping_security_code ?? '').trim();
+    const pickupPin =
+      deliveryType === 'O' && /^\d{4}$/.test(rawSecurityCode) ? rawSecurityCode : null;
+
     return {
       success: true,
       orderId: order.id,
@@ -1656,8 +1758,10 @@ export class ShippingController {
         reference: destinationReference,
         district: destinationDistrict,
         province: destinationProvince,
-        deliveryType: 'D' as const,
+        deliveryType,
+        ...(includeOffice ? { officeId, officeName, officeAddress } : {}),
       },
+      ...(pickupPin ? { pickupPin } : {}),
       package: {
         bulto: rawBulto || null,
         declaredValuePen,
@@ -1688,6 +1792,12 @@ export class ShippingController {
       receiverPhone?: string | null;
       receiverDocument?: string | null;
       receiverName?: string | null;
+      /** PIN de recojo (4 dígitos) y metadatos de oficina cuando deliveryType === 'O'. */
+      pickupPin?: string | null;
+      deliveryType?: 'D' | 'O' | null;
+      officeId?: string | null;
+      officeName?: string | null;
+      officeAddress?: string | null;
     },
     @CurrentUser() user?: AuthUser,
   ) {
@@ -1723,6 +1833,13 @@ export class ShippingController {
       typeof body?.originLabel === 'string' && body.originLabel.trim()
         ? body.originLabel.trim()
         : 'OLVA LIMA (Independencia)';
+
+    const rawPickupPin = String(body?.pickupPin ?? '').trim();
+    const cleanPin = /^\d{4}$/.test(rawPickupPin) ? rawPickupPin : null;
+    const cleanOfficeId = String(body?.officeId ?? '').trim();
+    const cleanOfficeName = String(body?.officeName ?? '').trim();
+    const cleanOfficeAddress = String(body?.officeAddress ?? '').trim();
+    const isStoreBranch = body?.deliveryType === 'O' && Boolean(cleanOfficeId);
 
     // --- Destinatario real del carrito Olva vs. pedido activo ---------------
     // La extensión pega la guía en el pedido que esté ACTIVO en FUSE; si el
@@ -1788,11 +1905,30 @@ export class ShippingController {
         orderId: targetOrder.id,
         carrier: 'olva',
         guideNumber: cleanGuide,
-        securityCode: null,
+        securityCode: cleanPin,
         documentUrl,
         source: 'olva_extension' as any,
         oseId: null,
       });
+
+      if (isStoreBranch) {
+        await this.prisma.$executeRaw`
+          UPDATE orders_journal
+             SET shipping_security_code = COALESCE(${cleanPin}, shipping_security_code),
+                 delivery_mode = 'courier_branch',
+                 delivery_courier = 'olva',
+                 delivery_branch_id = ${cleanOfficeId},
+                 delivery_branch_name = ${cleanOfficeName || null},
+                 delivery_branch_address = ${cleanOfficeAddress || null}
+           WHERE id = ${targetOrder.id}::uuid
+        `;
+      } else if (cleanPin !== null) {
+        await this.prisma.$executeRaw`
+          UPDATE orders_journal
+             SET shipping_security_code = COALESCE(${cleanPin}, shipping_security_code)
+           WHERE id = ${targetOrder.id}::uuid
+        `;
+      }
 
       if (parsedCostPen !== null) {
         try {
@@ -1818,6 +1954,7 @@ export class ShippingController {
         guideNumber: cleanGuide,
         costPen: parsedCostPen,
         hasPdf: Boolean(documentUrl),
+        ...(!staged ? { hasPickupPin: Boolean(cleanPin) } : {}),
         originLabel: cleanOriginLabel,
         ...(redirectedFrom ? { redirectedFrom } : {}),
         ...(staged
@@ -1833,6 +1970,7 @@ export class ShippingController {
       orderNumber: staged ? null : targetOrder.orderNumber,
       guideNumber: cleanGuide,
       hasPdf: Boolean(documentUrl),
+      pickupPin: cleanPin,
       ...(redirectedFrom ? { redirected: true, redirectedFrom } : {}),
       ...(staged
         ? {

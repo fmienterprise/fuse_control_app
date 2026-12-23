@@ -175,6 +175,16 @@ async function handleAttachGuide(msg) {
   if (msg && msg.receiverPhone) payload.receiverPhone = String(msg.receiverPhone);
   if (msg && msg.receiverDocument) payload.receiverDocument = String(msg.receiverDocument);
   if (msg && msg.receiverName) payload.receiverName = String(msg.receiverName);
+  if (msg && msg.pickupPin && /^\d{4}$/.test(String(msg.pickupPin).trim())) {
+    payload.pickupPin = String(msg.pickupPin).trim();
+  }
+  if (msg && msg.deliveryType) {
+    const dt = String(msg.deliveryType).trim().toUpperCase();
+    if (dt === 'D' || dt === 'O') payload.deliveryType = dt;
+  }
+  if (msg && msg.officeId) payload.officeId = String(msg.officeId).trim();
+  if (msg && msg.officeName) payload.officeName = String(msg.officeName).trim();
+  if (msg && msg.officeAddress) payload.officeAddress = String(msg.officeAddress).trim();
 
   const url = `${fuseApi}/api/shipping/shipments/${encodeURIComponent(orderNumber)}/attach-olva-guide`;
 
@@ -223,6 +233,11 @@ async function handleAttachGuide(msg) {
     receiverPhone: payload.receiverPhone || (prevCapture ? prevCapture.receiverPhone : null),
     receiverDocument: payload.receiverDocument || (prevCapture ? prevCapture.receiverDocument : null),
     receiverName: payload.receiverName || (prevCapture ? prevCapture.receiverName : null),
+    pickupPin: payload.pickupPin || (prevCapture ? prevCapture.pickupPin : null),
+    deliveryType: payload.deliveryType || (prevCapture ? prevCapture.deliveryType : null),
+    officeId: payload.officeId || (prevCapture ? prevCapture.officeId : null),
+    officeName: payload.officeName || (prevCapture ? prevCapture.officeName : null),
+    officeAddress: payload.officeAddress || (prevCapture ? prevCapture.officeAddress : null),
     hasPdf: Boolean(payload.pdfBase64 || (prevCapture && prevCapture.hasPdf)),
     attached: ok,
     attachStatus: status,
@@ -261,6 +276,11 @@ async function handleRetryAttach() {
     receiverPhone: cap.receiverPhone || undefined,
     receiverDocument: cap.receiverDocument || undefined,
     receiverName: cap.receiverName || undefined,
+    pickupPin: cap.pickupPin || undefined,
+    deliveryType: cap.deliveryType || undefined,
+    officeId: cap.officeId || undefined,
+    officeName: cap.officeName || undefined,
+    officeAddress: cap.officeAddress || undefined,
   });
 }
 
@@ -301,7 +321,16 @@ async function handlePrepareOlvaCart(msg) {
   const ubigeoCode = String((msg && msg.ubigeoCode) || prefill?.destination?.ubigeoCode || '').trim();
   const pkgKey = String((msg && msg.pkg) || prefill?.package?.bulto || 'xs').toLowerCase();
   const deliveryType = String((msg && msg.deliveryType) || prefill?.destination?.deliveryType || 'D').toUpperCase() === 'O' ? 'O' : 'D';
+  const officeId = String((msg && msg.officeId) || prefill?.destination?.officeId || '').trim();
+  const pickupPin = String((msg && msg.pickupPin) || prefill?.pickupPin || '').trim();
   const whoPays = String((msg && msg.whoPays) || 'ONLINE').toUpperCase() === 'DESTINATION' ? 'DESTINATION' : 'ONLINE';
+
+  if (deliveryType === 'O' && !officeId) {
+    return {
+      ok: false,
+      error: 'Selecciona la agencia/tienda Olva en FUSE Control antes de abrir Olva en modalidad Tienda/Agente.',
+    };
+  }
 
   const tkRes = await fetch(`${OLVA_REGISTRY_BASE}/v1/token`, {
     method: 'POST',
@@ -321,21 +350,54 @@ async function handlePrepareOlvaCart(msg) {
     return { ok: false, error: 'Olva no devolvió access_token.' };
   }
 
-  // Resolver ubigeo_id de destino en el catálogo oficial de Olva
-  const ubsRes = await olvaReq(token, 'GET', '/v1/shipping-records/ubigeos');
-  const ubs = Array.isArray(ubsRes.body?.data) ? ubsRes.body.data : [];
-  let destHit = ubigeoCode ? ubs.find((u) => String(u.ubigeo_code).trim() === ubigeoCode) : null;
-  if (!destHit && prefill?.destination?.district) {
-    const norm = (s) =>
-      String(s || '')
-        .normalize('NFKD')
-        .replace(/[\u0300-\u036f]/g, '')
-        .toUpperCase()
-        .trim();
-    const target = norm(prefill.destination.district);
-    destHit = ubs.find((u) => norm(u.district) === target);
+  // Resolver ubigeo_id de destino (y tienda/agencia cuando deliveryType === 'O')
+  let storeHit = null;
+  if (deliveryType === 'O') {
+    const storesRes = await olvaReq(
+      token,
+      'GET',
+      '/v1/shipping-records/destinations?mode=store&modality=package&ubigeo_code=150103',
+    );
+    const stores = Array.isArray(storesRes.body?.data)
+      ? storesRes.body.data
+      : Array.isArray(storesRes.body)
+        ? storesRes.body
+        : [];
+    storeHit =
+      stores.find((s) => String(s?.office_id ?? s?.officeId ?? s?.id ?? '').trim() === officeId) ||
+      null;
   }
-  if (!destHit?.ubigeo_id) {
+
+  let resolvedUbigeoId =
+    deliveryType === 'O' && storeHit && (storeHit.ubigeo_id || storeHit.ubigeoId)
+      ? String(storeHit.ubigeo_id || storeHit.ubigeoId).trim()
+      : '';
+
+  if (!resolvedUbigeoId) {
+    const ubsRes = await olvaReq(token, 'GET', '/v1/shipping-records/ubigeos');
+    const ubs = Array.isArray(ubsRes.body?.data) ? ubsRes.body.data : [];
+    const targetUbigeoCode =
+      (deliveryType === 'O' && storeHit && String(storeHit.ubigeo_code || storeHit.ubigeoCode || '').trim()) ||
+      ubigeoCode;
+    let destHit = targetUbigeoCode
+      ? ubs.find((u) => String(u.ubigeo_code).trim() === targetUbigeoCode)
+      : null;
+    if (!destHit && prefill?.destination?.district) {
+      const norm = (s) =>
+        String(s || '')
+          .normalize('NFKD')
+          .replace(/[\u0300-\u036f]/g, '')
+          .toUpperCase()
+          .trim();
+      const target = norm(prefill.destination.district);
+      destHit = ubs.find((u) => norm(u.district) === target);
+    }
+    if (destHit?.ubigeo_id) {
+      resolvedUbigeoId = String(destHit.ubigeo_id);
+    }
+  }
+
+  if (!resolvedUbigeoId) {
     return {
       ok: false,
       error: `Selecciona un distrito destino válido en FUSE Control antes de abrir Olva (ubigeo "${ubigeoCode || 'vacío'}").`,
@@ -394,6 +456,36 @@ async function handlePrepareOlvaCart(msg) {
   const reference = String(dest.reference || dest.district || 'REFERENCIA CLIENTE').trim().slice(0, 120);
   const safeRef = reference.length >= 3 ? reference : 'REFERENCIA CLIENTE';
 
+  const resolvedOfficeName =
+    deliveryType === 'O'
+      ? String(storeHit?.office_name || storeHit?.officeName || dest.officeName || '').trim().slice(0, 120)
+      : '';
+  const resolvedOfficeAddress =
+    deliveryType === 'O'
+      ? String(storeHit?.office_address || storeHit?.officeAddress || dest.officeAddress || '').trim().slice(0, 120)
+      : '';
+
+  const destinationPayload =
+    deliveryType === 'O'
+      ? {
+          ubigeo_id: resolvedUbigeoId,
+          office_id: officeId,
+          address: resolvedOfficeAddress || resolvedOfficeName || address,
+          street: resolvedOfficeAddress || resolvedOfficeName || address,
+          reference:
+            resolvedOfficeName && resolvedOfficeName.length >= 3
+              ? resolvedOfficeName
+              : safeRef,
+          delivery_type: 'O',
+        }
+      : {
+          ubigeo_id: resolvedUbigeoId,
+          address,
+          street: address,
+          reference: safeRef,
+          delivery_type: deliveryType,
+        };
+
   const dims = OLVA_PKG_DIMS[pkgKey] || OLVA_PKG_DIMS.xs;
   const declaredValue = Math.max(10, Math.min(5000, Number(prefill?.package?.declaredValuePen) || 50));
 
@@ -405,13 +497,7 @@ async function handlePrepareOlvaCart(msg) {
       last_name: recvLast,
       phone: recvPhone,
     },
-    destination: {
-      ubigeo_id: String(destHit.ubigeo_id),
-      address,
-      street: address,
-      reference: safeRef,
-      delivery_type: deliveryType,
-    },
+    destination: destinationPayload,
     service: { return_charge: false, delivery_type: deliveryType },
     what_send: {
       shipment_type: 2,
@@ -432,6 +518,28 @@ async function handlePrepareOlvaCart(msg) {
     return { ok: false, error: `Olva rechazó los datos del envío: ${detail}` };
   }
 
+  let pinApplied = false;
+  if (deliveryType === 'O' && /^\d{4}$/.test(pickupPin)) {
+    try {
+      const pinRes = await olvaReq(token, 'PUT', `/v1/shipping-records/cart/${cartId}/pin`, {
+        pin: pickupPin,
+      });
+      if (pinRes.ok) {
+        pinApplied = true;
+      } else {
+        console.warn(
+          `[FUSE x Olva] PUT /v1/shipping-records/cart/${cartId}/pin rejected (HTTP ${pinRes.status}):`,
+          pinRes.body,
+        );
+      }
+    } catch (pinErr) {
+      console.warn(
+        `[FUSE x Olva] PUT /v1/shipping-records/cart/${cartId}/pin error:`,
+        pinErr && pinErr.message ? pinErr.message : pinErr,
+      );
+    }
+  }
+
   const getCartRes = await olvaReq(token, 'GET', `/v1/cart/${cartId}`);
   const cartData = getCartRes.body?.data || {};
   const amountPen = Number(itemRes.body?.pricing?.amount ?? itemRes.body?.rate?.amount ?? 0) || null;
@@ -443,6 +551,12 @@ async function handlePrepareOlvaCart(msg) {
     cartId,
     cartData,
     amountPen,
+    deliveryType,
+    officeId: deliveryType === 'O' ? officeId : '',
+    officeName: resolvedOfficeName,
+    officeAddress: resolvedOfficeAddress,
+    pickupPin: pinApplied ? pickupPin : '',
+    pinApplied,
   };
 }
 

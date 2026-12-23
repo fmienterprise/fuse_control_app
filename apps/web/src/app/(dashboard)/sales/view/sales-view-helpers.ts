@@ -6,6 +6,8 @@ export interface ClientMessageOrderInput {
   shippingSecurityCode?: string | null;
   shippingShalomClave?: string | null;
   shalomClave?: string | null;
+  deliveryMode?: string | null;
+  deliveryBranchName?: string | null;
 }
 
 export interface ShalomClaveValidationResult {
@@ -407,9 +409,113 @@ export function isValidShalomSecurityCode(raw: unknown): boolean {
 }
 
 /**
+ * Validates Olva's 4-digit numeric pickup PIN for Tienda / Agente (O) deliveries.
+ */
+export function isValidOlvaPin(raw: unknown): boolean {
+  return /^\d{4}$/.test(String(raw ?? '').trim());
+}
+
+const OLVA_HINT_STOPWORDS = new Set([
+  'av',
+  'jr',
+  'mz',
+  'lt',
+  'urb',
+  'ref',
+  'en',
+  'de',
+  'la',
+  'el',
+  'del',
+  'los',
+  'las',
+  'olva',
+  'courier',
+  'agencia',
+  'tienda',
+  'agente',
+  'recojo',
+  'sucursal',
+  'sede',
+  'oficina',
+  'calle',
+  'pasaje',
+  'nro',
+  'num',
+  'peru',
+]);
+
+/**
+ * Finds a uniquely/strongly matching Olva office (Tienda / Agente) from a
+ * free-text address or hint (e.g. "Real Plaza Santa Clara" -> officeId "755").
+ * Returns null for ambiguous or generic street addresses to avoid false guesses.
+ */
+export function findBestOlvaOfficeMatch<
+  T extends { officeId: string; name: string; address?: string; label?: string; searchKey: string },
+>(offices: T[], hintText?: string | null): T | null {
+  const rawHint = normalizeHintTokenText(String(hintText ?? ''));
+  if (!rawHint || offices.length === 0) return null;
+
+  const hintTokens = rawHint
+    .split(' ')
+    .filter((t) => t.length >= 3 && !OLVA_HINT_STOPWORDS.has(t));
+  if (hintTokens.length === 0) return null;
+
+  const scored: Array<{ office: T; score: number }> = [];
+  for (const office of offices) {
+    const normName = normalizeHintTokenText(office.name);
+    const cleanName = normName
+      .replace(/^(?:tienda|agente|agencia|olva)\s+/g, '')
+      .trim();
+    const normKey = normalizeHintTokenText(
+      office.searchKey || `${office.name} ${office.address ?? ''} ${office.label ?? ''}`,
+    );
+
+    let score = 0;
+
+    if (cleanName.length >= 4 && rawHint.includes(cleanName)) {
+      score = Math.max(score, 100 + cleanName.length);
+    }
+
+    const cleanNameTokens = cleanName
+      .split(' ')
+      .filter((t) => t.length >= 3 && !OLVA_HINT_STOPWORDS.has(t));
+    if (cleanNameTokens.length >= 2) {
+      const covered = cleanNameTokens.filter((t) => rawHint.includes(t)).length;
+      if (covered === cleanNameTokens.length) {
+        score = Math.max(score, 80 + cleanNameTokens.length * 5);
+      }
+    }
+
+    if (hintTokens.length >= 2) {
+      const keyHits = hintTokens.filter((t) => normKey.includes(t)).length;
+      const nameHits = hintTokens.filter((t) => cleanName.includes(t)).length;
+      if (keyHits === hintTokens.length && nameHits >= 2) {
+        score = Math.max(score, 50 + nameHits * 5);
+      }
+    }
+
+    if (score >= 50) {
+      scored.push({ office, score });
+    }
+  }
+
+  if (scored.length === 0) return null;
+  scored.sort((a, b) => b.score - a.score);
+
+  const [top, second] = scored;
+  if (!second) return top.office;
+  if (top.score >= 100 && top.score > second.score) return top.office;
+  if (top.score - second.score >= 15) return top.office;
+  return null;
+}
+
+/**
  * Composes an honest WhatsApp / client message adapted per courier:
  * - Recojo: store pickup instructions, no guide or PIN/clave.
- * - Olva: order number, real guide number + Olva tracking URL (never PIN/clave).
+ * - Olva Domicilio: order/guide number + Olva tracking URL (never PIN/clave).
+ * - Olva Tienda/Agente (deliveryMode === 'courier_branch'): agency pickup info,
+ *   tracking number + URL, and 4-digit Clave de recojo when present.
  * - Shalom: order/guide number, Código (securityCode) and Clave (4-digit manual clave)
  *   kept strictly separate (never derived from DNI or substituted by securityCode).
  */
@@ -434,6 +540,32 @@ export function composeClientMessage(
 
   if (carrier === 'olva') {
     const trackingValue = guide || '(pendiente de emisión)';
+    if (order.deliveryMode === 'courier_branch') {
+      const agencyName = String(order.deliveryBranchName ?? '').trim() || dest;
+      const olvaPin = isValidOlvaPin(securityCode) ? securityCode : '';
+      const detailLines: string[] = [];
+      if (agencyName) {
+        detailLines.push(`Agencia de recojo: ${agencyName}`);
+      }
+      detailLines.push(`Número de tracking: ${trackingValue}`);
+      if (olvaPin) {
+        detailLines.push(`Clave de recojo: ${olvaPin}`);
+      }
+      detailLines.push('Tiempo estimado de entrega: 48 a 72 horas hábiles.');
+      return [
+        'Hola, My G 🔥',
+        '',
+        'Te escribimos de parte del área de envíos de FUSE para informarte que tu pedido será enviado para recojo en agencia OLVA COURIER.',
+        '',
+        ...detailLines,
+        '',
+        'Puedes realizar el seguimiento de tu pedido ingresando al siguiente enlace:',
+        '',
+        'https://tracking.olvaexpress.pe/',
+        '',
+        '¡Gracias por confiar en FUSE! 🖤',
+      ].join('\n');
+    }
     return [
       'Hola, My G 🔥',
       '',

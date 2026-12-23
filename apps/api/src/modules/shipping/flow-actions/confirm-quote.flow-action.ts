@@ -17,6 +17,11 @@ export interface ConfirmQuoteInput {
   tariffPen?: string | number;
   /** Corrected delivery address persisted for courier guide emission (S4). */
   deliveryAddress?: string;
+  /** Olva delivery modality: 'D' (home delivery) or 'O' (Olva Tienda/Agente). */
+  olvaDeliveryType?: 'D' | 'O';
+  olvaOfficeId?: string;
+  olvaOfficeName?: string;
+  olvaOfficeAddress?: string;
 }
 
 export interface ConfirmQuoteResult {
@@ -58,6 +63,13 @@ export class ConfirmQuoteFlowAction {
     const zona = String(body?.zona ?? '').trim();
     const tariffPen = String(body?.tariffPen ?? '').trim();
     const deliveryAddress = String(body?.deliveryAddress ?? '').trim();
+    const olvaDeliveryType =
+      courier === 'olva' && (body?.olvaDeliveryType === 'O' || body?.olvaDeliveryType === 'D')
+        ? body.olvaDeliveryType
+        : undefined;
+    const olvaOfficeId = String(body?.olvaOfficeId ?? '').trim();
+    const olvaOfficeName = String(body?.olvaOfficeName ?? '').trim();
+    const olvaOfficeAddress = String(body?.olvaOfficeAddress ?? '').trim();
 
     if (!VALID_CARRIERS.has(courier)) {
       throw new BadRequestException("courier inválido: use 'shalom', 'olva' o 'recojo'.");
@@ -83,7 +95,19 @@ export class ConfirmQuoteFlowAction {
         `${order.orderNumber} es un envío (documento 50): no puede confirmarse como recojo.`,
       );
     }
-    if (!isRecojo && !deliveryAddress && !String(order.customer_address ?? '').trim()) {
+    if (courier === 'olva' && olvaDeliveryType === 'O' && !olvaOfficeId) {
+      throw new BadRequestException(
+        'olvaOfficeId es obligatorio para confirmar una cotización Olva a Tienda/Agente.',
+      );
+    }
+
+    const officeAddressFallback =
+      courier === 'olva' && olvaDeliveryType === 'O'
+        ? [olvaOfficeName, olvaOfficeAddress].filter(Boolean).join(' — ')
+        : '';
+    const effectiveDeliveryAddress = deliveryAddress || officeAddressFallback;
+
+    if (!isRecojo && !effectiveDeliveryAddress && !String(order.customer_address ?? '').trim()) {
       throw new BadRequestException(
         'deliveryAddress es obligatorio para confirmar una cotización de envío.',
       );
@@ -92,19 +116,59 @@ export class ConfirmQuoteFlowAction {
     // Only flow/contact columns — never the terminal fiscal `state`.
     // The single UPDATE also keeps legacy quote callers (without an address)
     // working while requiring the corrected address for new shipping quotes.
-    await this.prisma.$executeRaw`
-      UPDATE orders_journal
-         SET shipping_carrier = ${courier},
-             shipping_flow_state = ${SALES_FLOW_STATES.QUOTE_CONFIRMED},
-             quote_bulto = ${bulto},
-             quote_zona = ${zona},
-             quote_tariff_pen = ${tariffPen},
-             customer_address = CASE
-               WHEN ${deliveryAddress} <> '' THEN ${deliveryAddress}
-               ELSE customer_address
-             END
-       WHERE id = ${orderId}::uuid
-    `;
+    if (courier === 'olva' && olvaDeliveryType === 'O') {
+      await this.prisma.$executeRaw`
+        UPDATE orders_journal
+           SET shipping_carrier = ${courier},
+               shipping_flow_state = ${SALES_FLOW_STATES.QUOTE_CONFIRMED},
+               quote_bulto = ${bulto},
+               quote_zona = ${zona},
+               quote_tariff_pen = ${tariffPen},
+               customer_address = CASE
+                 WHEN ${effectiveDeliveryAddress} <> '' THEN ${effectiveDeliveryAddress}
+                 ELSE customer_address
+               END,
+               delivery_mode = 'courier_branch',
+               delivery_courier = 'olva',
+               delivery_branch_id = ${olvaOfficeId},
+               delivery_branch_name = ${olvaOfficeName || null},
+               delivery_branch_address = ${olvaOfficeAddress || null}
+         WHERE id = ${orderId}::uuid
+      `;
+    } else if (courier === 'olva' && olvaDeliveryType === 'D') {
+      await this.prisma.$executeRaw`
+        UPDATE orders_journal
+           SET shipping_carrier = ${courier},
+               shipping_flow_state = ${SALES_FLOW_STATES.QUOTE_CONFIRMED},
+               quote_bulto = ${bulto},
+               quote_zona = ${zona},
+               quote_tariff_pen = ${tariffPen},
+               customer_address = CASE
+                 WHEN ${effectiveDeliveryAddress} <> '' THEN ${effectiveDeliveryAddress}
+                 ELSE customer_address
+               END,
+               delivery_mode = 'home_delivery',
+               delivery_courier = 'olva',
+               delivery_branch_id = NULL,
+               delivery_branch_name = NULL,
+               delivery_branch_address = NULL
+         WHERE id = ${orderId}::uuid
+      `;
+    } else {
+      await this.prisma.$executeRaw`
+        UPDATE orders_journal
+           SET shipping_carrier = ${courier},
+               shipping_flow_state = ${SALES_FLOW_STATES.QUOTE_CONFIRMED},
+               quote_bulto = ${bulto},
+               quote_zona = ${zona},
+               quote_tariff_pen = ${tariffPen},
+               customer_address = CASE
+                 WHEN ${deliveryAddress} <> '' THEN ${deliveryAddress}
+                 ELSE customer_address
+               END
+         WHERE id = ${orderId}::uuid
+      `;
+    }
 
     await this.audit.write({
       userId: user?.id ?? null,
@@ -117,6 +181,10 @@ export class ConfirmQuoteFlowAction {
         bulto,
         zona,
         tariffPen,
+        ...(olvaDeliveryType ? { olvaDeliveryType } : {}),
+        ...(olvaDeliveryType === 'O'
+          ? { olvaOfficeId, ...(olvaOfficeName ? { olvaOfficeName } : {}) }
+          : {}),
         text: `Cotización confirmada — ${courierLabel(courier)} · ${bulto} · ${zona} · ${tariffPen}`,
       },
     });

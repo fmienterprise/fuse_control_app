@@ -45,12 +45,14 @@ import {
   deriveOrderPaymentStatus,
   detectChannelBrand,
   extractShalomAgencySearchHint,
+  findBestOlvaOfficeMatch,
   findMatchingShalomAgencies,
   formatCountdownMmSs,
   formatOlvaGuideNumber,
   formatOrderHeaderSummary,
   isBsaleNoFlowOrder,
   isProvinciaDestination,
+  isValidOlvaPin,
   isValidShalomSecurityCode,
   resolveBsaleRedesDisplay,
   resolveCronRemainingSeconds,
@@ -473,6 +475,21 @@ export interface OlvaUbigeoOption {
   province: string;
   district: string;
   label: string;
+}
+
+export interface OlvaOfficeOption {
+  officeId: string;
+  officeCode: string;
+  name: string;
+  address: string;
+  ubigeoId: string;
+  ubigeoCode: string;
+  department: string;
+  province: string;
+  district: string;
+  officeType: string;
+  label: string;
+  searchKey: string;
 }
 
 const normalizeUbigeoToken = (value: unknown): string =>
@@ -1164,6 +1181,11 @@ export default function SalesViewPage() {
     weightKg: 1,
   });
   const [olvaDeliveryType, setOlvaDeliveryType] = useState<'D' | 'O'>('D');
+  const [olvaOffices, setOlvaOffices] = useState<OlvaOfficeOption[]>([]);
+  const [olvaOfficesLoading, setOlvaOfficesLoading] = useState(false);
+  const [olvaSelectedOfficeId, setOlvaSelectedOfficeId] = useState('');
+  const olvaManualDeliveryTypeRef = useRef<string | null>(null);
+  const olvaManualOfficeRef = useRef<string | null>(null);
   const [olvaLiveAmountPen, setOlvaLiveAmountPen] = useState<number | null>(null);
   const [olvaQuoteLoading, setOlvaQuoteLoading] = useState(false);
   const [quoteDeliveryAddress, setQuoteDeliveryAddress] = useState('');
@@ -1577,6 +1599,120 @@ export default function SalesViewPage() {
     );
   }, [order?.id, order?.customerAddress, shipment?.destinationAddress, shipment?.destination]);
 
+  // Hidrata modalidad Olva (D vs O) y tienda/agente persistida para que refrescar
+  // jamás reinicie 'O' (courier_branch) de vuelta a 'D'.
+  useEffect(() => {
+    if (!order) return;
+    if (olvaManualDeliveryTypeRef.current && olvaManualDeliveryTypeRef.current !== order.id) {
+      olvaManualDeliveryTypeRef.current = null;
+    }
+    if (olvaManualOfficeRef.current && olvaManualOfficeRef.current !== order.id) {
+      olvaManualOfficeRef.current = null;
+    }
+    if (isPickupDocumentType(order.documentTypeId)) return;
+
+    const persistedCarrier: CarrierChoice | null =
+      order.shippingCarrier === 'shalom' || order.shippingCarrier === 'olva'
+        ? order.shippingCarrier
+        : null;
+    const activeCarrier = courierChoice ?? persistedCarrier ?? preselectedCarrier(order, shipment);
+    const effectiveDeliveryMode = order.deliveryMode || shipment?.deliveryMode || null;
+    const effectiveDeliveryCourier = order.deliveryCourier || shipment?.deliveryCourier || null;
+    const effectiveBranchId = String(order.deliveryBranchId || shipment?.deliveryBranchId || '').trim();
+    const isPersistedOlvaBranch =
+      effectiveDeliveryMode === 'courier_branch' &&
+      (effectiveDeliveryCourier === 'olva' || activeCarrier === 'olva');
+
+    if (olvaManualDeliveryTypeRef.current !== order.id) {
+      if (isPersistedOlvaBranch) {
+        setOlvaDeliveryType('O');
+      } else if (effectiveDeliveryMode === 'home_delivery') {
+        setOlvaDeliveryType('D');
+      }
+    }
+
+    if (olvaManualOfficeRef.current !== order.id) {
+      if (isPersistedOlvaBranch && effectiveBranchId) {
+        setOlvaSelectedOfficeId(effectiveBranchId);
+      } else if (effectiveDeliveryMode === 'home_delivery') {
+        setOlvaSelectedOfficeId('');
+      }
+    }
+  }, [
+    order,
+    shipment,
+    courierChoice,
+  ]);
+
+  // Carga perezosa del catálogo oficial de Tiendas/Agentes Olva (428 sedes) y caché en estado.
+  useEffect(() => {
+    if (!order || isPickupDocumentType(order.documentTypeId)) return;
+    const persistedCarrier: CarrierChoice | null =
+      order.shippingCarrier === 'shalom' || order.shippingCarrier === 'olva'
+        ? order.shippingCarrier
+        : null;
+    const activeCarrier = courierChoice ?? persistedCarrier ?? preselectedCarrier(order, shipment);
+    const needsOffices =
+      activeCarrier === 'olva' &&
+      (olvaDeliveryType === 'O' || order.deliveryMode === 'courier_branch');
+    if (!needsOffices || olvaOffices.length > 0) return;
+
+    let cancelled = false;
+    setOlvaOfficesLoading(true);
+    fetch('/api/shipping/couriers/olva-offices', { credentials: 'include' })
+      .then((res) => (res.ok ? res.json() : null))
+      .then((data) => {
+        if (cancelled || !data) return;
+        const items: OlvaOfficeOption[] = Array.isArray(data.items) ? data.items : [];
+        setOlvaOffices(items);
+      })
+      .catch(() => {
+        // Sin catálogo de agencias Olva: el selector queda vacío sin romper la vista
+      })
+      .finally(() => {
+        if (!cancelled) setOlvaOfficesLoading(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [order, shipment, courierChoice, olvaDeliveryType, olvaOffices.length]);
+
+  // Auto-sugerencia de Tienda/Agente Olva cuando la dirección coincide de forma única/fuerte
+  // (ej. "Real Plaza Santa Clara" → officeId "755") y sincronización de ubigeo al hidratar oficina.
+  useEffect(() => {
+    if (!order || olvaDeliveryType !== 'O' || olvaOffices.length === 0) return;
+
+    if (olvaSelectedOfficeId) {
+      const existing = olvaOffices.find((o) => o.officeId === olvaSelectedOfficeId);
+      if (existing?.ubigeoId && !olvaManualUbigeoRef.current && olvaSelectedUbigeoId !== existing.ubigeoId) {
+        setOlvaSelectedUbigeoId(existing.ubigeoId);
+      }
+      return;
+    }
+
+    if (olvaManualOfficeRef.current === order.id) return;
+    const hintSource =
+      quoteDeliveryAddress.trim() ||
+      String(order.customerAddress || shipment?.destinationAddress || shipment?.destination || '').trim();
+    if (!hintSource) return;
+
+    const match = findBestOlvaOfficeMatch(olvaOffices, hintSource);
+    if (!match) return;
+    setOlvaSelectedOfficeId(match.officeId);
+    if (match.ubigeoId) {
+      olvaManualUbigeoRef.current = true;
+      setOlvaSelectedUbigeoId(match.ubigeoId);
+    }
+  }, [
+    order,
+    shipment,
+    olvaDeliveryType,
+    olvaSelectedOfficeId,
+    olvaSelectedUbigeoId,
+    olvaOffices,
+    quoteDeliveryAddress,
+  ]);
+
   // Carga el catálogo oficial de ubigeos de Olva + la sugerencia automática
   // tanto al cotizar con Olva (Fase 1) como al abrir el diálogo de emisión.
   useEffect(() => {
@@ -1671,8 +1807,13 @@ export default function SalesViewPage() {
       setOlvaQuoteLoading(false);
       return;
     }
+    const selectedOlvaOffice =
+      olvaDeliveryType === 'O' && olvaSelectedOfficeId
+        ? olvaOffices.find((o) => o.officeId === olvaSelectedOfficeId) || null
+        : null;
     const selectedUbigeo = olvaUbigeos.find((u) => u.ubigeoId === olvaSelectedUbigeoId);
-    const destUbigeoCode = selectedUbigeo?.ubigeoCode || '';
+    const destUbigeoCode = selectedOlvaOffice?.ubigeoCode || selectedUbigeo?.ubigeoCode || '';
+    const destUbigeoId = selectedOlvaOffice?.ubigeoId || selectedUbigeo?.ubigeoId || olvaSelectedUbigeoId || '';
     const city = shipment.destinationDistrict || '';
     const province = shipment.destinationProvince || '';
     if (!destUbigeoCode && !city) {
@@ -1709,7 +1850,11 @@ export default function SalesViewPage() {
         // district and province resolve deterministically on the API (S9).
         addressCard: quoteDeliveryAddress.trim(),
         ...(destUbigeoCode ? { destinationUbigeo: destUbigeoCode } : { city, province }),
+        ...(destUbigeoId ? { destinationUbigeoId: destUbigeoId } : {}),
         deliveryType: olvaDeliveryType,
+        ...(olvaDeliveryType === 'O' && selectedOlvaOffice
+          ? { officeId: selectedOlvaOffice.officeId }
+          : {}),
         shipmentType: pkg.shipmentType,
         partnerRate: true,
         ...dims,
@@ -1739,6 +1884,8 @@ export default function SalesViewPage() {
     olvaUbigeos,
     olvaSelectedUbigeoId,
     olvaDeliveryType,
+    olvaOffices,
+    olvaSelectedOfficeId,
     quoteDeliveryAddress,
   ]);
 
@@ -2250,7 +2397,16 @@ export default function SalesViewPage() {
         : null;
     const carrier: string =
       isPickupDocumentType(order.documentTypeId) ? 'recojo' : courierChoice ?? persisted ?? preselectedCarrier(order, shipment);
-    const message = composeClientMessage(order, carrier, shipment.destination);
+    const message = composeClientMessage(
+      {
+        ...order,
+        shippingSecurityCode: order.shippingSecurityCode || shipment.securityCode || null,
+        deliveryMode: order.deliveryMode || shipment.deliveryMode || null,
+        deliveryBranchName: order.deliveryBranchName || shipment.deliveryBranchName || null,
+      },
+      carrier,
+      shipment.destination,
+    );
     let copied = false;
     try {
       if (navigator.clipboard?.writeText) {
@@ -2627,8 +2783,31 @@ export default function SalesViewPage() {
       {envioCarrier === 'shalom' ? ' (incluyendo el código y la clave de recojo)' : ''}. ¿Confirmar?
     </>
   );
-  // Superficie PIN: SOLO Shalom. Olva y Recojo en tienda nunca llevan PIN.
+  // Superficie PIN Shalom: SOLO Shalom. Olva Domicilio y Recojo en tienda nunca llevan PIN.
   const showPinSurface = displayCarrier === 'shalom';
+  const selectedOlvaOffice =
+    olvaSelectedOfficeId
+      ? olvaOffices.find((o) => o.officeId === olvaSelectedOfficeId) ?? null
+      : null;
+  const isOlvaAgencyMode =
+    displayCarrier === 'olva' &&
+    (order.deliveryMode === 'courier_branch' || shipment?.deliveryMode === 'courier_branch');
+  const olvaAgencyName = String(
+    order.deliveryBranchName ||
+      shipment?.deliveryBranchName ||
+      selectedOlvaOffice?.name ||
+      '',
+  ).trim();
+  const olvaAgencyAddress = String(
+    order.deliveryBranchAddress ||
+      shipment?.deliveryBranchAddress ||
+      selectedOlvaOffice?.address ||
+      '',
+  ).trim();
+  const rawOlvaPin = String(shipment?.securityCode || order.shippingSecurityCode || '').trim();
+  const validOlvaPin = isOlvaAgencyMode && isValidOlvaPin(rawOlvaPin) ? rawOlvaPin : '';
+  const olvaOfficeMissing =
+    !isRecojo && envioCarrier === 'olva' && olvaDeliveryType === 'O' && !olvaSelectedOfficeId;
   // Cambio de prenda / re-emisión tras anulación en BSale: SOLO en fase inicial
   // (antes de alistar, cotizar/confirmar courier o generar guía).
   const canSwapOrReissue =
@@ -2665,9 +2844,11 @@ export default function SalesViewPage() {
         ? { amount: `S/ ${olvaLiveAmountPen.toFixed(2)}` }
         : olvaQuoteLoading
           ? { amount: 'Cotizando…' }
-          : !olvaSelectedUbigeoId
-            ? { amount: 'Selecciona distrito' }
-            : { amount: 'No disponible' }
+          : olvaDeliveryType === 'O' && !olvaSelectedOfficeId
+            ? { amount: 'Selecciona tienda / agente' }
+            : !olvaSelectedUbigeoId
+              ? { amount: 'Selecciona distrito' }
+              : { amount: 'No disponible' }
       : staticQuote;
 
   // Ficha del envío: la cotización CONFIRMADA manda; sin confirmar se muestra
@@ -2716,7 +2897,16 @@ export default function SalesViewPage() {
 
   // F3 — mensaje honesto al cliente + enlace de WhatsApp SOLO con teléfono real
   const clientMessage = shipment
-    ? composeClientMessage(order, displayCarrier, shipment.destination)
+    ? composeClientMessage(
+        {
+          ...order,
+          shippingSecurityCode: order.shippingSecurityCode || shipment.securityCode || null,
+          deliveryMode: order.deliveryMode || shipment.deliveryMode || null,
+          deliveryBranchName: order.deliveryBranchName || shipment.deliveryBranchName || null,
+        },
+        displayCarrier,
+        shipment.destination,
+      )
     : '';
   // T28 — el número sale SOLO de la orden (Shopify). Sin él → sin WhatsApp:
   // jamás se arma un enlace con un número derivado del DNI.
@@ -2732,17 +2922,31 @@ export default function SalesViewPage() {
     : '';
 
   const buildOlvaExtensionUrl = (): string => {
+    const effectiveDelivery: 'D' | 'O' =
+      order.deliveryMode === 'courier_branch' ? 'O' : olvaDeliveryType;
+    const effectiveOfficeId =
+      effectiveDelivery === 'O'
+        ? String(olvaSelectedOfficeId || order.deliveryBranchId || '').trim()
+        : '';
+    const matchedOffice = effectiveOfficeId
+      ? olvaOffices.find((o) => o.officeId === effectiveOfficeId) || null
+      : null;
     const selectedUbigeoCode =
-      olvaUbigeos.find((u) => u.ubigeoId === olvaSelectedUbigeoId)?.ubigeoCode || '';
+      (effectiveDelivery === 'O' ? matchedOffice?.ubigeoCode : '') ||
+      olvaUbigeos.find((u) => u.ubigeoId === olvaSelectedUbigeoId)?.ubigeoCode ||
+      '';
     const origin = typeof window !== 'undefined' ? window.location.origin : '';
     const params = new URLSearchParams({
       fuseOrder: order.orderNumber,
       fuseUbigeo: selectedUbigeoCode,
       fusePkg: olvaPackageId,
-      fuseDelivery: olvaDeliveryType,
+      fuseDelivery: effectiveDelivery,
       fuseWhoPays: effectiveShippingPaymentMode === 'DESTINATION' ? 'DESTINATION' : 'ONLINE',
       fuseApi: origin,
     });
+    if (effectiveOfficeId) {
+      params.set('fuseOfficeId', effectiveOfficeId);
+    }
     return `https://registrodeenvios.olvacourier.com/?${params.toString()}`;
   };
 
@@ -2811,13 +3015,21 @@ export default function SalesViewPage() {
       // T15 — fase 1 (envío): confirmar la cotización acordada con el cliente.
       flowAction = 'confirm-quote';
       ctaLabel = 'Confirmar cotización';
-      ctaEnabled = true;
-      ctaReason = 'Confirma la tarifa acordada con el cliente; queda registrada con tu nombre y hora.';
+      ctaEnabled = !olvaOfficeMissing;
+      ctaReason = olvaOfficeMissing
+        ? 'Selecciona una tienda o agente Olva antes de confirmar la cotización.'
+        : 'Confirma la tarifa acordada con el cliente; queda registrada con tu nombre y hora.';
       heroConfirmTitle = 'Confirmar cotización';
       heroConfirmOkLabel = 'Confirmar cotización';
       const bultoLabel = bultoOptions.find((b) => b.id === effectiveBulto)?.label ?? '—';
       const zonaLabel = effectiveZona === 'lima' ? 'Lima / Callao' : 'Provincia';
-      heroConfirmCopy = `Se confirmará la cotización de ${quote.amount} (${bultoLabel} · ${zonaLabel}) con ${carrierLabel(envioCarrier)} para el pedido ${order.orderNumber}, y quedará registrada con tu nombre y hora. ¿Confirmar?`;
+      const olvaModeSummary =
+        envioCarrier === 'olva'
+          ? olvaDeliveryType === 'O'
+            ? ` · Olva Tienda / Agente${selectedOlvaOffice?.name ? ` (${selectedOlvaOffice.name})` : ''}`
+            : ' · Olva Domicilio'
+          : '';
+      heroConfirmCopy = `Se confirmará la cotización de ${quote.amount} (${bultoLabel} · ${zonaLabel}${olvaModeSummary}) con ${carrierLabel(envioCarrier)} para el pedido ${order.orderNumber}, y quedará registrada con tu nombre y hora. ¿Confirmar?`;
       heroTitle = 'Cotizar y confirmar con el cliente';
       heroDesc = `Elige courier, bulto y zona con la tarifa oficial (tarifa actual: ${quote.amount}) y confirma el precio con el cliente.`;
     }
@@ -3031,12 +3243,38 @@ export default function SalesViewPage() {
       });
       return;
     }
+    if (envioCarrier === 'olva' && olvaDeliveryType === 'O' && !olvaSelectedOfficeId) {
+      setFlowDialog(null);
+      setActionError('Selecciona una tienda o agente Olva antes de confirmar la cotización.');
+      return;
+    }
+    const olvaOffice =
+      envioCarrier === 'olva' && olvaDeliveryType === 'O'
+        ? olvaOffices.find((o) => o.officeId === olvaSelectedOfficeId) ?? null
+        : null;
     void runFlowAction('confirm-quote', {
       courier: envioCarrier,
       bulto: effectiveBulto,
       zona: effectiveZona,
       tariffPen: quote.amount,
       deliveryAddress: quoteDeliveryAddress.trim(),
+      ...(envioCarrier === 'olva'
+        ? {
+            olvaDeliveryType,
+            ...(olvaDeliveryType === 'O'
+              ? {
+                  olvaOfficeId: olvaOffice?.officeId || olvaSelectedOfficeId,
+                  olvaOfficeName:
+                    olvaOffice?.name || order.deliveryBranchName || undefined,
+                  olvaOfficeAddress:
+                    olvaOffice?.address ||
+                    order.deliveryBranchAddress ||
+                    quoteDeliveryAddress.trim() ||
+                    undefined,
+                }
+              : {}),
+          }
+        : {}),
     });
   };
 
@@ -4342,7 +4580,9 @@ export default function SalesViewPage() {
                   <p className="text-[11px] text-op-muted mt-0.5">
                     {isDirectStore
                       ? 'Sin flujo de envío'
-                      : modalidadLabel(order, resolvedDestinationProvince)}
+                      : isOlvaAgencyMode
+                        ? `Olva Tienda / Agente${olvaAgencyName ? ` · ${olvaAgencyName}` : ''}`
+                        : modalidadLabel(order, resolvedDestinationProvince)}
                   </p>
                 </div>
                 {!isDirectStore && !isRecojo ? (
@@ -4359,6 +4599,10 @@ export default function SalesViewPage() {
                           Clave: {realShalomClave || '—'}
                         </span>
                       </>
+                    ) : isOlvaAgencyMode ? (
+                      <span className="text-emerald-700 font-semibold">
+                        Clave Olva: {validOlvaPin || 'pendiente'}
+                      </span>
                     ) : null}
                   </div>
                 ) : (
@@ -4984,7 +5228,9 @@ export default function SalesViewPage() {
                     htmlFor="quote-delivery-address"
                     className="block text-[10px] font-bold uppercase tracking-wider text-[#00D4AA] mb-1"
                   >
-                    Dirección de entrega
+                    {envioCarrier === 'olva' && olvaDeliveryType === 'O'
+                      ? 'Dirección de tienda / agente Olva'
+                      : 'Dirección de entrega'}
                   </label>
                   <textarea
                     id="quote-delivery-address"
@@ -4992,11 +5238,17 @@ export default function SalesViewPage() {
                     rows={2}
                     value={quoteDeliveryAddress}
                     onChange={(e) => setQuoteDeliveryAddress(e.target.value)}
-                    placeholder="Calle, número, urbanización, distrito y provincia"
+                    placeholder={
+                      envioCarrier === 'olva' && olvaDeliveryType === 'O'
+                        ? 'Se completa al elegir la tienda o agente Olva'
+                        : 'Calle, número, urbanización, distrito y provincia'
+                    }
                     className="w-full rounded-md border border-white/20 bg-white px-2.5 py-2 text-[12px] font-semibold text-op-text focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#00D4AA]"
                   />
                   <p className="mt-1 text-[10px] text-white/65">
-                    Se usa para recalcular el distrito Olva y queda guardada para la guía.
+                    {envioCarrier === 'olva' && olvaDeliveryType === 'O'
+                      ? 'Se sincroniza al seleccionar la tienda/agente Olva y queda guardada para la guía.'
+                      : 'Se usa para recalcular el distrito Olva y queda guardada para la guía.'}
                   </p>
                 </div>
 
@@ -5128,58 +5380,127 @@ export default function SalesViewPage() {
 
                 {envioCarrier === 'olva' ? (
                   <>
-                    <div className="sm:col-span-2 lg:col-span-3">
-                      <label
-                        htmlFor="olva-quote-ubigeo"
-                        className="block text-[10px] font-bold uppercase tracking-wider text-[#00D4AA] mb-1"
-                      >
-                        Distrito destino ({effectiveZona === 'lima' ? 'Lima / Callao' : 'Provincia'})
-                      </label>
-                      <SearchableCombobox
-                        id="olva-quote-ubigeo"
-                        testId="olva-quote-ubigeo"
-                        loading={olvaUbigeoLoading}
-                        value={olvaSelectedUbigeoId}
-                        onChange={(value) => {
-                          olvaManualUbigeoRef.current = true;
-                          setOlvaSelectedUbigeoId(value);
-                        }}
-                        placeholder="Seleccionar distrito destino…"
-                        searchPlaceholder={
-                          effectiveZona === 'lima'
-                            ? 'Buscar distrito (ej. Puente Piedra, Ate…)'
-                            : 'Buscar distrito (ej. Trujillo, Arequipa…)'
-                        }
-                        emptyText="No se encontraron distritos"
-                        options={(effectiveZona === 'lima'
-                          ? olvaUbigeos.filter(isLimaOrCallaoMetroUbigeo)
-                          : olvaUbigeos.filter((u) => !isLimaOrCallaoMetroUbigeo(u))
-                        ).map((u) => ({
-                          value: u.ubigeoId,
-                          label: u.label,
-                          searchKey: `${u.label} ${u.ubigeoCode}`,
-                        }))}
-                      />
-                    </div>
-
                     <div className="lg:col-span-2">
                       <label
                         htmlFor="olva-delivery-type"
                         className="block text-[10px] font-bold uppercase tracking-wider text-[#00D4AA] mb-1"
                       >
-                        Modalidad
+                        Modalidad Olva
                       </label>
                       <select
                         id="olva-delivery-type"
                         data-testid="olva-delivery-type"
                         value={olvaDeliveryType}
-                        onChange={(e) => setOlvaDeliveryType(e.target.value as 'D' | 'O')}
+                        onChange={(e) => {
+                          const nextMode = e.target.value as 'D' | 'O';
+                          olvaManualDeliveryTypeRef.current = order.id;
+                          setOlvaDeliveryType(nextMode);
+                          if (nextMode === 'D') {
+                            olvaManualOfficeRef.current = order.id;
+                            setOlvaSelectedOfficeId('');
+                          } else if (olvaManualOfficeRef.current === order.id && !olvaSelectedOfficeId) {
+                            olvaManualOfficeRef.current = null;
+                          }
+                        }}
                         className="h-9 w-full rounded-md border border-white/20 bg-white px-2.5 text-[12px] font-bold text-op-text focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#00D4AA]"
                       >
-                        <option value="D">A domicilio</option>
-                        <option value="O">Tienda / agente</option>
+                        <option value="D">Olva Domicilio</option>
+                        <option value="O">Olva Tienda / Agente</option>
                       </select>
                     </div>
+
+                    {olvaDeliveryType === 'O' ? (
+                      <div className="sm:col-span-2 lg:col-span-3">
+                        <label
+                          htmlFor="olva-quote-office"
+                          className="block text-[10px] font-bold uppercase tracking-wider text-[#00D4AA] mb-1"
+                        >
+                          Tienda / Agente Olva (todo el Perú)
+                        </label>
+                        <SearchableCombobox
+                          id="olva-quote-office"
+                          testId="olva-quote-office"
+                          loading={olvaOfficesLoading}
+                          value={olvaSelectedOfficeId}
+                          onChange={(value) => {
+                            olvaManualOfficeRef.current = order.id;
+                            setOlvaSelectedOfficeId(value);
+                            const picked = olvaOffices.find((o) => o.officeId === value) ?? null;
+                            if (picked) {
+                              if (picked.ubigeoId) {
+                                olvaManualUbigeoRef.current = true;
+                                setOlvaSelectedUbigeoId(picked.ubigeoId);
+                              }
+                              setQuoteDeliveryAddress(
+                                picked.address ? `${picked.name} — ${picked.address}` : picked.name,
+                              );
+                              setZonaChoice(
+                                isLimaOrCallaoMetroUbigeo(picked) ? 'lima' : 'provincia',
+                              );
+                            }
+                          }}
+                          placeholder="Buscar tienda o agente Olva…"
+                          searchPlaceholder="Buscar tienda/agente (ej. Real Plaza Santa Clara, Ate, Trujillo…)"
+                          emptyText="No se encontraron tiendas o agentes Olva"
+                          options={olvaOffices.map((o) => ({
+                            value: o.officeId,
+                            label: o.label || `${o.name} · ${o.district} · ${o.department}`,
+                            sublabel: o.address || undefined,
+                            searchKey:
+                              o.searchKey ||
+                              `${o.name} ${o.address} ${o.district} ${o.province} ${o.department} ${o.officeCode} ${o.officeId}`,
+                          }))}
+                        />
+                        {selectedOlvaOffice ? (
+                          <p
+                            data-testid="olva-selected-office-meta"
+                            className="mt-1 text-[10px] text-[#00D4AA] truncate"
+                            title={`${selectedOlvaOffice.name} — ${selectedOlvaOffice.address} (${selectedOlvaOffice.district}, ${selectedOlvaOffice.department})`}
+                          >
+                            ✓ {selectedOlvaOffice.address || selectedOlvaOffice.name} ·{' '}
+                            {selectedOlvaOffice.district}, {selectedOlvaOffice.department}
+                          </p>
+                        ) : (
+                          <p className="mt-1 text-[10px] text-amber-300">
+                            Obligatorio para confirmar cotización en modalidad Tienda / Agente.
+                          </p>
+                        )}
+                      </div>
+                    ) : (
+                      <div className="sm:col-span-2 lg:col-span-3">
+                        <label
+                          htmlFor="olva-quote-ubigeo"
+                          className="block text-[10px] font-bold uppercase tracking-wider text-[#00D4AA] mb-1"
+                        >
+                          Distrito destino ({effectiveZona === 'lima' ? 'Lima / Callao' : 'Provincia'})
+                        </label>
+                        <SearchableCombobox
+                          id="olva-quote-ubigeo"
+                          testId="olva-quote-ubigeo"
+                          loading={olvaUbigeoLoading}
+                          value={olvaSelectedUbigeoId}
+                          onChange={(value) => {
+                            olvaManualUbigeoRef.current = true;
+                            setOlvaSelectedUbigeoId(value);
+                          }}
+                          placeholder="Seleccionar distrito destino…"
+                          searchPlaceholder={
+                            effectiveZona === 'lima'
+                              ? 'Buscar distrito (ej. Puente Piedra, Ate…)'
+                              : 'Buscar distrito (ej. Trujillo, Arequipa…)'
+                          }
+                          emptyText="No se encontraron distritos"
+                          options={(effectiveZona === 'lima'
+                            ? olvaUbigeos.filter(isLimaOrCallaoMetroUbigeo)
+                            : olvaUbigeos.filter((u) => !isLimaOrCallaoMetroUbigeo(u))
+                          ).map((u) => ({
+                            value: u.ubigeoId,
+                            label: u.label,
+                            searchKey: `${u.label} ${u.ubigeoCode}`,
+                          }))}
+                        />
+                      </div>
+                    )}
                   </>
                 ) : (
                   <>
@@ -5441,20 +5762,22 @@ export default function SalesViewPage() {
               const liveDestName =
                 displayCarrier === 'shalom' && selectedShalomAgency
                   ? `Shalom ${selectedShalomAgency.name} · ${selectedShalomAgency.district}`
-                  : displayCarrier === 'olva' && selectedOlvaUbigeo
-                    ? selectedOlvaUbigeo.label
-                    : displayCarrier === 'olva' &&
-                        (shipment.destinationDistrict || shipment.destinationProvince)
-                      ? [
-                          shipment.destinationDistrict,
-                          shipment.destinationProvince &&
-                          shipment.destinationProvince !== shipment.destinationDistrict
-                            ? shipment.destinationProvince
-                            : null,
-                        ]
-                          .filter(Boolean)
-                          .join(' · ')
-                      : shipment.destination;
+                  : displayCarrier === 'olva' && (olvaDeliveryType === 'O' || isOlvaAgencyMode) && olvaAgencyName
+                    ? `Olva ${olvaAgencyName}`
+                    : displayCarrier === 'olva' && selectedOlvaUbigeo
+                      ? selectedOlvaUbigeo.label
+                      : displayCarrier === 'olva' &&
+                          (shipment.destinationDistrict || shipment.destinationProvince)
+                        ? [
+                            shipment.destinationDistrict,
+                            shipment.destinationProvince &&
+                            shipment.destinationProvince !== shipment.destinationDistrict
+                              ? shipment.destinationProvince
+                              : null,
+                          ]
+                            .filter(Boolean)
+                            .join(' · ')
+                        : shipment.destination;
 
               const liveDestCoords: [number, number] =
                 displayCarrier === 'shalom' &&
@@ -5520,7 +5843,7 @@ export default function SalesViewPage() {
                     ? 'Documentos'
                     : isRecojo
                       ? 'Documentos y recojo'
-                      : showPinSurface
+                      : showPinSurface || isOlvaAgencyMode
                         ? 'Guía · PIN de recojo'
                         : 'Guía de la courier'}
                 </h2>
@@ -5658,6 +5981,19 @@ export default function SalesViewPage() {
                           ) : null}
                         </div>
                       </>
+                    ) : isOlvaAgencyMode ? (
+                      <p
+                        data-testid={validOlvaPin ? 'olva-agency-pin-real' : 'olva-agency-pin-pending'}
+                        className={`rounded-md px-2.5 py-1.5 text-[12px] font-bold font-mono num-tabular ${
+                          validOlvaPin
+                            ? 'bg-emerald-100 text-emerald-800'
+                            : 'bg-neutral-100 text-neutral-600'
+                        }`}
+                      >
+                        {validOlvaPin
+                          ? `Clave Olva (recojo en agencia): ${validOlvaPin}`
+                          : 'Clave Olva (recojo en agencia): pendiente'}
+                      </p>
                     ) : null}
                     {order.shippingDispatchSerial ? (
                       <p
@@ -5816,6 +6152,13 @@ export default function SalesViewPage() {
                         className="rounded-md bg-neutral-100 text-neutral-700 px-2.5 py-1.5 text-[12px] font-bold"
                       >
                         Código: se genera con la guía · Clave Shalom: se ingresa al emitir
+                      </p>
+                    ) : isOlvaAgencyMode ? (
+                      <p
+                        data-testid="olva-agency-pin-pending"
+                        className="rounded-md bg-neutral-100 text-neutral-700 px-2.5 py-1.5 text-[12px] font-bold"
+                      >
+                        Clave Olva (recojo en agencia): pendiente
                       </p>
                     ) : null}
                   </div>
@@ -6199,6 +6542,26 @@ export default function SalesViewPage() {
                       {carrierLabel(displayCarrier)}
                     </span>
                   </div>
+                  {isOlvaAgencyMode ? (
+                    <>
+                      <div className="flex justify-between gap-3 py-1.5">
+                        <span className="text-op-muted">Modalidad</span>
+                        <span className="font-semibold text-[#072C2C] text-right">
+                          Olva Tienda / Agente
+                        </span>
+                      </div>
+                      <div className="flex justify-between gap-3 py-1.5">
+                        <span className="text-op-muted">Agencia Olva</span>
+                        <span
+                          data-testid="ficha-olva-agency"
+                          className="font-semibold text-op-text text-right line-clamp-2 max-w-[65%]"
+                          title={olvaAgencyAddress ? `${olvaAgencyName} — ${olvaAgencyAddress}` : olvaAgencyName}
+                        >
+                          {olvaAgencyName || 'Por confirmar'}
+                        </span>
+                      </div>
+                    </>
+                  ) : null}
                   <div className="flex justify-between gap-3 py-1.5">
                     <span className="text-op-muted">Bulto</span>
                     <span className="font-semibold text-op-text text-right">{fichaBulto}</span>
@@ -6846,6 +7209,7 @@ export default function SalesViewPage() {
             cancelText="Cancelar"
             variant="success"
             isLoading={actionBusy}
+            confirmDisabled={olvaOfficeMissing}
           />
         ) : null}
 

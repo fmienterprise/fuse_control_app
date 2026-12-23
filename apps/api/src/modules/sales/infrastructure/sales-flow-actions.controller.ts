@@ -2,7 +2,10 @@ import { Body, Controller, HttpCode, HttpStatus, Param, Post, UseGuards } from '
 import { AuthUser } from '@fuse/shared-types';
 import { JwtAuthGuard } from '../../auth/infrastructure/guards/jwt-auth.guard';
 import { CurrentUser } from '../../auth/infrastructure/decorators/current-user.decorator';
-import { ConfirmQuoteFlowAction } from '../../shipping/flow-actions/confirm-quote.flow-action';
+import {
+  ConfirmQuoteFlowAction,
+  ConfirmQuoteInput,
+} from '../../shipping/flow-actions/confirm-quote.flow-action';
 import { PrepareFlowAction } from '../../shipping/flow-actions/prepare.flow-action';
 import { DeliverStoreFlowAction } from '../../shipping/flow-actions/deliver-store.flow-action';
 import { DispatchFlowAction } from '../../shipping/flow-actions/dispatch.flow-action';
@@ -28,14 +31,7 @@ export class SalesFlowActionsController {
   @HttpCode(HttpStatus.OK)
   async confirmQuote(
     @Param('orderId') orderId: string,
-    @Body()
-    body: {
-      courier?: string;
-      bulto?: string;
-      zona?: string;
-      tariffPen?: string | number;
-      deliveryAddress?: string;
-    },
+    @Body() body: ConfirmQuoteInput,
     @CurrentUser() user: AuthUser,
   ) {
     return this.confirmQuoteAction.execute(orderId, body, user);

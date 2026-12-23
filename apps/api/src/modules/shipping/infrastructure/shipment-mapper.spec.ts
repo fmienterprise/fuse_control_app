@@ -273,15 +273,16 @@ describe('listShipments — honestidad de courier (T28): jamás fabrica guía/PI
     ...overrides,
   });
 
-  /** Prisma que despacha cada consulta cruda por su SQL (guides · carriers · audits). */
+  /** Prisma que despacha cada consulta cruda por su SQL (guides · carriers · audits · deliveryChoices). */
   const makePrisma = (
     orders: any[],
-    opts: { guides?: any[]; carriers?: any[]; audits?: any[] } = {},
+    opts: { guides?: any[]; carriers?: any[]; audits?: any[]; deliveryChoices?: any[] } = {},
   ) => ({
     orderJournal: { findMany: jest.fn().mockResolvedValue(orders) },
     $queryRaw: jest.fn((strings: TemplateStringsArray) => {
       const sql = strings.join(' ');
       if (sql.includes('audit_logs')) return opts.audits ?? [];
+      if (sql.includes('delivery_mode IS NOT NULL')) return opts.deliveryChoices ?? [];
       if (sql.includes('shipping_security_code')) return opts.guides ?? [];
       if (sql.includes('shipping_carrier IS NOT NULL')) return opts.carriers ?? [];
       return [];
@@ -397,6 +398,48 @@ describe('listShipments — honestidad de courier (T28): jamás fabrica guía/PI
     expect(s.status).not.toBe('delivered');
     // Shalom (entrega en agencia) SÍ conserva su PIN real — solo Olva lo oculta
     expect(s.securityCode).toBe('PC3K');
+  });
+
+  it('Olva Tienda/Agente (delivery_mode = courier_branch) conserva clave de recojo y muestra oficina destino', async () => {
+    const prisma = makePrisma([makeOrder('#1772')], {
+      guides: [
+        {
+          id: 'uuid-#1772',
+          shipping_carrier: 'olva',
+          shipping_guide_number: '3508744-26',
+          shipping_security_code: '2212',
+          shipping_flow_state: 'GUIDE_EMITTED',
+        },
+      ],
+      carriers: [{ id: 'uuid-#1772', shipping_carrier: 'olva' }],
+      deliveryChoices: [
+        {
+          id: 'uuid-#1772',
+          delivery_mode: 'courier_branch',
+          delivery_courier: 'olva',
+          delivery_branch_id: '755',
+          delivery_branch_name: 'OLVA REAL PLAZA SANTA CLARA',
+          delivery_branch_address: 'AV. NICOLAS AYLLON 8694',
+          delivery_branch_department: null,
+          delivery_choice_conflict: false,
+          delivery_branch_found: true,
+        },
+      ],
+    });
+    const service = new ShipmentMapperService(
+      prisma,
+      sourceFor({ '#1772': { city: 'ATE', province: 'LIMA' } }) as any,
+    );
+
+    const { items } = await service.listShipments();
+    const s: any = items.find((i: any) => i.orderNumber === '#1772');
+
+    expect(s.carrier).toBe('olva');
+    expect(s.deliveryMode).toBe('courier_branch');
+    expect(s.deliveryBranchId).toBe('755');
+    expect(s.deliveryBranchName).toBe('OLVA REAL PLAZA SANTA CLARA');
+    expect(s.securityCode).toBe('2212');
+    expect(s.destination).toBe('OLVA REAL PLAZA SANTA CLARA (oficina 755)');
   });
 
   it('pedido en REVISIÓN de pago → RETENIDO sigue mandando (estado fiscal real, no se oculta)', async () => {

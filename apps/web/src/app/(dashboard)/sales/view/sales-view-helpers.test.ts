@@ -6,12 +6,14 @@ import {
   deriveOrderPaymentStatus,
   detectChannelBrand,
   extractShalomAgencySearchHint,
+  findBestOlvaOfficeMatch,
   findMatchingShalomAgencies,
   formatCountdownMmSs,
   formatOlvaGuideNumber,
   formatOrderHeaderSummary,
   isBsaleNoFlowOrder,
   isProvinciaDestination,
+  isValidOlvaPin,
   isValidShalomClave,
   isValidShalomSecurityCode,
   resolveBsaleRedesDisplay,
@@ -1018,4 +1020,128 @@ test('resolvePreselectedCarrier and resolvePreselectedZona honor carrier hint, p
     ),
     'provincia',
   );
+});
+
+test('Olva Tienda/Agente · isValidOlvaPin accepts strictly 4 numeric digits', () => {
+  assert.equal(isValidOlvaPin('2212'), true);
+  assert.equal(isValidOlvaPin('0049'), true);
+  assert.equal(isValidOlvaPin(' 2212 '), true);
+  assert.equal(isValidOlvaPin(''), false);
+  assert.equal(isValidOlvaPin(null), false);
+  assert.equal(isValidOlvaPin('123'), false);
+  assert.equal(isValidOlvaPin('12345'), false);
+  assert.equal(isValidOlvaPin('AB12'), false);
+});
+
+test('Olva Tienda/Agente · composeClientMessage includes agency name and Clave de recojo when deliveryMode is courier_branch', () => {
+  const ref2026 = new Date('2026-12-23T12:00:00Z');
+  const msg = composeClientMessage(
+    {
+      orderNumber: '#1810',
+      customerName: 'Carlos Vega',
+      shippingGuideNumber: '46009911',
+      shippingSecurityCode: '2212',
+      deliveryMode: 'courier_branch',
+      deliveryBranchName: 'REAL PLAZA SANTA CLARA',
+    },
+    'olva',
+    'Ate - Lima',
+    ref2026,
+  );
+
+  assert.match(msg, /recojo en agencia/i);
+  assert.match(msg, /REAL PLAZA SANTA CLARA/);
+  assert.match(msg, /Número de tracking: 46009911-26/);
+  assert.match(msg, /Clave de recojo: 2212/);
+  assert.match(msg, /https:\/\/tracking\.olvaexpress\.pe\//);
+});
+
+test('Olva Tienda/Agente · composeClientMessage falls back to destination and omits Clave de recojo when PIN is missing or invalid', () => {
+  const ref2026 = new Date('2026-12-23T12:00:00Z');
+  const msg = composeClientMessage(
+    {
+      orderNumber: '#1811',
+      customerName: 'Lucía Díaz',
+      shippingGuideNumber: '46009912-26',
+      shippingSecurityCode: null,
+      deliveryMode: 'courier_branch',
+      deliveryBranchName: null,
+    },
+    'olva',
+    'Olva Trujillo Centro',
+    ref2026,
+  );
+
+  assert.match(msg, /recojo en agencia/i);
+  assert.match(msg, /Olva Trujillo Centro/);
+  assert.match(msg, /Número de tracking: 46009912-26/);
+  assert.doesNotMatch(msg, /Clave de recojo:/);
+});
+
+test('Olva Domicilio · composeClientMessage with home_delivery still omits PIN/clave even when securityCode exists', () => {
+  const ref2026 = new Date('2026-12-23T12:00:00Z');
+  const msg = composeClientMessage(
+    {
+      orderNumber: '#1812',
+      customerName: 'Mateo Ruiz',
+      shippingGuideNumber: '46009913-26',
+      shippingSecurityCode: '2212',
+      deliveryMode: 'home_delivery',
+      deliveryBranchName: 'IGNORED BRANCH',
+    },
+    'olva',
+    'Miraflores - Lima',
+    ref2026,
+  );
+
+  assert.match(msg, /Número de tracking: 46009913-26/);
+  assert.doesNotMatch(msg, /Clave de recojo:/);
+  assert.doesNotMatch(msg, /2212/);
+  assert.doesNotMatch(msg, /IGNORED BRANCH/);
+});
+
+test('Olva Tienda/Agente · findBestOlvaOfficeMatch auto-suggests unique/strong office and avoids false positives', () => {
+  const offices = [
+    {
+      officeId: '755',
+      name: 'REAL PLAZA SANTA CLARA',
+      address: 'AV. NICOLAS AYLLON 8694',
+      searchKey: 'real plaza santa clara ate lima av nicolas ayllon 8694 755',
+    },
+    {
+      officeId: '757',
+      name: 'SANTA CLARA',
+      address: 'AV. NICOLAS AYLLON 7000',
+      searchKey: 'santa clara ate lima av nicolas ayllon 7000 757',
+    },
+    {
+      officeId: '310',
+      name: 'SAN ISIDRO CORPAC',
+      address: 'AV. CANAVAL Y MOREYRA 400',
+      searchKey: 'san isidro corpac san isidro lima av canaval y moreyra 400 310',
+    },
+    {
+      officeId: '311',
+      name: 'SAN ISIDRO CONQUISTADORES',
+      address: 'AV. CONQUISTADORES 800',
+      searchKey: 'san isidro conquistadores san isidro lima av conquistadores 800 311',
+    },
+  ];
+
+  // Strong specific match beats shorter overlapping name
+  assert.equal(
+    findBestOlvaOfficeMatch(offices, 'Recojo en agencia Olva Real Plaza Santa Clara, Ate')?.officeId,
+    '755',
+  );
+  assert.equal(
+    findBestOlvaOfficeMatch(offices, 'Real Plaza Santa Clara')?.officeId,
+    '755',
+  );
+
+  // Generic street address with ambiguous district returns null
+  assert.equal(
+    findBestOlvaOfficeMatch(offices, 'Calle Las Begonias 123, San Isidro'),
+    null,
+  );
+  assert.equal(findBestOlvaOfficeMatch(offices, ''), null);
 });

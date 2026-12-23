@@ -112,6 +112,7 @@ export interface OlvaRegistryPort {
     destinationUbigeo: string;
     destinationUbigeoId?: string;
     deliveryType?: 'D' | 'O';
+    officeId?: string;
     shipmentType?: '1' | '2';
     weightKg?: number;
     lengthCm?: number;
@@ -124,6 +125,7 @@ export interface OlvaRegistryPort {
     destinationUbigeo: string;
     source: string;
   }>;
+  stores?(): Promise<any>;
   /**
    * Resuelve la dirección real del destinatario contra la geocodificación
    * oficial de Olva: ubigeo_id, coordenadas, polígono y cargo_flag.
@@ -699,6 +701,7 @@ export class OlvaRegistryClient implements OlvaRegistryPort {
     destinationUbigeo: string;
     destinationUbigeoId?: string;
     deliveryType?: 'D' | 'O';
+    officeId?: string;
     shipmentType?: '1' | '2';
     weightKg?: number;
     lengthCm?: number;
@@ -714,6 +717,7 @@ export class OlvaRegistryClient implements OlvaRegistryPort {
     const originUbigeo = String(input.originUbigeo ?? '').trim() || '150112';
     const destinationUbigeo = String(input.destinationUbigeo ?? '').trim();
     const deliveryType: 'D' | 'O' = input.deliveryType === 'O' ? 'O' : 'D';
+    const cleanOfficeId = String(input.officeId ?? '').trim();
     const isDoc = input.shipmentType === '1';
 
     let destUbigeoId = String(input.destinationUbigeoId ?? '').trim();
@@ -791,6 +795,7 @@ export class OlvaRegistryClient implements OlvaRegistryPort {
           street: 'CALLE REFERENCIA 100',
           reference: 'REFERENCIA COTIZACION',
           deliveryType,
+          ...(deliveryType === 'O' && cleanOfficeId ? { officeId: cleanOfficeId } : {}),
         },
         whatSend: {
           shipmentType: isDoc ? 1 : 2,
@@ -842,6 +847,14 @@ export class OlvaRegistryClient implements OlvaRegistryPort {
   /** Catálogo REAL de ubigeos de Olva (1876 distritos · solo lectura). */
   ubigeos(): Promise<any> {
     return this.request('GET', '/v1/shipping-records/ubigeos');
+  }
+
+  /** Catálogo REAL de tiendas y agentes Olva (~428 oficinas en todo el Perú · solo lectura). */
+  stores(): Promise<any> {
+    return this.request(
+      'GET',
+      '/v1/shipping-records/destinations?mode=store&modality=package&ubigeo_code=150103',
+    );
   }
 
   private homeDestinations(ubigeoCode: string): Promise<any> {

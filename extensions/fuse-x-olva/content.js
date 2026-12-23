@@ -37,9 +37,15 @@
       presaleId: null,
       pdfBase64: null,
       filename: null,
+      pickupPin: null,
+      deliveryType: null,
+      officeId: null,
+      officeName: null,
+      officeAddress: null,
     },
     lastSentKey: null,
     attaching: false,
+    pendingReattach: false,
     dismissed: false,
     lastHref: window.location.href,
   };
@@ -62,11 +68,17 @@
     const orderNumber = (params.get('fuseOrder') || '').trim();
     if (!orderNumber) return null;
 
+    const rawPin = (params.get('fusePin') || '').trim();
+    const pickupPin = /^\d{4}$/.test(rawPin) ? rawPin : null;
+    const rawDelivery = (params.get('fuseDelivery') || '').trim().toUpperCase();
+
     return {
       orderNumber,
       ubigeo: (params.get('fuseUbigeo') || '').trim() || null,
       pkg: (params.get('fusePkg') || '').trim() || null,
-      delivery: (params.get('fuseDelivery') || '').trim() || null,
+      delivery: rawDelivery === 'O' || rawDelivery === 'D' ? rawDelivery : rawDelivery || null,
+      officeId: (params.get('fuseOfficeId') || '').trim() || null,
+      pickupPin,
       whoPays: (params.get('fuseWhoPays') || '').trim().toUpperCase() === 'DESTINATION' ? 'DESTINATION' : 'ONLINE',
       fuseApi: (params.get('fuseApi') || '').trim().replace(/\/+$/, '') || DEFAULT_FUSE_API,
       updatedAt: new Date().toISOString(),
@@ -123,6 +135,15 @@
       fullName,
     );
 
+    const explicitOrderDelivery =
+      order.delivery && (String(order.delivery).trim().toUpperCase() === 'O' || String(order.delivery).trim().toUpperCase() === 'D')
+        ? String(order.delivery).trim().toUpperCase()
+        : '';
+    const destDelivery = String(dest.deliveryType || p.deliveryType || '').trim().toUpperCase();
+    const deliveryType =
+      explicitOrderDelivery ||
+      (destDelivery === 'O' || destDelivery === 'D' ? destDelivery : 'D');
+
     return {
       orderNumber: order.orderNumber || p.orderNumber || '',
       senderRuc: sender.documentNumber || sender.ruc || p.senderRuc || '20611213388',
@@ -141,7 +162,10 @@
       ubigeo: dest.ubigeo || p.ubigeo || order.ubigeo || '',
       address: dest.street || dest.address || p.address || '',
       reference: dest.reference || p.reference || '',
-      deliveryType: (dest.deliveryType || p.deliveryType || order.delivery || 'D').toUpperCase(),
+      officeId: String(dest.officeId || order.officeId || '').trim(),
+      officeName: String(dest.officeName || order.officeName || '').trim(),
+      officeAddress: String(dest.officeAddress || order.officeAddress || '').trim(),
+      deliveryType,
       packageLabel: pkg.sizeLabel || pkg.size || pkg.code || p.packageSize || order.pkg || 'Sobre',
       weightKg: pkg.weightKg || pkg.weight || p.weightKg || 0.5,
       declaredValue: pkg.declaredValue || p.declaredValue || p.totalAmount || '',
@@ -219,11 +243,23 @@
     const hud = ensureHudElement();
     const info = getNormalizedData();
     const badge = toneStyle(state.statusTone);
-    const deliveryText = info.deliveryType === 'O' ? 'Tienda/Agente' : 'Domicilio';
+    const effectiveDeliveryType =
+      state.captured.deliveryType === 'O' || info.deliveryType === 'O' ? 'O' : info.deliveryType;
+    const resolvedOfficeName = info.officeName || state.captured.officeName || '';
+    const deliveryText =
+      effectiveDeliveryType === 'O'
+        ? resolvedOfficeName
+          ? `Tienda/Agente · ${resolvedOfficeName}`
+          : 'Tienda/Agente'
+        : 'Domicilio';
     const receiverLine = [info.receiverFullName || 'Destinatario pendiente', info.receiverDni ? `DNI ${info.receiverDni}` : '']
       .filter(Boolean)
       .join(' · ');
-    const destLine = [info.district, info.address].filter(Boolean).join(' — ') || 'Destino pendiente';
+    const destLine =
+      effectiveDeliveryType === 'O'
+        ? [info.district, resolvedOfficeName || info.officeAddress || info.address].filter(Boolean).join(' — ') ||
+          'Agencia Olva pendiente'
+        : [info.district, info.address].filter(Boolean).join(' — ') || 'Destino pendiente';
 
     hud.innerHTML = '';
 
@@ -300,6 +336,25 @@
     body.appendChild(makeRow('Destinatario', receiverLine));
     body.appendChild(makeRow('Destino', destLine));
     body.appendChild(makeRow('Paquete', `${info.packageLabel} · ${deliveryText}`));
+
+    if (state.captured.pickupPin) {
+      const pinBadge = document.createElement('div');
+      pinBadge.textContent = `Clave: ${state.captured.pickupPin}`;
+      Object.assign(pinBadge.style, {
+        display: 'inline-flex',
+        alignItems: 'center',
+        alignSelf: 'flex-start',
+        padding: '3px 8px',
+        borderRadius: '999px',
+        background: '#eef2ff',
+        color: '#3730a3',
+        border: '1px solid #c7d2fe',
+        fontWeight: '700',
+        fontSize: '12px',
+        letterSpacing: '0.04em',
+      });
+      body.appendChild(pinBadge);
+    }
 
     // Status box
     const statusBox = document.createElement('div');
@@ -511,9 +566,28 @@
     const cap = state.captured;
     if (!order || !order.orderNumber || !cap.guideNumber) return;
 
+    const info = getNormalizedData();
+    const deliveryType = cap.deliveryType || info.deliveryType || undefined;
+    const officeId = cap.officeId || (deliveryType === 'O' ? info.officeId : '') || undefined;
+    const officeName = cap.officeName || (deliveryType === 'O' ? info.officeName : '') || undefined;
+    const officeAddress = cap.officeAddress || (deliveryType === 'O' ? info.officeAddress : '') || undefined;
+    const pickupPin = cap.pickupPin || undefined;
+
     const hasPdf = Boolean(cap.pdfBase64);
-    const dedupeKey = `${order.orderNumber}|${cap.guideNumber}|${hasPdf ? 'pdf' : 'nopdf'}`;
-    if (state.lastSentKey === dedupeKey || state.attaching) return;
+    const dedupeKey = [
+      order.orderNumber,
+      cap.guideNumber,
+      hasPdf ? 'pdf' : 'nopdf',
+      pickupPin || 'nopin',
+      deliveryType || '',
+      officeId || '',
+      officeName || '',
+    ].join('|');
+    if (state.lastSentKey === dedupeKey) return;
+    if (state.attaching) {
+      state.pendingReattach = true;
+      return;
+    }
 
     state.attaching = true;
     setStatus(
@@ -538,6 +612,11 @@
         receiverPhone: (cap.receiver && cap.receiver.phone) || undefined,
         receiverDocument: (cap.receiver && cap.receiver.document) || undefined,
         receiverName: (cap.receiver && cap.receiver.name) || undefined,
+        pickupPin: pickupPin || undefined,
+        deliveryType: deliveryType || undefined,
+        officeId: officeId || undefined,
+        officeName: officeName || undefined,
+        officeAddress: officeAddress || undefined,
       });
 
       if (res && res.ok) {
@@ -571,6 +650,10 @@
       setStatus('No se pudo comunicar con la extensión para guardar la guía.', 'error');
     } finally {
       state.attaching = false;
+      if (state.pendingReattach) {
+        state.pendingReattach = false;
+        maybeAttachCapturedGuide();
+      }
     }
   }
 
@@ -579,15 +662,75 @@
     const msg = event.data;
     if (!msg || msg.source !== BRIDGE_SOURCE || !msg.payload) return;
 
+    if (msg.type === 'PIN_DATA') {
+      const p = msg.payload;
+      const rawPin = String((p && (p.pickupPin || p.pin)) || '').trim();
+      if (/^\d{4}$/.test(rawPin) && state.captured.pickupPin !== rawPin) {
+        state.captured.pickupPin = rawPin;
+        renderHud();
+        if (state.captured.guideNumber) {
+          maybeAttachCapturedGuide();
+        }
+      }
+      return;
+    }
+
+    if (msg.type === 'OFFICE_DATA') {
+      const p = msg.payload;
+      let changed = false;
+      const dt = String(p.deliveryType || '').trim().toUpperCase();
+      if ((dt === 'O' || dt === 'D') && state.captured.deliveryType !== dt) {
+        state.captured.deliveryType = dt;
+        changed = true;
+      }
+      const oId = String(p.officeId || p.office_id || '').trim();
+      if (oId && state.captured.officeId !== oId) {
+        state.captured.officeId = oId;
+        changed = true;
+      }
+      const oName = String(p.officeName || p.office_name || '').trim();
+      if (oName && state.captured.officeName !== oName) {
+        state.captured.officeName = oName;
+        changed = true;
+      }
+      const oAddr = String(p.officeAddress || p.office_address || '').trim();
+      if (oAddr && state.captured.officeAddress !== oAddr) {
+        state.captured.officeAddress = oAddr;
+        changed = true;
+      }
+      if (changed) {
+        renderHud();
+        if (state.captured.guideNumber) {
+          maybeAttachCapturedGuide();
+        }
+      }
+      return;
+    }
+
     if (msg.type === 'GUIDE_DATA') {
       const p = msg.payload;
       if (p.receiver && (p.receiver.document || p.receiver.phone)) {
         state.captured.receiver = p.receiver;
       }
+      const rawPin = String(p.pickupPin || p.pin || '').trim();
+      if (/^\d{4}$/.test(rawPin)) {
+        state.captured.pickupPin = rawPin;
+      }
+      const officeObj = p.office && typeof p.office === 'object' ? p.office : null;
+      const dt = String(p.deliveryType || (officeObj && officeObj.deliveryType) || '').trim().toUpperCase();
+      if (dt === 'O' || dt === 'D') state.captured.deliveryType = dt;
+      const oId = String(p.officeId || (officeObj && (officeObj.officeId || officeObj.office_id)) || '').trim();
+      if (oId) state.captured.officeId = oId;
+      const oName = String(p.officeName || (officeObj && (officeObj.officeName || officeObj.office_name)) || '').trim();
+      if (oName) state.captured.officeName = oName;
+      const oAddr = String(p.officeAddress || (officeObj && (officeObj.officeAddress || officeObj.office_address)) || '').trim();
+      if (oAddr) state.captured.officeAddress = oAddr;
+
       if (p.guideNumber) {
         state.captured.guideNumber = String(p.guideNumber).trim();
         if (p.costPen !== null && p.costPen !== undefined) state.captured.costPen = p.costPen;
         if (p.presaleId) state.captured.presaleId = String(p.presaleId);
+        renderHud();
         maybeAttachCapturedGuide();
       }
       return;
@@ -672,15 +815,31 @@
           if (detectCurrentStep() !== 3) {
             setStatus('Preparando carrito en Olva (SEDE LIMA)…', 'neutral');
             const whoPays = order.whoPays === 'DESTINATION' ? 'DESTINATION' : 'ONLINE';
+            const deliveryType = String(order.delivery || res.data?.destination?.deliveryType || 'D').trim().toUpperCase();
+            const officeId = String(order.officeId || res.data?.destination?.officeId || '').trim();
+            const pickupPin = String(order.pickupPin || res.data?.pickupPin || '').trim();
             const prep = await chrome.runtime.sendMessage({
               type: 'FUSE_PREPARE_OLVA_CART',
               prefill: res.data,
               ubigeoCode: order.ubigeo || '',
               pkg: order.pkg || 'xs',
-              deliveryType: order.delivery || 'D',
+              deliveryType,
+              officeId,
+              pickupPin,
               whoPays,
             });
             if (prep && prep.ok && prep.cartId) {
+              state.activeOrder = {
+                ...state.activeOrder,
+                delivery: prep.deliveryType || deliveryType,
+                officeId: prep.officeId || officeId || state.activeOrder.officeId || null,
+                officeName: prep.officeName || state.activeOrder.officeName || null,
+                officeAddress: prep.officeAddress || state.activeOrder.officeAddress || null,
+                pickupPin: prep.pinApplied && prep.pickupPin ? prep.pickupPin : state.activeOrder.pickupPin || null,
+                pinApplied: Boolean(prep.pinApplied),
+                updatedAt: new Date().toISOString(),
+              };
+              await saveActiveOrder(state.activeOrder);
               try {
                 const cartObj = {
                   cardId: prep.cartId,
@@ -754,6 +913,19 @@
         state.captured.presaleId = stored.lastCapture.presaleId;
         state.captured.pdfBase64 = stored.lastCapture.pdfBase64 || null;
         state.captured.filename = stored.lastCapture.filename || null;
+        state.captured.pickupPin = stored.lastCapture.pickupPin || null;
+        state.captured.deliveryType = stored.lastCapture.deliveryType || null;
+        state.captured.officeId = stored.lastCapture.officeId || null;
+        state.captured.officeName = stored.lastCapture.officeName || null;
+        state.captured.officeAddress = stored.lastCapture.officeAddress || null;
+      }
+      if (
+        !state.captured.pickupPin &&
+        stored.activeOrder.pinApplied &&
+        stored.activeOrder.pickupPin &&
+        /^\d{4}$/.test(String(stored.activeOrder.pickupPin))
+      ) {
+        state.captured.pickupPin = String(stored.activeOrder.pickupPin);
       }
 
       const needsPrefill = !stored.activeOrder.prefill;
