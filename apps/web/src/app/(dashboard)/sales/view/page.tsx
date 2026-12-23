@@ -3552,7 +3552,7 @@ export default function SalesViewPage() {
   };
 
   const submitConvertShippingToPickup = async () => {
-    if (!order?.shopifyOrderId || convertPickupBusy) return;
+    if (!order || convertPickupBusy) return;
     const cleanReason = convertPickupReason.trim();
     if (!cleanReason) {
       setConvertPickupError('Indica el motivo u observación del cambio a recojo en tienda.');
@@ -3596,7 +3596,7 @@ export default function SalesViewPage() {
   };
 
   const submitConvertRtToShipping = async () => {
-    if (!order?.shopifyOrderId || convertRtBusy) return;
+    if (!order || convertRtBusy) return;
     const cleanAddress = convertRtAddress.trim();
     const cleanDistrict = convertRtDistrict.trim();
     const cleanReason = convertRtReason.trim();
@@ -6575,7 +6575,7 @@ export default function SalesViewPage() {
                   </button>
                 ) : null}
 
-                {!isBsaleVoided && isRecojo && Boolean(order.shopifyOrderId) && !phase.done && !order.shippingFlowState ? (
+                {!isBsaleVoided && isRecojo && isPickupDocumentType(order.documentTypeId) && !phase.done && !order.shippingFlowState ? (
                   <button
                     type="button"
                     data-testid="btn-convert-rt-to-shipping"

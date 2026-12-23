@@ -944,7 +944,13 @@ export default function SalesReviewPage() {
                           <div>
                             Tipo Doc BSale:{' '}
                             <strong>
-                              {order.documentTypeId === 49 ? '49 (Recojo LN)' : '50 (Envío)'}
+                              {order.documentTypeId === 49
+                                ? '49 (Recojo Web LN)'
+                                : order.documentTypeId === 51
+                                  ? '51 (Recojo Redes LN)'
+                                  : order.documentTypeId === 45
+                                    ? '45 (Envío Redes)'
+                                    : `${order.documentTypeId} (Envío Web)`}
                             </strong>
                           </div>
                         </div>

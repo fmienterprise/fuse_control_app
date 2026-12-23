@@ -7,6 +7,10 @@ import {
   BsaleShippingRecord,
 } from '../../../../shared/adapters/bsale/bsale-shipping.reader';
 import { ERP_PORT, IErpPort } from '../../../../shared/ports/erp.port';
+import {
+  isOperationalPickup,
+  isOperationalShipping,
+} from '../../../../shared/utils/bsale-document-type';
 import { SALES_FLOW_STATES } from '../../../shipping/flow-actions/sales-flow-persistence';
 
 export const BSALE_DISPATCH_SYNC_COMPLETED = 'BSALE_DISPATCH_SYNC_COMPLETED';
@@ -160,10 +164,12 @@ function isVoidedOrCancelled(order: any): boolean {
 }
 
 function targetFlowFor(order: any): string | null {
-  // Doc 50 (VENTA WEB ENVIO) y doc 45 (VENTA ENVIO) son envíos con courier.
-  if ([45, 50].includes(Number(order?.documentTypeId))) return SALES_FLOW_STATES.DISPATCHED;
-  if ([49, 51].includes(Number(order?.documentTypeId))) {
+  const deliveryMode = order?.delivery_mode ?? order?.deliveryMode ?? null;
+  if (isOperationalPickup(order?.documentTypeId, deliveryMode)) {
     return SALES_FLOW_STATES.DELIVERED_STORE;
+  }
+  if (isOperationalShipping(order?.documentTypeId, deliveryMode)) {
+    return SALES_FLOW_STATES.DISPATCHED;
   }
   return null;
 }
@@ -674,8 +680,8 @@ export class SyncBsaleDispatchesUseCase {
     matchedBy: 'SHIPPING_ID' | 'GUIDE_ID' | 'UNIQUE_COMPLETE_MATCH',
     expectedBsaleDocumentId?: number,
   ): Promise<boolean> {
-    const nextFlow = targetFlowFor(order);
-    if (!nextFlow || isVoidedOrCancelled(order)) return false;
+    const initialFlow = targetFlowFor(order);
+    if (!initialFlow || isVoidedOrCancelled(order)) return false;
     const expectedDocumentId = expectedBsaleDocumentId ?? null;
     const guideSerial = String(shipping.guideSerial ?? shipping.guideNumber ?? '').trim() || null;
 
@@ -690,6 +696,20 @@ export class SyncBsaleDispatchesUseCase {
         }
         if (source === 'BSALE_EXTERNAL' && (await this.findCompletionRelation(shipping, tx))) {
           return false;
+        }
+        let nextFlow = initialFlow;
+        if (order?.delivery_mode === undefined && order?.deliveryMode === undefined && typeof tx.$queryRaw === 'function') {
+          try {
+            const dmRows: any[] = await tx.$queryRaw`
+              SELECT delivery_mode FROM orders_journal WHERE id = ${order.id}::uuid
+            `;
+            const dm = dmRows?.[0]?.delivery_mode ?? null;
+            if (dm) {
+              nextFlow = targetFlowFor({ ...order, delivery_mode: dm }) ?? initialFlow;
+            }
+          } catch {
+            // Fallback to initialFlow if delivery_mode column is not present in lightweight mocks
+          }
         }
         const updated = await tx.$executeRaw`
           UPDATE orders_journal

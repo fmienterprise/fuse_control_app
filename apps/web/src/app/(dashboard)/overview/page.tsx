@@ -4,7 +4,12 @@ import React, { useEffect, useState } from 'react';
 import { Topbar } from '@/components/layout/topbar';
 import { Button } from '@/components/ui/button';
 import Link from 'next/link';
-import { isPickupDocumentType } from '@/lib/shipping/sales-operational-status';
+import {
+  isBsaleVoidedOrder,
+  isDirectStoreSale,
+  isOperationalPickup,
+  isOperationalShipping,
+} from '@/lib/shipping/sales-operational-status';
 
 interface OrderItem {
   id: string;
@@ -15,7 +20,11 @@ interface OrderItem {
   grossTotalPen: string;
   documentTypeId: number;
   shippingServiceVariantId: number | null;
+  source?: string | null;
+  channel?: string | null;
+  deliveryMode?: string | null;
   state: string;
+  errorCode?: string | null;
   paidAt: string;
   shopifyCreatedAt?: string | null;
   createdAt: string;
@@ -23,7 +32,10 @@ interface OrderItem {
   shippingGuideNumber?: string | null;
 }
 
-function orderStateMeta(state: string): { label: string; cls: string } {
+function orderStateMeta(state: string, errorCode?: string | null): { label: string; cls: string } {
+  if (isBsaleVoidedOrder({ state, errorCode })) {
+    return { label: 'Anulada', cls: 'bg-neutral-100 text-neutral-500 border border-neutral-200' };
+  }
   switch (state) {
     case 'COMPLETED':
       return { label: 'Emitida en BSale', cls: 'bg-emerald-100 text-emerald-800 border border-emerald-200' };
@@ -98,8 +110,13 @@ export default function OverviewPage() {
         const orderItems: OrderItem[] = salesData?.items || [];
         setOrders(orderItems);
 
-        const shipping = orderItems.filter((o) => o.documentTypeId === 50).length;
-        const pickup = orderItems.filter((o) => isPickupDocumentType(o.documentTypeId)).length;
+        const activeOrders = orderItems.filter((o) => !isBsaleVoidedOrder(o));
+        const shipping = activeOrders.filter((o) =>
+          isOperationalShipping(o.documentTypeId, o.deliveryMode),
+        ).length;
+        const pickup = activeOrders.filter((o) =>
+          isOperationalPickup(o.documentTypeId, o.deliveryMode),
+        ).length;
         const rawCatalogTotal = catalogData?.metrics?.total;
 
         setMetrics({
@@ -199,7 +216,7 @@ export default function OverviewPage() {
               </div>
             ) : (
               orders.slice(0, 8).map((o) => {
-                const bsaleMeta = orderStateMeta(o.state);
+                const bsaleMeta = orderStateMeta(o.state, o.errorCode);
                 const shipMeta = shippingBadgeMeta(o);
                 return (
                 <div key={o.id} className="bg-white rounded-xl border border-neutral-200 p-3.5 shadow-2xs space-y-2.5">
@@ -239,9 +256,13 @@ export default function OverviewPage() {
                     </div>
                     <div>
                       <span className="text-[10px] uppercase font-bold text-neutral-400 block">Modalidad</span>
-                      {o.documentTypeId === 50 ? (
+                      {isOperationalShipping(o.documentTypeId, o.deliveryMode) ? (
                         <span className="inline-block bg-purple-100 text-purple-800 px-1.5 py-0.5 rounded text-[10px] font-bold mt-0.5">
-                          Envío Domicilio
+                          Envío
+                        </span>
+                      ) : isDirectStoreSale(o) ? (
+                        <span className="inline-block bg-amber-100 text-amber-900 px-1.5 py-0.5 rounded text-[10px] font-bold mt-0.5">
+                          Venta en Tienda
                         </span>
                       ) : (
                         <span className="inline-block bg-blue-100 text-blue-800 px-1.5 py-0.5 rounded text-[10px] font-bold mt-0.5">
@@ -297,7 +318,7 @@ export default function OverviewPage() {
                   </tr>
                 ) : (
                   orders.slice(0, 8).map((o) => {
-                    const bsaleMeta = orderStateMeta(o.state);
+                    const bsaleMeta = orderStateMeta(o.state, o.errorCode);
                     const shipMeta = shippingBadgeMeta(o);
                     return (
                     <tr key={o.id} className="hover:bg-[#EDEADE]/40 transition h-[40px]">
@@ -313,9 +334,13 @@ export default function OverviewPage() {
                         {o.customerDniRuc || '—'}
                       </td>
                       <td className="py-2 px-3">
-                        {o.documentTypeId === 50 ? (
+                        {isOperationalShipping(o.documentTypeId, o.deliveryMode) ? (
                           <span className="inline-flex whitespace-nowrap bg-purple-100 text-purple-800 px-2 py-0.5 rounded text-[10px] font-bold">
-                            Envío a Domicilio
+                            Envío
+                          </span>
+                        ) : isDirectStoreSale(o) ? (
+                          <span className="inline-flex whitespace-nowrap bg-amber-100 text-amber-900 px-2 py-0.5 rounded text-[10px] font-bold">
+                            Venta en Tienda
                           </span>
                         ) : (
                           <span className="inline-flex whitespace-nowrap bg-blue-100 text-blue-800 px-2 py-0.5 rounded text-[10px] font-bold">

@@ -1525,14 +1525,14 @@ export class SalesController {
       throw new NotFoundException(`ORDER_NOT_FOUND: no existe la orden ${shopifyOrderId}`);
     }
 
-    if (order.documentTypeId === 50) {
+    if (order.documentTypeId === 50 || order.documentTypeId === 45) {
       throw new BadRequestException(
-        `ALREADY_SHIPPING: la orden ${order.orderNumber} ya es un envío (documento 50).`,
+        `ALREADY_SHIPPING: la orden ${order.orderNumber} ya es un envío (documento ${order.documentTypeId}).`,
       );
     }
-    if (order.documentTypeId !== 49) {
+    if (!isPickupDocumentType(order.documentTypeId)) {
       throw new BadRequestException(
-        `INVALID_DOCUMENT_TYPE: la orden ${order.orderNumber} tiene tipo de documento ${order.documentTypeId}; solo los recojos en tienda (49) pueden convertirse a envío.`,
+        `INVALID_DOCUMENT_TYPE: la orden ${order.orderNumber} tiene tipo de documento ${order.documentTypeId}; solo los recojos en tienda (49/51) pueden convertirse a envío.`,
       );
     }
 
@@ -1624,7 +1624,7 @@ export class SalesController {
     );
 
     const updateData: Record<string, any> = {
-      documentTypeId: 50,
+      documentTypeId: order.documentTypeId === 51 ? 45 : 50,
       ...(hasPositiveShipping ? { shippingServiceVariantId: shippingVariantId } : {}),
       ...(nextGrossTotalPen !== undefined ? { grossTotalPen: nextGrossTotalPen } : {}),
       ...(previousDocId
@@ -1733,9 +1733,9 @@ export class SalesController {
         `ALREADY_PICKUP: la orden ${order.orderNumber} ya es un recojo en tienda (documento RT 49/51).`,
       );
     }
-    if (order.documentTypeId !== 50) {
+    if (order.documentTypeId !== 50 && order.documentTypeId !== 45) {
       throw new BadRequestException(
-        `INVALID_DOCUMENT_TYPE: la orden ${order.orderNumber} tiene tipo de documento ${order.documentTypeId}; solo los envíos (50) pueden convertirse a recojo en tienda.`,
+        `INVALID_DOCUMENT_TYPE: la orden ${order.orderNumber} tiene tipo de documento ${order.documentTypeId}; solo los envíos (45/50) pueden convertirse a recojo en tienda.`,
       );
     }
 
@@ -1799,7 +1799,7 @@ export class SalesController {
     );
 
     const updateData: Record<string, any> = {
-      documentTypeId: 49,
+      documentTypeId: order.documentTypeId === 45 ? 51 : 49,
       shippingServiceVariantId: null,
       ...(nextGrossTotalPen !== undefined ? { grossTotalPen: nextGrossTotalPen } : {}),
       ...(previousDocId

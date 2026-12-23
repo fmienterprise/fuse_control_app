@@ -83,19 +83,24 @@ export class AnalyticsController {
       ORDER BY qty DESC;
     `;
 
-    // 4. Modalidad y Destinos de Entrega Reales
+    // 4. Modalidad y Destinos de Entrega Reales (Shopify + BSale Redes + overrides operativos)
     const deliveryModesRaw: any[] = await this.prisma.$queryRaw`
       SELECT 
         CASE 
-          WHEN "documentTypeId" = 49 THEN 'Recojo en Tienda Lima Norte'
+          WHEN delivery_mode = 'store_pickup'
+            OR ("documentTypeId" IN (49, 51) AND COALESCE(delivery_mode, '') NOT IN ('shipping_override', 'home_delivery', 'courier_branch'))
+            THEN 'Recojo en Tienda Lima Norte'
+          WHEN UPPER(COALESCE(channel, '')) = 'TIENDA' AND "documentTypeId" NOT IN (49, 51)
+            THEN 'Venta en Tienda (Mostrador)'
           WHEN "shippingServiceVariantId" = 453 THEN 'Envío Lima & Callao (Olva)'
           WHEN "shippingServiceVariantId" = 454 THEN 'Envío Provincias (Shalom / Olva)'
-          ELSE 'Envío General'
+          ELSE 'Envío Redes / General'
         END as name,
         count(*)::int as "ordersCount",
         ROUND(count(*) * 100.0 / NULLIF(SUM(count(*)) OVER(), 0), 1)::float as share,
         ROUND(SUM(CAST("grossTotalPen" AS numeric)), 2)::float as revenue
       FROM orders_journal
+      WHERE NOT (state = 'FAILED' AND "errorCode" = 'BSALE_VOIDED')
       GROUP BY 1
       ORDER BY "ordersCount" DESC;
     `;

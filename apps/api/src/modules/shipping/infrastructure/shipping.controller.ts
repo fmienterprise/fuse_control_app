@@ -27,7 +27,7 @@ import { RolesGuard } from '../../auth/infrastructure/guards/roles.guard';
 import { Roles } from '../../auth/infrastructure/decorators/roles.decorator';
 import { CurrentUser } from '../../auth/infrastructure/decorators/current-user.decorator';
 import { ShipmentMapperService, resolveShalomOriginAgencyId, courierDisplayName } from './shipment-mapper.service';
-import { isPickupDocumentType } from '../../../shared/utils/bsale-document-type';
+import { isOperationalPickup } from '../../../shared/utils/bsale-document-type';
 import {
   ShalomPortalQueryService,
   normalizeShalomRastreaEstados,
@@ -1280,12 +1280,12 @@ export class ShippingController {
       /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(id);
     const rows: any[] = isUuid
       ? await this.prisma.$queryRaw`
-          SELECT id, "orderNumber", "documentTypeId", shipping_carrier, shipping_guide_number
+          SELECT id, "orderNumber", "documentTypeId", delivery_mode, shipping_carrier, shipping_guide_number
             FROM orders_journal
            WHERE id = ${id}::uuid
         `
       : await this.prisma.$queryRaw`
-          SELECT id, "orderNumber", "documentTypeId", shipping_carrier, shipping_guide_number
+          SELECT id, "orderNumber", "documentTypeId", delivery_mode, shipping_carrier, shipping_guide_number
             FROM orders_journal
            WHERE "orderNumber" = ${id}
         `;
@@ -1293,7 +1293,7 @@ export class ShippingController {
     if (!order) {
       throw new NotFoundException(`${id}: pedido no encontrado.`);
     }
-    if (isPickupDocumentType(Number(order.documentTypeId))) {
+    if (isOperationalPickup(Number(order.documentTypeId), order.delivery_mode)) {
       throw new BadRequestException(
         `${order.orderNumber} es recojo en tienda: no lleva courier de paquetería.`,
       );
