@@ -99,19 +99,45 @@ describe('RevertFlowAction — full transactional snapshot & pre-dispatch guards
     );
   });
 
-  it('runs UPDATE and audit_logs INSERT inside the same $transaction when available', async () => {
+  it('runs UPDATE and audit_logs INSERT inside the same $transaction with proper ::uuid cast on userId', async () => {
     const { prisma, audit, txExecuteCalls } = makeDeps(makeOrder(), 1, true);
     const action = new RevertFlowAction(prisma, audit);
+    const realUuid = 'a1b2c3d4-e5f6-4a7b-8c9d-0e1f2a3b4c5d';
 
     await action.execute(
       'f8eb8791-f285-4007-afbb-c9b56a828c9f',
       { reason: 'Rótulo vencido en producción' },
-      { id: 'u1', role: 'Sa' } as any,
+      { id: realUuid, role: 'Ow' } as any,
     );
 
     expect(prisma.$transaction).toHaveBeenCalledTimes(1);
     expect(txExecuteCalls).toHaveLength(2);
-    expect(txExecuteCalls[1][0].join(' ')).toContain('INSERT INTO audit_logs');
+    const insertSql = txExecuteCalls[1][0].join(' ');
+    expect(insertSql).toContain('INSERT INTO audit_logs');
+    expect(insertSql).toContain('::uuid');
+    expect(txExecuteCalls[1][1]).toBe(realUuid);
+  });
+
+  it('uses tx.auditLog.create inside $transaction when Prisma delegate is present', async () => {
+    const { prisma, audit } = makeDeps(makeOrder(), 1, true);
+    prisma.auditLog = { create: jest.fn().mockResolvedValue({ id: 'aud-1' }) };
+    const realUuid = 'a1b2c3d4-e5f6-4a7b-8c9d-0e1f2a3b4c5d';
+
+    await new RevertFlowAction(prisma, audit).execute(
+      'f8eb8791-f285-4007-afbb-c9b56a828c9f',
+      { reason: 'Rótulo vencido en producción' },
+      { id: realUuid, role: 'Ow' } as any,
+    );
+
+    expect(prisma.auditLog.create).toHaveBeenCalledWith(
+      expect.objectContaining({
+        data: expect.objectContaining({
+          userId: realUuid,
+          actorRole: 'Ow',
+          actionCode: 'SHIPPING_FLOW_REVERTED',
+        }),
+      }),
+    );
   });
 
   it('supports restorePickup=true on a native doc 51 RT order switched to shipping', async () => {

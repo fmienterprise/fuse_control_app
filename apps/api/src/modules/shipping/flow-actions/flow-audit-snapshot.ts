@@ -112,6 +112,14 @@ export function buildFlowAuditSnapshot(order: FullFlowOrderRow): Record<string, 
   };
 }
 
+const UUID_RE =
+  /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+function normalizeAuditUserId(raw?: string | null): string | null {
+  const trimmed = String(raw ?? '').trim();
+  return UUID_RE.test(trimmed) ? trimmed : null;
+}
+
 /**
  * Runs a DB mutation + immutable audit log insert inside the SAME database
  * transaction whenever `$transaction` is available on Prisma (always true in
@@ -129,32 +137,46 @@ export async function runWithTransactionalAudit<T>(
   },
   mutate: (tx: any) => Promise<T>,
 ): Promise<T> {
+  const userId = normalizeAuditUserId(action.user?.id);
+  const actorRole = action.user?.role || 'Sistema';
+
   if (typeof prisma?.$transaction === 'function') {
     return prisma.$transaction(async (tx: any) => {
       const result = await mutate(tx);
-      const actorRole = action.user?.role || 'Sistema';
-      const userId = action.user?.id ?? null;
-      await tx.$executeRaw`
-        INSERT INTO audit_logs (id, "userId", "actorRole", "actionCode", "targetRef", "payloadDiff", "ipAddress", "createdAt")
-        VALUES (
-          gen_random_uuid(),
-          ${userId},
-          ${actorRole},
-          ${action.actionCode},
-          ${action.targetRef},
-          ${JSON.stringify(action.payloadDiff)}::jsonb,
-          '127.0.0.1',
-          NOW()
-        )
-      `;
+      if (tx?.auditLog && typeof tx.auditLog.create === 'function') {
+        await tx.auditLog.create({
+          data: {
+            userId,
+            actorRole,
+            actionCode: action.actionCode,
+            targetRef: action.targetRef,
+            payloadDiff: action.payloadDiff as any,
+            ipAddress: '127.0.0.1',
+          },
+        });
+      } else {
+        await tx.$executeRaw`
+          INSERT INTO audit_logs (id, "userId", "actorRole", "actionCode", "targetRef", "payloadDiff", "ipAddress", "createdAt")
+          VALUES (
+            gen_random_uuid(),
+            ${userId}::uuid,
+            ${actorRole},
+            ${action.actionCode},
+            ${action.targetRef},
+            ${JSON.stringify(action.payloadDiff)}::jsonb,
+            '127.0.0.1',
+            NOW()
+          )
+        `;
+      }
       return result;
     });
   }
 
   const result = await mutate(prisma);
   await audit.write({
-    userId: action.user?.id ?? null,
-    actorRole: action.user?.role || 'Sistema',
+    userId,
+    actorRole,
     actionCode: action.actionCode,
     targetRef: action.targetRef,
     payloadDiff: action.payloadDiff,
