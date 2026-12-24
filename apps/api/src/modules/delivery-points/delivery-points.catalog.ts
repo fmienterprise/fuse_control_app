@@ -1,6 +1,11 @@
 import * as crypto from 'crypto';
 import * as fs from 'fs';
 import * as path from 'path';
+import type { DeliveryCourier } from './domain/courier-param';
+
+// El vocabulario de couriers pertenece al dominio; se reexporta aquí para
+// que la API pública de este módulo no cambie para sus consumidores.
+export type { DeliveryCourier };
 
 /**
  * P1/P4 — Catálogo público de puntos de entrega (Olva + Shalom).
@@ -16,8 +21,6 @@ import * as path from 'path';
  * por punto; si un punto desaparece, las órdenes viejas con ese branch_id se
  * conservan con aviso visible (nunca se descartan en silencio).
  */
-
-export type DeliveryCourier = 'shalom' | 'olva';
 
 export interface DeliveryPoint {
   courier: DeliveryCourier;

@@ -7,9 +7,10 @@ import {
 } from '@nestjs/common';
 import { Response } from 'express';
 import {
-  DeliveryCourier,
-  loadDeliveryPointsCatalog,
-} from './delivery-points.catalog';
+  ListDeliveryPointsResponse,
+  ListDeliveryPointsUseCase,
+} from './application/list-delivery-points.use-case';
+import { InvalidCourierParamError } from './domain/courier-param';
 
 /**
  * P1 — Catálogo público (solo lectura, sin autenticación) de puntos de
@@ -18,34 +19,32 @@ import {
  *
  * `GET /api/v1/public/delivery-points?courier=shalom|olva`
  * Sin `courier` devuelve ambos couriers en `points` (con su campo `courier`).
+ *
+ * Controlador delgado (G-04): resuelve el parámetro, delega en el caso de
+ * uso y traduce el error de dominio a HTTP 400 con el mensaje exacto del
+ * contrato público.
  */
 @Controller('v1/public/delivery-points')
 export class DeliveryPointsController {
+  constructor(
+    private readonly listDeliveryPoints: ListDeliveryPointsUseCase,
+  ) {}
+
   @Get()
   list(@Query('courier') courier: string | undefined, @Res() res: Response) {
-    const normalized = String(courier ?? '')
-      .trim()
-      .toLowerCase();
-    if (normalized && normalized !== 'shalom' && normalized !== 'olva') {
-      throw new BadRequestException(
-        `Parámetro courier inválido: "${courier}". Valores aceptados: shalom, olva.`,
-      );
+    let payload: ListDeliveryPointsResponse;
+    try {
+      payload = this.listDeliveryPoints.execute(courier);
+    } catch (error) {
+      if (error instanceof InvalidCourierParamError) {
+        throw new BadRequestException(error.message);
+      }
+      throw error;
     }
-
-    const catalog = loadDeliveryPointsCatalog();
-    const wanted = normalized as DeliveryCourier | '';
-    const points = wanted
-      ? catalog[wanted]
-      : [...catalog.shalom, ...catalog.olva];
 
     res.setHeader('Access-Control-Allow-Origin', '*');
     res.setHeader('Cache-Control', 'public, max-age=86400');
     res.setHeader('X-Content-Type-Options', 'nosniff');
-    return res.json({
-      catalog_version: catalog.catalogVersion,
-      courier: wanted || null,
-      counts: catalog.counts,
-      points,
-    });
+    return res.json(payload);
   }
 }
