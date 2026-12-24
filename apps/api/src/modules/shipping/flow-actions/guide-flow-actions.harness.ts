@@ -1,0 +1,132 @@
+/**
+ * Harness compartido por los specs split de guide-flow-actions (G-06):
+ * entorno FUSE_SENDER_* sintético (con apply/clear que CADA spec registra en
+ * sus hooks), fixtures de pedido y dobles de Prisma — cero lógica de negocio.
+ * Los specs temáticos mantienen títulos y cuerpos verbatim.
+ */
+/**
+ * Remitente REAL de FUSE: ÚNICAMENTE desde FUSE_SENDER_* (variables de
+ * entorno). En estos tests los valores son SINTÉTICOS y obviamente falsos:
+ * jamás se usa un RUC/teléfono con forma real (los documentos courier salen
+ * del runtime del servidor, nunca de un fixture de test).
+ */
+const FUSE_SENDER_TEST_ENV = {
+  FUSE_SENDER_NAME: 'EMPRESA DE PRUEBA',
+  FUSE_SENDER_DOCUMENT: '00000000000',
+  FUSE_SENDER_PHONE: '000000000',
+  FUSE_SENDER_LAST_NAME: 'APELLIDO PATERNO PRUEBA',
+  FUSE_SENDER_MIDDLE_NAME: 'APELLIDO MATERNO PRUEBA',
+} as const;
+
+export const applySenderEnv = (): void => {
+  Object.assign(process.env, FUSE_SENDER_TEST_ENV);
+};
+export const clearSenderEnv = (): void => {
+  for (const key of Object.keys(FUSE_SENDER_TEST_ENV)) delete process.env[key];
+};
+
+export const makeOrder = (orderNumber: string, overrides: any = {}) => ({
+  id: `uuid-${orderNumber}`,
+  orderNumber,
+  state: 'COMPLETED',
+  documentTypeId: 50,
+  shippingServiceVariantId: 453,
+  customerName: 'Fabrizio Rodriguez Dominguez',
+  customerDniRuc: '61137172',
+  grossTotalPen: { toString: () => '173.44' },
+  createdAt: new Date('2026-11-20T10:00:00Z'),
+  paidAt: new Date('2026-11-20T10:05:00Z'),
+  ...overrides,
+});
+
+export const buildOrders = () => [
+  makeOrder('#1731', { shippingServiceVariantId: 454, customerName: 'Renzo Fabian Huacan Mogrovejo', customerDniRuc: '72471355' }),
+  makeOrder('#1725', { documentTypeId: 49, shippingServiceVariantId: null }),
+  makeOrder('#1726', { documentTypeId: 49, shippingServiceVariantId: null }),
+  makeOrder('#1727'),
+];
+
+export const makePrisma = (orders: any[]) => {
+  const prisma: any = {
+    orderJournal: { findMany: jest.fn().mockResolvedValue(orders) },
+    $executeRaw: jest.fn().mockResolvedValue(1),
+    $queryRaw: jest.fn(),
+  };
+  // Lee de vuelta lo que el último UPDATE persistió (simula SELECT real)
+  prisma.$queryRaw.mockImplementation(async () => {
+    const upd = prisma.$executeRaw.mock.calls[prisma.$executeRaw.mock.calls.length - 1];
+    if (!upd) return [];
+    return [
+      {
+        shipping_carrier: upd[1],
+        shipping_guide_number: upd[2],
+        shipping_security_code: upd[3],
+        shipping_shalom_clave: upd[4],
+        shipping_document_url: upd[5],
+        shipping_emitted_at: new Date('2026-11-21T20:00:00Z'),
+        shipping_emission_source: upd[6],
+        shipping_ose_id: upd[7],
+      },
+    ];
+  });
+  return prisma;
+};
+
+/**
+ * Prisma en forma de ESTADO (no eco): el UPDATE escribe la fila y cada
+ * lectura la devuelve tal cual, como Postgres. Sirve para probar la
+ * CONSERVACIÓN del documento courier (#1731): el PDF de Olva no se puede
+ * volver a descargar, por eso el registro manual jamás debe pisarlo con null.
+ */
+export const makeStatefulPrisma = (orders: any[], initial: Record<string, unknown> = {}) => {
+  const row: any = {
+    shipping_carrier: null,
+    shipping_guide_number: null,
+    shipping_security_code: null,
+    shipping_shalom_clave: null,
+    shipping_document_url: null,
+    shipping_emission_source: null,
+    shipping_ose_id: null,
+    ...initial,
+  };
+  const prisma: any = {
+    orderJournal: { findMany: jest.fn().mockResolvedValue(orders) },
+    // persistGuideRecord → [carrier, guide, security, shalomClave, document, source, oseId, orderId]
+    $executeRaw: jest.fn(async (_tpl: unknown, ...values: any[]) => {
+      [
+        row.shipping_carrier,
+        row.shipping_guide_number,
+        row.shipping_security_code,
+        row.shipping_shalom_clave,
+        row.shipping_document_url,
+        row.shipping_emission_source,
+        row.shipping_ose_id,
+      ] = values;
+      return 1;
+    }),
+    $queryRaw: jest.fn(async () => [
+      { ...row, shipping_emitted_at: new Date('2026-11-24T16:59:45Z') },
+    ]),
+  };
+  return prisma;
+};
+
+export const baseDetails = {
+  street: 'Av Andromeda Oeste 180',
+  reference: 'Condominio Floresta Sur Edif E Dpto 507',
+  addressCard: 'Av Andromeda Oeste 180, Chiclayo, Lambayeque, Perú',
+  city: 'Chiclayo',
+  province: 'Lambayeque',
+  latitude: -12.1695115,
+  longitude: -77.0092996,
+  deliveryType: 'D',
+  receiverPhone: '926713548',
+  receiverEmail: 'matiasrodriguezdominguez@hotmail.com',
+  cargoFlag: '1',
+  polygon: '8317',
+  ubigeoId: '1399',
+};
+
+export const detailsProvider = {
+  getDetails: jest.fn(),
+};
