@@ -1,4 +1,4 @@
-import { modalityCarrier, ShipmentMapperService } from './shipment-mapper.service';
+import { assignCarrier, modalityCarrier, ShipmentMapperService } from './shipment-mapper.service';
 
 describe('modalityCarrier — RT LN (documento 51) es recojo', () => {
   it('no trata un RT LN como envío de courier', () => {
@@ -10,6 +10,28 @@ describe('modalityCarrier — RT LN (documento 51) es recojo', () => {
         shippingTitle: null,
       }),
     ).toBe('recojo');
+  });
+
+  it('cuando un RT (49/51) se cambia operativamente a envío (shipping_override), devuelve courier de envío y no recojo', () => {
+    expect(
+      assignCarrier({
+        orderNumber: 'TK09-1110',
+        documentTypeId: 51,
+        delivery_mode: 'shipping_override',
+        shippingServiceVariantId: null,
+        shippingTitle: null,
+      }),
+    ).toBe('olva');
+
+    expect(
+      modalityCarrier({
+        orderNumber: '#1850',
+        documentTypeId: 49,
+        delivery_mode: 'shipping_override',
+        shippingServiceVariantId: null,
+        shippingTitle: 'RECOJO EN TIENDA',
+      }),
+    ).toBe('olva');
   });
 });
 
