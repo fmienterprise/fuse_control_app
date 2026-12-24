@@ -1,5 +1,6 @@
 import {
   BSALE_DISPATCH_SYNC_COMPLETED,
+  SyncBsaleDispatchesUseCase,
 } from './sync-bsale-dispatches.use-case';
 import { makeHarness, makeOrder, makeShipping } from './sync-bsale-dispatches.harness';
 describe('SyncBsaleDispatchesUseCase (S11)', () => {
@@ -467,5 +468,48 @@ describe('SyncBsaleDispatchesUseCase (S11)', () => {
 
     expect(result.recovered).toBe(1);
     expect(harness.guides.get('order-1')).toBe('DC01-5157');
+  });
+
+  it('T22 dual-write (T4): el reintento de despacho espeja orders con el id del pedido', async () => {
+    const erp = {
+      createDocumentShipping: jest.fn().mockResolvedValue({
+        shippingId: 12055,
+        guideNumber: 5163,
+        guideSerial: 'DC01-5163',
+      }),
+    };
+    const harness = makeHarness({
+      finalFlows: { 'order-1': 'DISPATCHED' },
+      orders: [
+        makeOrder({
+          documentTypeId: 45,
+          bsaleDocumentId: 18207,
+          shipping_guide_number: '106612405',
+          shipping_dispatch_serial: null,
+          shipping_dispatch_retry: true,
+        }),
+      ],
+      erp,
+    });
+    const dualWrite = {
+      syncOrder: jest
+        .fn()
+        .mockResolvedValue({ ok: true, orderAction: 'updated', shipmentAction: 'updated' }),
+    };
+    const useCase = new SyncBsaleDispatchesUseCase(
+      harness.store as any,
+      harness.reader as any,
+      erp as any,
+      dualWrite as any,
+    );
+
+    const result = await useCase.execute();
+
+    expect(result.retried).toBe(1);
+    expect(harness.guides.get('order-1')).toBe('DC01-5163');
+    // El reintento escribe shipping_dispatch_serial/retry en orders_journal y
+    // el espejo orders/order_shipments lo refleja en la misma ruta.
+    expect(dualWrite.syncOrder).toHaveBeenCalledTimes(1);
+    expect(dualWrite.syncOrder).toHaveBeenCalledWith('order-1');
   });
 });

@@ -10,6 +10,7 @@ describe('SalesPollingScheduler (HU-004 — descuentos reales en el poller)', ()
   let scheduler: SalesPollingScheduler;
   let ingest: { execute: jest.Mock };
   let prisma: any;
+  let dualWrite: { syncOrder: jest.Mock };
   const originalFetch = global.fetch;
   const originalEnv: Record<string, string | undefined> = {
     SHOPIFY_SHOP_DOMAIN: process.env.SHOPIFY_SHOP_DOMAIN,
@@ -67,9 +68,15 @@ describe('SalesPollingScheduler (HU-004 — descuentos reales en el poller)', ()
         update: jest.fn().mockResolvedValue({}),
       },
     };
+    dualWrite = {
+      syncOrder: jest
+        .fn()
+        .mockResolvedValue({ ok: true, orderAction: 'updated', shipmentAction: 'updated' }),
+    };
     scheduler = new SalesPollingScheduler(
       ingest as unknown as IngestPaidOrderUseCase,
       prisma as any,
+      dualWrite as any,
     );
 
     process.env.SHOPIFY_SHOP_DOMAIN = 'test-shop.myshopify.com';
@@ -105,6 +112,47 @@ describe('SalesPollingScheduler (HU-004 — descuentos reales en el poller)', ()
       if (value === undefined) delete process.env[key];
       else process.env[key] = value;
     }
+  });
+
+  it('backfill de shopifyCreatedAt → syncOrder del espejo (orders.source_created_at, dual-write T4)', async () => {
+    // Hay 1 fila sin fecha de compra y el backfill de GraphQL la encuentra UNA vez
+    // (las ventanas siguientes ya no la ven: shopifyCreatedAt quedó poblada).
+    prisma.orderJournal.count = jest.fn().mockResolvedValue(1);
+    prisma.orderJournal.updateMany = jest
+      .fn()
+      .mockResolvedValueOnce({ count: 1 })
+      .mockResolvedValue({ count: 0 });
+    prisma.orderJournal.findUnique = jest.fn(async (args: any) =>
+      args?.select ? { id: 'legacy-order-1' } : null,
+    );
+    let backfillServed = false;
+    global.fetch = jest.fn(async (url: any, init?: any) => {
+      const u = String(url);
+      if (u.includes('/admin/oauth/access_token')) {
+        return { ok: true, json: async () => ({ access_token: 'tok-1', expires_in: 3600 }) } as any;
+      }
+      if (u.includes('graphql.json')) {
+        const body = String(init?.body ?? '{}');
+        if (body.includes('GetRecentPaidOrders')) {
+          return {
+            ok: true,
+            json: async () => ({ data: { orders: { nodes: [orderNode] } } }),
+          } as any;
+        }
+        const nodes = backfillServed
+          ? []
+          : [{ id: 'gid://shopify/Order/6190482190', createdAt: '2026-11-10T12:00:00.000Z' }];
+        backfillServed = true;
+        return { ok: true, json: async () => ({ data: { orders: { nodes } } }) } as any;
+      }
+      throw new Error(`Fetch inesperado en el test: ${u}`);
+    }) as any;
+
+    await scheduler.pollRecentOrders();
+
+    expect(prisma.orderJournal.updateMany).toHaveBeenCalled();
+    expect(dualWrite.syncOrder).toHaveBeenCalledTimes(1);
+    expect(dualWrite.syncOrder).toHaveBeenCalledWith('legacy-order-1');
   });
 
   it('pide discountAllocations en el query y pasa el descuento sumado como discountPen', async () => {

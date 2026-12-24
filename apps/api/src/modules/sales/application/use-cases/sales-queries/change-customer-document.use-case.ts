@@ -3,6 +3,7 @@ import {
   Inject,
   Injectable,
   NotFoundException,
+  Optional,
 } from '@nestjs/common';
 import {
   AuthUser,
@@ -13,6 +14,7 @@ import {
   validateCustomerDocument,
 } from '@fuse/shared-types';
 import { SALES_DATA_PORT, SalesDataPort } from '../../ports/sales-data.port';
+import { DualWriteOrdersService } from '../../dual-write-orders.service';
 import { EmitPendingOrdersUseCase } from '../emit-pending-orders.use-case';
 import { bsaleDocRef } from '../../../domain/bsale-doc-ref';
 import { rotateSalesId } from '../../../domain/sales-id-rotation';
@@ -46,6 +48,8 @@ export class ChangeSalesCustomerDocumentUseCase {
     private readonly lookup: SalesOrderLookupService,
     private readonly voidGuard: BsaleVoidGuardService,
     private readonly emitUseCase: EmitPendingOrdersUseCase,
+    /** Fase 2 (T4) — espejo orders/order_shipments (opcional: tests legados sin él). */
+    @Optional() private readonly dualWrite?: DualWriteOrdersService,
   ) {}
 
   async execute(input: {
@@ -176,6 +180,10 @@ export class ChangeSalesCustomerDocumentUseCase {
       }),
     ]);
     const updatedOrder = updated[updated.length - 1];
+
+    // Fase 2 (T4) — dual-write: customerDniRuc/customerDocument*/customerName/
+    // salesId/state/errorCode/reviewContext → orders.
+    await this.dualWrite?.syncOrder(order.id);
 
     try {
       await this.data.auditLog.create({

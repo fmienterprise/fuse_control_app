@@ -7,6 +7,7 @@ describe('resolve-review-order-total (el servidor es el único dueño del total)
   let lookup: any;
   let bsaleErp: any;
   let emit: any;
+  let dualWrite: { syncOrder: jest.Mock };
 
   const order = {
     id: 'ord-1',
@@ -75,12 +76,32 @@ describe('resolve-review-order-total (el servidor es el único dueño del total)
     };
     bsaleErp = { addDocumentComment: jest.fn() };
     emit = { execute: jest.fn() };
+    dualWrite = {
+      syncOrder: jest
+        .fn()
+        .mockResolvedValue({ ok: true, orderAction: 'updated', shipmentAction: 'updated' }),
+    };
     useCase = new ResolveSalesReviewUseCase(
       data as any,
       lookup as any,
       bsaleErp as any,
       emit as any,
+      dualWrite as any,
     );
+  });
+
+  it('dual-write (T4): la resolución persistida espeja orders con el id del pedido', async () => {
+    await useCase.execute({
+      shopifyOrderId: '7001',
+      body: {
+        resolution: 'remove_lines_and_emit',
+        removedLineIds: ['line-b'],
+      } as any,
+    });
+
+    expect(data.orderJournal.update).toHaveBeenCalledTimes(1);
+    expect(dualWrite.syncOrder).toHaveBeenCalledTimes(1);
+    expect(dualWrite.syncOrder).toHaveBeenCalledWith('ord-1');
   });
 
   it.each(['0.01', '99999.99'])(

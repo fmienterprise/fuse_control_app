@@ -58,7 +58,13 @@ export class SyncBsaleDispatchesUseCase {
     /** Fase 2 (T4) — espejo orders/order_shipments (opcional: tests legados sin él). */
     @Optional() private readonly dualWrite?: DualWriteOrdersService,
   ) {
-    this.recovery = new DispatchRecoverySync(this.store, this.reader, this.erp, this.logger);
+    this.recovery = new DispatchRecoverySync(
+      this.store,
+      this.reader,
+      this.erp,
+      this.logger,
+      this.dualWrite,
+    );
   }
 
   async execute(): Promise<SyncBsaleDispatchesResult> {

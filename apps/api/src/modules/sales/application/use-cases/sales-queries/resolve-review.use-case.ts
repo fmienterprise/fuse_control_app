@@ -3,11 +3,13 @@ import {
   Inject,
   Injectable,
   NotFoundException,
+  Optional,
 } from '@nestjs/common';
 import { AuthUser, OrderState } from '@fuse/shared-types';
 import { ERP_PORT } from '../../../../../shared/ports/erp.port';
 import { BsaleErpAdapter } from '../../../../../shared/adapters/bsale/bsale-erp.adapter';
 import { SALES_DATA_PORT, SalesDataPort } from '../../ports/sales-data.port';
+import { DualWriteOrdersService } from '../../dual-write-orders.service';
 import { EmitPendingOrdersUseCase } from '../emit-pending-orders.use-case';
 import { SalesOrderLookupService } from './sales-order-lookup.service';
 import { resolveReviewOrderTotal } from './resolve-review-order-total';
@@ -50,6 +52,8 @@ export class ResolveSalesReviewUseCase {
     private readonly lookup: SalesOrderLookupService,
     @Inject(ERP_PORT) private readonly bsaleErp: BsaleErpAdapter,
     private readonly emitUseCase: EmitPendingOrdersUseCase,
+    /** Fase 2 (T4) — espejo orders/order_shipments (opcional: tests legados sin él). */
+    @Optional() private readonly dualWrite?: DualWriteOrdersService,
   ) {}
 
   async execute(input: { shopifyOrderId: string; body: ResolveSalesReviewBody } & SalesActorInput) {
@@ -77,10 +81,14 @@ export class ResolveSalesReviewUseCase {
       if (body?.confirmedDniRuc) data.customerDniRuc = body.confirmedDniRuc.trim();
       if (body?.confirmedName) data.customerName = body.confirmedName.trim();
 
-      return this.data.orderJournal.update({
+      const updated = await this.data.orderJournal.update({
         where: { id: existing.id },
         data,
       });
+
+      // Fase 2 (T4) — dual-write: identity → orders.state/errorCode/reviewContext.
+      await this.dualWrite?.syncOrder(existing.id);
+      return updated;
     }
 
     const order = await this.lookup.findByAnyIdentifier(shopifyOrderId, true);
@@ -162,6 +170,10 @@ export class ResolveSalesReviewUseCase {
       const results = await this.data.$transaction(ops);
       const updated = results[results.length - 1];
 
+      // Fase 2 (T4) — dual-write: grossTotalPen/state/errorCode/reviewContext
+      // (y líneas removidas) → orders.
+      await this.dualWrite?.syncOrder(order.id);
+
       if (order.bsaleDocumentId) {
         if (bsaleComment) {
           try {
@@ -217,6 +229,10 @@ export class ResolveSalesReviewUseCase {
           },
         },
       });
+
+      // Fase 2 (T4) — dual-write: VALIDATED + errorCode limpio → orders.
+      await this.dualWrite?.syncOrder(order.id);
+
       await writeAudit('STOCK_REVIEW_APPROVED_PHYSICAL', {
         orderNumber: order.orderNumber,
         note,
@@ -240,6 +256,10 @@ export class ResolveSalesReviewUseCase {
           },
         },
       });
+
+      // Fase 2 (T4) — dual-write: FAILED + CANCELLED_NO_STOCK → orders.
+      await this.dualWrite?.syncOrder(order.id);
+
       await writeAudit('STOCK_REVIEW_CANCELLED_NO_STOCK', {
         orderNumber: order.orderNumber,
         note,
@@ -339,6 +359,11 @@ export class ResolveSalesReviewUseCase {
 
       const results = await this.data.$transaction(ops);
       const updated = results[results.length - 1];
+
+      // Fase 2 (T4) — dual-write: state/errorCode/reviewContext (y variantes
+      // reemplazadas) → orders.
+      await this.dualWrite?.syncOrder(order.id);
+
       await writeAudit('STOCK_REVIEW_VARIANT_REPLACED', {
         orderNumber: order.orderNumber,
         replacements: diff,

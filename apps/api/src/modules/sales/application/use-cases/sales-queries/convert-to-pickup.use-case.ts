@@ -3,9 +3,11 @@ import {
   Inject,
   Injectable,
   NotFoundException,
+  Optional,
 } from '@nestjs/common';
 import { AuthUser, OrderState } from '@fuse/shared-types';
 import { SALES_DATA_PORT, SalesDataPort } from '../../ports/sales-data.port';
+import { DualWriteOrdersService } from '../../dual-write-orders.service';
 import { bsaleDocRef } from '../../../domain/bsale-doc-ref';
 import { rotateSalesId } from '../../../domain/sales-id-rotation';
 import { pickupConversionRejection } from '../../../domain/order-conversion.rules';
@@ -33,6 +35,8 @@ export class ConvertSalesOrderToPickupUseCase {
     @Inject(SALES_DATA_PORT) private readonly data: SalesDataPort,
     private readonly lookup: SalesOrderLookupService,
     private readonly voidGuard: BsaleVoidGuardService,
+    /** Fase 2 (T4) — espejo orders/order_shipments (opcional: tests legados sin él). */
+    @Optional() private readonly dualWrite?: DualWriteOrdersService,
   ) {}
 
   async execute(input: {
@@ -157,6 +161,10 @@ export class ConvertSalesOrderToPickupUseCase {
     } catch {
       // Limpieza best-effort de columna SQL plana
     }
+
+    // Fase 2 (T4) — dual-write: documentTypeId/grossTotalPen/salesId/state/
+    // errorCode/reviewContext/shipping_carrier → orders.
+    await this.dualWrite?.syncOrder(order.id);
 
     try {
       await this.data.auditLog.create({

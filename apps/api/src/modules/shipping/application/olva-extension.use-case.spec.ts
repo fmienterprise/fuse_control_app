@@ -56,18 +56,52 @@ describe('OlvaExtensionUseCase — Fase 1: el rótulo PDF va al storage, jamás 
   let fake: ReturnType<typeof makeFakeStorage>;
   let data: ReturnType<typeof makeDataPort>;
   let audit: { write: jest.Mock };
+  let dualWrite: { syncOrder: jest.Mock };
 
   const makeUseCase = (withStorage = true) =>
     new OlvaExtensionUseCase(
       data as any,
       audit as any,
       withStorage ? (fake.storage as any) : (undefined as any),
+      dualWrite as any,
     );
 
   beforeEach(() => {
     fake = makeFakeStorage();
     data = makeDataPort();
     audit = { write: jest.fn().mockResolvedValue(null) };
+    dualWrite = {
+      syncOrder: jest
+        .fn()
+        .mockResolvedValue({ ok: true, orderAction: 'updated', shipmentAction: 'updated' }),
+    };
+  });
+
+  it('dual-write (T4): guía/pin/sucursal/tarifa persistidos → syncOrder del espejo', async () => {
+    const useCase = makeUseCase();
+
+    await useCase.attachGuide(ORDER_NUMBER, {
+      guideNumber: '46001234-26',
+      costPen: 7.5,
+      pickupPin: '7391',
+    });
+
+    expect(dualWrite.syncOrder).toHaveBeenCalledTimes(1);
+    expect(dualWrite.syncOrder).toHaveBeenCalledWith(ORDER_ID);
+  });
+
+  it('dual-write (T4): snapshot de seguimiento persistido → syncOrder del espejo', async () => {
+    const useCase = makeUseCase();
+
+    await useCase.saveTrackingSnapshot(ORDER_NUMBER, {
+      trackingNumber: '46001234-26',
+      status: 'delivered',
+      events: [{ at: '2026-12-01T10:00:00.000Z', description: 'Entregado' }],
+    });
+
+    expect(data.saveTrackingSnapshot).toHaveBeenCalledTimes(1);
+    expect(dualWrite.syncOrder).toHaveBeenCalledTimes(1);
+    expect(dualWrite.syncOrder).toHaveBeenCalledWith(ORDER_ID);
   });
 
   it('persists a shipping-docs reference (never a data: URI) when the extension sends a data: PDF', async () => {
