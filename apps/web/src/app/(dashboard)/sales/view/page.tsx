@@ -1764,7 +1764,7 @@ export default function SalesViewPage() {
   // tanto al cotizar con Olva (Fase 1) como al abrir el diálogo de emisión.
   useEffect(() => {
     if (!order || !shipment) return;
-    if (isOperationalPickup(order.documentTypeId, order.deliveryMode) || shipment.carrier === 'recojo') return;
+    if (isOperationalPickup(order.documentTypeId, order.deliveryMode)) return;
     const persistedCarrier: CarrierChoice | null =
       order.shippingCarrier === 'shalom' || order.shippingCarrier === 'olva'
         ? order.shippingCarrier
@@ -1941,7 +1941,7 @@ export default function SalesViewPage() {
   // a exactamente 1 sede única. Si el destino es ambiguo (ej. varias sedes en la
   // misma ciudad/provincia), se deja vacío para que el operador elija la sucursal exacta.
   useEffect(() => {
-    if (!shipment || shipment.carrier === 'recojo') return;
+    if (!order || !shipment || isOperationalPickup(order.documentTypeId, order.deliveryMode)) return;
     if (shalomSelectedAgencyId && flowDialog !== 'emit-guide') return;
 
     const byId =

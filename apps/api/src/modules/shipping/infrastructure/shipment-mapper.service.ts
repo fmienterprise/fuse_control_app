@@ -9,7 +9,7 @@ import {
 } from '../flow-actions/emission-details.provider';
 import { OLVA_ORIGIN_DISPLAY_LABEL } from '../../../shared/adapters/olva/olva-shipping.adapter';
 import { resolveBsaleAddress } from '../../../shared/adapters/bsale/bsale-address';
-import { isOperationalPickup, isPickupDocumentType } from '../../../shared/utils/bsale-document-type';
+import { isOperationalPickup, isOperationalShipping } from '../../../shared/utils/bsale-document-type';
 
 // Punto de origen oficial: TIENDA FUSE (Almacén Lima Norte · Oficina 3)
 // Calle Manuel Ascencio Segura 307, Los Olivos, Lima 39 (Coordenadas Google Maps)
@@ -918,13 +918,16 @@ export function extractShalomAgencyHint(
 }
 
 /** Modalidad real de Shopify (último recurso de la resolución). */
-export function modalityCarrier(order: CarrierResolutionOrder): CarrierValue {
-  if (isPickupDocumentType(order.documentTypeId)) return 'recojo';
+export function modalityCarrier(
+  order: CarrierResolutionOrder & { delivery_mode?: string | null },
+): CarrierValue {
+  if (isOperationalPickup(order.documentTypeId, order.delivery_mode)) return 'recojo';
+  const overriddenToShipping = isOperationalShipping(order.documentTypeId, order.delivery_mode);
   const title = normalizeAgencyText(order.shippingTitle);
   if (title) {
     if (/\bSHALOM\b/.test(title)) return 'shalom';
     if (/\bOLVA\b/.test(title)) return 'olva';
-    if (/\bRECOJO\b/.test(title)) return 'recojo';
+    if (/\bRECOJO\b/.test(title) && !overriddenToShipping) return 'recojo';
   }
   return order.shippingServiceVariantId === 454 ? 'shalom' : 'olva';
 }
