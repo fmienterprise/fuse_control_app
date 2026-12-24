@@ -9,6 +9,10 @@ import {
 } from '@fuse/shared-types';
 import { IErpPort, ERP_PORT, BsaleSalesDocumentInput } from '../../../../shared/ports/erp.port';
 import {
+  ISalesEmitConfigPort,
+  SALES_EMIT_CONFIG_PORT,
+} from '../../../../shared/ports/sales-emit-config.port';
+import {
   EnvFallbackProfileResolver,
   BsaleEmissionProfile,
   BsaleEmissionProfileResolver,
@@ -445,6 +449,15 @@ export class EmitPendingOrdersUseCase {
     @Optional()
     @Inject(ORDER_DESTINATION_SOURCE)
     private readonly contactSource?: OrderDestinationSource,
+    /**
+     * Configuración de emisión (EMISSION_AUTO_RETRY) resuelta fuera de la
+     * aplicación (G-07): el caso de uso solo consulta el puerto. Va al final
+     * y es opcional solo para construcciones manuales legadas (specs que no
+     * lo pasan); en producción Nest lo resuelve siempre por token y el
+     * arranque falla si el proveedor no está registrado.
+     */
+    @Inject(SALES_EMIT_CONFIG_PORT)
+    private readonly emitConfig?: ISalesEmitConfigPort,
   ) {}
 
   private readonly fallbackProfileResolver = new EnvFallbackProfileResolver();
@@ -949,7 +962,7 @@ export class EmitPendingOrdersUseCase {
     // una configuración/instancia BSale pendiente y llenaba la bandeja de errores.
     // Excepción: el disparo MANUAL (POST /api/sales/emit-pending, ctx.manual) es una
     // acción humana explícita y sí recupera los reintentables de una vez.
-    if (!ctx.manual && process.env.EMISSION_AUTO_RETRY !== 'on') {
+    if (!ctx.manual && !this.emitConfig?.isAutoRetryEnabled()) {
       return 0;
     }
     let recovered = 0;

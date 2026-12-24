@@ -13,6 +13,8 @@ import { BsaleErpAdapter } from '../../shared/adapters/bsale/bsale-erp.adapter';
 import { DefaultBsaleHttpClient } from '../../shared/adapters/bsale/bsale-http.client';
 import { BsaleInstanceMetadataService } from '../../shared/adapters/bsale/bsale-instance-metadata.service';
 import { SHOPIFY_PORT } from '../../shared/ports/shopify.port';
+import { STOCK_SYNC_CONFIG_PORT } from '../../shared/ports/stock-sync-config.port';
+import { EnvStockSyncConfig } from './infrastructure/env-stock-sync-config';
 import {
   ShopifyGraphqlAdapter,
 } from '../../shared/adapters/shopify/shopify-graphql.adapter';
@@ -35,6 +37,12 @@ import { AuthModule } from '../auth/auth.module';
     {
       provide: SYNC_STOCK_REPOSITORIES,
       useClass: PrismaSyncStockRepository,
+    },
+    {
+      // G-07 — BSALE_OFFICE_ID se resuelve en infraestructura, no en la
+      // capa de aplicación del caso de uso de sync de stock.
+      provide: STOCK_SYNC_CONFIG_PORT,
+      useClass: EnvStockSyncConfig,
     },
     {
       provide: ERP_PORT,

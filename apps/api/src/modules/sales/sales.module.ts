@@ -39,6 +39,10 @@ import { ShippingModule } from '../shipping/shipping.module';
 import { PrismaService } from '../../shared/infrastructure/prisma.service';
 import { AuthModule } from '../auth/auth.module';
 import { ERP_PORT } from '../../shared/ports/erp.port';
+import {
+  SALES_EMIT_CONFIG_PORT,
+  EnvSalesEmitConfig,
+} from '../../shared/ports/sales-emit-config.port';
 import { BsaleErpAdapter } from '../../shared/adapters/bsale/bsale-erp.adapter';
 import { DefaultBsaleHttpClient } from '../../shared/adapters/bsale/bsale-http.client';
 import { BsaleInstanceMetadataService } from '../../shared/adapters/bsale/bsale-instance-metadata.service';
@@ -132,6 +136,12 @@ import { BsaleShippingReader } from '../../shared/adapters/bsale/bsale-shipping.
     {
       provide: BsaleErpAdapter,
       useExisting: ERP_PORT,
+    },
+    {
+      // G-07 — EMISSION_AUTO_RETRY se resuelve fuera de la capa de
+      // aplicación del caso de uso de emisión.
+      provide: SALES_EMIT_CONFIG_PORT,
+      useClass: EnvSalesEmitConfig,
     },
     {
       provide: RECONCILIATION_JOURNAL_REPO,

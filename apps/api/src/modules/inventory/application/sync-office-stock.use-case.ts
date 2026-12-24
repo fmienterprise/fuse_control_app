@@ -1,5 +1,9 @@
 import { Inject, Injectable } from '@nestjs/common';
 import { IErpPort, ERP_PORT } from '../../../shared/ports/erp.port';
+import {
+  IStockSyncConfigPort,
+  STOCK_SYNC_CONFIG_PORT,
+} from '../../../shared/ports/stock-sync-config.port';
 import { IShopifyPort, SHOPIFY_PORT } from '../../../shared/ports/shopify.port';
 import { EffectiveStockPolicy, COMMERCIAL_STOCK_CAP } from '../domain/effective-stock-policy';
 import { DeltaCalculator, VariantStockComparison } from '../domain/delta-calculator';
@@ -78,11 +82,14 @@ export class SyncOfficeStockUseCase {
     private readonly repos: SyncStockRepositories,
     private readonly effectiveStockPolicy: EffectiveStockPolicy,
     private readonly deltaCalculator: DeltaCalculator,
+    /** Configuración del ciclo (BSALE_OFFICE_ID) resuelta fuera de la aplicación (G-07). */
+    @Inject(STOCK_SYNC_CONFIG_PORT)
+    private readonly config: IStockSyncConfigPort,
   ) {}
 
   async execute(options: SyncStockOptions): Promise<SyncStockExecutionSummary> {
     const startTime = Date.now();
-    const officeId = options.officeId ?? (Number(process.env.BSALE_OFFICE_ID) || 1);
+    const officeId = options.officeId ?? this.config.getOfficeId();
 
     // 1. Leer existencias disponibles de BSale en la oficina configurada
     const erpStocks = await this.erpPort.fetchOfficeStocks(officeId);

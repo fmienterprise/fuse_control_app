@@ -1,5 +1,6 @@
 import { SyncOfficeStockUseCase, SyncStockRepositories } from './sync-office-stock.use-case';
 import { IErpPort } from '../../../shared/ports/erp.port';
+import { IStockSyncConfigPort } from '../../../shared/ports/stock-sync-config.port';
 import { IShopifyPort } from '../../../shared/ports/shopify.port';
 import { EffectiveStockPolicy } from '../domain/effective-stock-policy';
 import { DeltaCalculator } from '../domain/delta-calculator';
@@ -9,6 +10,7 @@ describe('SyncOfficeStockUseCase (TDD Suite — línea base publicada en Shopify
   let mockErpPort: jest.Mocked<IErpPort>;
   let mockShopifyPort: jest.Mocked<IShopifyPort>;
   let mockRepos: jest.Mocked<SyncStockRepositories>;
+  let mockConfig: jest.Mocked<IStockSyncConfigPort>;
   let policy: EffectiveStockPolicy;
   let deltaCalc: DeltaCalculator;
 
@@ -37,6 +39,10 @@ describe('SyncOfficeStockUseCase (TDD Suite — línea base publicada en Shopify
       getUnfulfilledPaidReservations: jest.fn(),
       saveSnapshots: jest.fn(),
     };
+    // Puerto de configuración (G-07): doble de test con el default histórico.
+    mockConfig = {
+      getOfficeId: jest.fn(() => 1),
+    };
 
     policy = new EffectiveStockPolicy();
     deltaCalc = new DeltaCalculator();
@@ -47,7 +53,37 @@ describe('SyncOfficeStockUseCase (TDD Suite — línea base publicada en Shopify
       mockRepos,
       policy,
       deltaCalc,
+      mockConfig,
     );
+  });
+
+  it('usa la oficina que resuelve el puerto de configuración cuando options no trae officeId', async () => {
+    mockConfig.getOfficeId.mockReturnValue(3);
+    mockErpPort.fetchOfficeStocks.mockResolvedValueOnce([]);
+    givenOneMapping();
+    mockShopifyPort.fetchInventoryQuantities.mockResolvedValueOnce(
+      new Map([[INVENTORY_ITEM_ID, 0]]),
+    );
+
+    const result = await useCase.execute({ mode: 'shadow' });
+
+    expect(mockConfig.getOfficeId).toHaveBeenCalledTimes(1);
+    expect(mockErpPort.fetchOfficeStocks).toHaveBeenCalledWith(3);
+    expect(result.officeId).toBe(3);
+  });
+
+  it('options.officeId tiene prioridad sobre el puerto de configuración', async () => {
+    mockErpPort.fetchOfficeStocks.mockResolvedValueOnce([]);
+    givenOneMapping();
+    mockShopifyPort.fetchInventoryQuantities.mockResolvedValueOnce(
+      new Map([[INVENTORY_ITEM_ID, 0]]),
+    );
+
+    const result = await useCase.execute({ mode: 'shadow', officeId: 7 });
+
+    expect(mockErpPort.fetchOfficeStocks).toHaveBeenCalledWith(7);
+    expect(mockConfig.getOfficeId).not.toHaveBeenCalled();
+    expect(result.officeId).toBe(7);
   });
 
   function givenOneMapping(inventoryItemId: string | null = INVENTORY_ITEM_ID): void {

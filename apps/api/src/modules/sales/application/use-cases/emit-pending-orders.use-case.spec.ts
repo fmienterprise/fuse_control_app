@@ -5,6 +5,7 @@ import {
   EmissionOrder,
 } from './emit-pending-orders.use-case';
 import { IErpPort } from '../../../../shared/ports/erp.port';
+import { ISalesEmitConfigPort } from '../../../../shared/ports/sales-emit-config.port';
 import {
   BsaleEmissionProfile,
   BsaleEmissionProfileResolver,
@@ -47,6 +48,7 @@ describe('EmitPendingOrdersUseCase (TDD Suite — HU-004 emisión automática BS
   let mockRepo: jest.Mocked<IEmissionJournalRepository>;
   let mockErp: jest.Mocked<IErpPort>;
   let mockAudit: jest.Mocked<AuditLogWriter>;
+  let mockEmitConfig: jest.Mocked<ISalesEmitConfigPort>;
   let orders: EmissionOrder[];
 
   const PROFILE_ENV_KEYS = [
@@ -144,12 +146,19 @@ describe('EmitPendingOrdersUseCase (TDD Suite — HU-004 emisión automática BS
     mockAudit = {
       write: jest.fn().mockResolvedValue({ id: 'audit-1' }),
     } as any;
+    // Puerto de configuración (G-07): doble con el default histórico (apagado).
+    mockEmitConfig = {
+      isAutoRetryEnabled: jest.fn(() => false),
+    };
     wireInMemoryRepo();
     useCase = new EmitPendingOrdersUseCase(
       mockErp,
       mockRepo,
       mockAudit,
       resolverOf(DEMO_PROFILE),
+      undefined,
+      undefined,
+      mockEmitConfig,
     );
   });
 
@@ -397,6 +406,9 @@ describe('EmitPendingOrdersUseCase (TDD Suite — HU-004 emisión automática BS
       mockRepo,
       mockAudit,
       resolverOf(PRODUCTION_PROFILE),
+      undefined,
+      undefined,
+      mockEmitConfig,
     );
     orders[0].documentTypeId = 50;
 
@@ -421,6 +433,9 @@ describe('EmitPendingOrdersUseCase (TDD Suite — HU-004 emisión automática BS
       mockRepo,
       mockAudit,
       resolverOf(PRODUCTION_PROFILE),
+      undefined,
+      undefined,
+      mockEmitConfig,
     );
     orders[0].documentTypeId = 49;
     orders[0].shippingServiceVariantId = null;
@@ -436,11 +451,11 @@ describe('EmitPendingOrdersUseCase (TDD Suite — HU-004 emisión automática BS
   describe('Auto-recuperación acotada de REVIEW_REQUIRED', () => {
     beforeEach(() => {
       // La feature está puertada por EMISSION_AUTO_RETRY (default off en el
-      // runtime; aquí se enciende SOLO dentro de estas pruebas unitarias).
-      process.env.EMISSION_AUTO_RETRY = 'on';
+      // runtime; aquí el doble del puerto se enciende SOLO en estas pruebas).
+      mockEmitConfig.isAutoRetryEnabled.mockReturnValue(true);
     });
     afterEach(() => {
-      delete process.env.EMISSION_AUTO_RETRY;
+      mockEmitConfig.isAutoRetryEnabled.mockReturnValue(false);
     });
 
     it('recupera órdenes con fallo sistémico (BSALE_HTTP_ERROR) y las emite en la misma corrida', async () => {
@@ -527,7 +542,7 @@ describe('EmitPendingOrdersUseCase (TDD Suite — HU-004 emisión automática BS
   describe('Disparo manual de emit-pending (auto-retry apagado)', () => {
     beforeEach(() => {
       // Decisión del usuario: EMISSION_AUTO_RETRY queda PAUSADO (apagado).
-      delete process.env.EMISSION_AUTO_RETRY;
+      mockEmitConfig.isAutoRetryEnabled.mockReturnValue(false);
     });
 
     it('recupera REVIEW_REQUIRED reintentables cuando el humano dispara emit-pending', async () => {
@@ -567,6 +582,27 @@ describe('EmitPendingOrdersUseCase (TDD Suite — HU-004 emisión automática BS
       expect(mockRepo.saveState).not.toHaveBeenCalled();
       expect(mockErp.emitSalesDocument).not.toHaveBeenCalled();
     });
+
+    it('construcción legacy sin el puerto inyectado mantiene el auto-retry apagado (default histórico)', async () => {
+      // Especs que construyen el caso de uso a mano sin pasar el puerto:
+      // el guard debe comportarse como EMISSION_AUTO_RETRY ausente (apagado).
+      useCase = new EmitPendingOrdersUseCase(
+        mockErp,
+        mockRepo,
+        mockAudit,
+        resolverOf(DEMO_PROFILE),
+      );
+      orders[0].state = OrderState.REVIEW_REQUIRED;
+      orders[0].errorCode = 'BSALE_HTTP_ERROR_400';
+      orders[0].reviewContext = { autoRetryAttempts: 0 };
+      mockRepo.findReviewRequired.mockResolvedValue([orders[0]]);
+
+      const result = await useCase.execute({ actorRole: 'Sistema' });
+
+      expect(result.recovered).toBe(0);
+      expect(mockRepo.findReviewRequired).not.toHaveBeenCalled();
+      expect(mockRepo.saveState).not.toHaveBeenCalled();
+    });
   });
 
   it('aborta la corrida sin tocar estados cuando BSale responde 401 (fallo sistémico)', async () => {
@@ -595,6 +631,7 @@ describe('EmitPendingOrdersUseCase — retención por contracargo (HU-007 CA-5)'
   let mockRepo: jest.Mocked<IEmissionJournalRepository>;
   let mockErp: jest.Mocked<IErpPort>;
   let mockAudit: jest.Mocked<AuditLogWriter>;
+  let mockEmitConfig: jest.Mocked<ISalesEmitConfigPort>;
   let orders: EmissionOrder[];
 
   const actor = { userId: 'user-uuid-1', actorRole: 'Ow', ipAddress: '127.0.0.1' };
@@ -651,6 +688,10 @@ describe('EmitPendingOrdersUseCase — retención por contracargo (HU-007 CA-5)'
       readClientNote: jest.fn(),
     };
     mockAudit = { write: jest.fn().mockResolvedValue({ id: 'audit-1' }) } as any;
+    // Puerto de configuración (G-07): doble con el default histórico (apagado).
+    mockEmitConfig = {
+      isAutoRetryEnabled: jest.fn(() => false),
+    };
     mockRepo.saveState.mockImplementation(async (orderId, state, patch) => {
       const order = orders.find((o) => o.id === orderId);
       if (!order) return;
@@ -662,6 +703,9 @@ describe('EmitPendingOrdersUseCase — retención por contracargo (HU-007 CA-5)'
       mockRepo,
       mockAudit,
       { resolve: async () => PRODUCTION_PROFILE },
+      undefined,
+      undefined,
+      mockEmitConfig,
     );
   });
 
