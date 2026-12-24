@@ -231,11 +231,82 @@ describe('POST /shipping/quote — cotizador oficial de Olva (T28)', () => {
     expect(res.suggestedLabel).toContain('PUENTE PIEDRA');
   });
 
-  it('courier distinta de Olva → 400 honesto (no se finge un cotizador Shalom)', async () => {
+  it('courier sin cotizador expuesto → 400 honesto (la tarifa jamás se finge)', async () => {
     const { controller } = makeController();
     fetchSpy = jest.spyOn(global, 'fetch');
 
-    await expect(controller.quote({ carrier: 'shalom' })).rejects.toThrow(/OLVA/i);
+    await expect(controller.quote({ carrier: 'dhl' })).rejects.toThrow(/OLVA/i);
     expect(fetchSpy).not.toHaveBeenCalled();
+  });
+});
+
+/**
+ * F5 hallazgo #2 — POST /shipping/quote con carrier='shalom' sirve la
+ * tarifa oficial de `domain/courier-tariffs` (bulto+zona): la misma tabla
+ * que posee el backend, sin red y sin monto inventado. El badge de
+ * cotización del front (sales/view/page.tsx) muestra EXACTAMENTE este
+ * `tariffPen` — los números del badge no cambian.
+ */
+describe('POST /shipping/quote — tarifa oficial Shalom desde courier-tariffs (F5 hallazgo #2)', () => {
+  let fetchSpy: jest.SpyInstance;
+
+  afterEach(() => {
+    fetchSpy?.mockRestore();
+  });
+
+  it('responde el contrato {success, carrier, tariffPen, bulto, zona} sin llamar al cotizador de Olva', async () => {
+    const { controller } = makeController();
+    fetchSpy = jest.spyOn(global, 'fetch');
+
+    const res = await controller.quote({ carrier: 'shalom', bulto: 'caja_xs', zona: 'lima' });
+
+    expect(res).toEqual({
+      success: true,
+      carrier: 'shalom',
+      tariffPen: 'S/ 12.00',
+      bulto: 'caja_xs',
+      zona: 'lima',
+    });
+    expect(fetchSpy).not.toHaveBeenCalled();
+  });
+
+  it('fija la tarifa de cada bulto Shalom (los números del badge no cambian)', async () => {
+    const { controller } = makeController();
+
+    await expect(
+      controller.quote({ carrier: 'shalom', bulto: 'sobre', zona: 'lima' }),
+    ).resolves.toEqual(expect.objectContaining({ tariffPen: 'S/ 8.00' }));
+    await expect(
+      controller.quote({ carrier: 'shalom', bulto: 'caja_s', zona: 'provincia' }),
+    ).resolves.toEqual(expect.objectContaining({ tariffPen: 'S/ 13.00 – 18.00' }));
+    await expect(
+      controller.quote({ carrier: 'shalom', bulto: 'caja_m', zona: 'lima' }),
+    ).resolves.toEqual(expect.objectContaining({ tariffPen: 'S/ 18.00 – 25.00' }));
+    // Shalom no tiene dimensión de zona: la fila es igual en ambas zonas
+    await expect(
+      controller.quote({ carrier: 'shalom', bulto: 'caja_xs', zona: 'provincia' }),
+    ).resolves.toEqual(expect.objectContaining({ tariffPen: 'S/ 12.00' }));
+  });
+
+  it('bulto desconocido o faltante → 400 honesto con el listado de bultos oficiales', async () => {
+    const { controller } = makeController();
+
+    await expect(
+      controller.quote({ carrier: 'shalom', bulto: 'paquete', zona: 'lima' }),
+    ).rejects.toThrow(/bulto inválido para shalom/);
+    await expect(controller.quote({ carrier: 'shalom', zona: 'lima' })).rejects.toThrow(
+      /bulto inválido para shalom/,
+    );
+  });
+
+  it('zona faltante o inválida → 400 honesto', async () => {
+    const { controller } = makeController();
+
+    await expect(controller.quote({ carrier: 'shalom', bulto: 'caja_xs' })).rejects.toThrow(
+      /zona inválida/,
+    );
+    await expect(
+      controller.quote({ carrier: 'shalom', bulto: 'caja_xs', zona: 'narnia' }),
+    ).rejects.toThrow(/zona inválida/);
   });
 });

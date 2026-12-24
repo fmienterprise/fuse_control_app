@@ -5,6 +5,7 @@ import {
 } from '../../../shared/adapters/olva/olva-official-quote';
 import { resolveUbigeoFromCatalog } from '../../../shared/adapters/olva/olva-registry.client';
 import { quoteCarrierNotExposedMessage } from '../domain/carrier-switch';
+import { officialTariff, SHALOM_TARIFFS } from '../domain/courier-tariffs';
 import { OLVA_REGISTRY_PORT, OlvaRegistryPort } from './ports/courier-clients.port';
 
 export interface QuoteRequestBody {
@@ -22,6 +23,9 @@ export interface QuoteRequestBody {
   officeId?: string;
   shipmentType?: '1' | '2';
   partnerRate?: boolean;
+  /** F5 hallazgo #2 — solo para carrier='shalom': bulto/zona de la tarifa oficial. */
+  bulto?: string;
+  zona?: string;
 }
 
 /**
@@ -38,6 +42,10 @@ export interface QuoteRequestBody {
  *   sustituye por una tarifa interna.
  * · Si la courier no responde → 502 con su error VERBATIM: la cotización
  *   queda pendiente, no inventada.
+ * · F5 hallazgo #2: con `carrier='shalom'` devuelve la tarifa oficial de
+ *   `domain/courier-tariffs` (bulto+zona, sin red y sin monto inventado);
+ *   bulto/zona desconocidos → 400 honesto. Couriers sin cotizador
+ *   expuesto → 400 con su mensaje (nunca se finge una tarifa).
  */
 @Injectable()
 export class QuoteOlvaUseCase {
@@ -45,6 +53,27 @@ export class QuoteOlvaUseCase {
 
   async execute(body: QuoteRequestBody) {
     const carrier = String(body?.carrier ?? 'olva').trim().toLowerCase();
+
+    // F5 hallazgo #2 — Shalom: la tarifa oficial sale de domain/courier-tariffs
+    // (misma tabla que posee el backend y que confirma confirm-quote); sin red,
+    // sin cotizador de por medio y jamás un monto inventado.
+    if (carrier === 'shalom') {
+      const bulto = String(body?.bulto ?? '').trim();
+      const zona = String(body?.zona ?? '').trim();
+      const tariffPen = officialTariff('shalom', bulto, zona);
+      if (tariffPen === null) {
+        throw new BadRequestException(
+          `bulto inválido para shalom: use ${Object.keys(SHALOM_TARIFFS)
+            .map((b) => `'${b}'`)
+            .join(', ')}.`,
+        );
+      }
+      if (zona !== 'lima' && zona !== 'provincia') {
+        throw new BadRequestException("zona inválida: use 'lima' o 'provincia'.");
+      }
+      return { success: true, carrier: 'shalom', tariffPen, bulto, zona };
+    }
+
     if (carrier !== 'olva') {
       throw new BadRequestException(quoteCarrierNotExposedMessage(carrier));
     }

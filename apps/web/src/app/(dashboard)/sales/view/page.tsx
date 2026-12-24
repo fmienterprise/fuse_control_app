@@ -295,6 +295,12 @@ interface OrderRecord {
   deliveryChoiceConflict?: boolean;
   deliveryBranchFound?: boolean | null;
   deliveryAddress2Raw?: string | null;
+  /** F5 hallazgo #3 — pago del flete resuelto por el BACKEND en
+   * `shipping/domain/free-shipping` (umbral de envío gratis incluido) y
+   * expuesto por GET /api/sales/orders y GET /api/sales/orders/:id. */
+  shippingPaymentMode?: 'PREPAID' | 'DESTINATION';
+  isFreeShipping?: boolean;
+  paidShippingAmountPen?: number;
 }
 
 interface TimelineEvent {
@@ -417,36 +423,13 @@ const OLVA_PACKAGES: Array<{
   { id: 'custom', label: 'Medidas personalizadas', note: 'Largo · Ancho · Alto · Peso', shipmentType: '2', weightKg: 1, lengthCm: 25, widthCm: 16, heightCm: 15, bultoFallback: 'caja_s' },
 ];
 
-// Tarifas oficiales — analisis/flujos-envios-recojos-tarifas.md §4 (números reales de la tabla).
-const SHALOM_TARIFFS: Record<BultoId, string> = {
-  sobre: 'S/ 8.00', // Sobre A4 / XXS ~1 kg
-  caja_xs: 'S/ 12.00', // Paquete S hasta 2 kg
-  caja_s: 'S/ 13.00 – 18.00', // Paquete M hasta 5 kg
-  caja_m: 'S/ 18.00 – 25.00', // Paquete L hasta 10 kg
-};
-
-const OLVA_TARIFFS: Record<'sobre' | 'caja_xs' | 'caja_s', { lima: string; provincia: string }> = {
-  // Pequeño / Mediano / Grande — zona Lima / Callao y provincia (cercana–lejana)
-  sobre: { lima: 'S/ 9.90', provincia: 'S/ 12.00 – 20.00' },
-  caja_xs: { lima: 'S/ 13.00 – 16.00', provincia: 'S/ 18.00 – 28.00' },
-  caja_s: { lima: 'S/ 18.00 – 22.00', provincia: 'S/ 25.00 – 35.00' },
-};
+// F5 hallazgo #2 — las tarifas Shalom/Olva ya NO viven en el front: las
+// posee el backend (apps/api …/shipping/domain/courier-tariffs) y este
+// page solo MUESTRA lo que devuelve POST /api/shipping/quote; el navegador
+// envía únicamente courier/bulto/zona, jamás un monto calculado.
 
 interface QuoteResult {
   amount: string;
-}
-
-/**
- * Cotización REAL: courier + tipo de bulto + zona → tarifas oficiales de la §4.
- * Shalom: tabla agencia→agencia desde Lima (varía por destino, sin tabla por zona).
- * Olva: tabla por zona (Lima/Callao y provincia cercana–lejana combinada).
- */
-function quoteFreight(carrier: CarrierChoice, bulto: BultoId, zona: ZonaId): QuoteResult {
-  if (carrier === 'shalom') {
-    return { amount: SHALOM_TARIFFS[bulto] };
-  }
-  const row = OLVA_TARIFFS[bulto as 'sobre' | 'caja_xs' | 'caja_s'];
-  return { amount: row ? row[zona] : '—' };
 }
 
 /**
@@ -1235,6 +1218,9 @@ export default function SalesViewPage() {
   const olvaManualOfficeRef = useRef<string | null>(null);
   const [olvaLiveAmountPen, setOlvaLiveAmountPen] = useState<number | null>(null);
   const [olvaQuoteLoading, setOlvaQuoteLoading] = useState(false);
+  // F5 hallazgo #2 — tarifa Shalom devuelta por el backend (jamás calculada aquí)
+  const [shalomTariffPen, setShalomTariffPen] = useState<string | null>(null);
+  const [shalomQuoteLoading, setShalomQuoteLoading] = useState(false);
   const [quoteDeliveryAddress, setQuoteDeliveryAddress] = useState('');
   const olvaManualUbigeoRef = useRef(false);
   // Confirmación antifallos de agencia origen y destino Shalom antes de emitir guía
@@ -1814,29 +1800,22 @@ export default function SalesViewPage() {
     };
   }, [flowDialog, order, shipment, courierChoice, quoteDeliveryAddress]);
 
-  // Auto-selección de modalidad de pago del flete según si el pedido ya incluye pago de envío
+  // Auto-selección de modalidad de pago del flete: la decide el BACKEND
+  // (F5 hallazgo #3 — umbral de envío gratis en
+  // `apps/api …/shipping/domain/free-shipping`). El navegador solo aplica el
+  // modo que la API devolvió; jamás vuelve a calcular el umbral de S/ 500.
   useEffect(() => {
     if (!order?.id || isOperationalPickup(order.documentTypeId, order.deliveryMode)) return;
     if (shippingPaymentModeManualRef.current === order.id) return;
-    const allLines = order.lines || [];
-    const shipLines = allLines.filter((l) => l.isShippingService);
-    const lineNet = (l: OrderLineItem) =>
-      Math.max(
-        0,
-        Number(l.unitPricePen ?? l.shopifyUnitPricePen ?? 0) * Number(l.quantity ?? 1) -
-          Number((l as { allocatedDiscountPen?: number | string | null }).allocatedDiscountPen ?? 0),
-      );
-    const paidAmt = shipLines.reduce((acc, l) => acc + lineNet(l), 0);
-    const orderGrossPen = Number(order.grossTotalPen ?? 0);
-    const qualifiesFreeShipping = shipLines.length > 0 && paidAmt === 0 && orderGrossPen >= 500;
-    if (paidAmt > 0 || qualifiesFreeShipping) {
-      // Línea de envío pagada (> 0) o envío gratis real (S/ 0.00 con pedido >= S/ 500.00):
-      // la tienda absorbe el flete; nunca se cobra en destino/agencia.
+    if (order.shippingPaymentMode === 'PREPAID') {
+      // Flete ya cobrado en la venta o envío gratis real: la tienda absorbe
+      // el flete; nunca se cobra en destino/agencia.
       setShippingPaymentMode('PREPAID');
     } else {
-      // Sin línea de pago de envío o S/ 0.00 en pedido < S/ 500.00 (p. ej. PAGAR EN AGENCIA):
-      // el flete lo paga el destinatario en destino/agencia. Nunca inferirlo de
-      // grossTotal - productos (esa diferencia no es pago de flete).
+      // Sin línea de pago de envío o S/ 0.00 por debajo del umbral (p. ej.
+      // PAGAR EN AGENCIA): el flete lo paga el destinatario en destino/agencia.
+      // Nunca inferirlo de grossTotal - productos (esa diferencia no es pago
+      // de flete).
       setShippingPaymentMode('DESTINATION');
     }
   }, [order]);
@@ -2890,7 +2869,42 @@ export default function SalesViewPage() {
   const effectiveBulto: BultoId = bultoOptions.some((b) => b.id === bultoChoice)
     ? bultoChoice
     : 'caja_xs';
-  const staticQuote = quoteFreight(envioCarrier, effectiveBulto, effectiveZona);
+
+  // F5 hallazgo #2 — tarifa Shalom desde el BACKEND (POST /api/shipping/quote
+  // → domain/courier-tariffs): el navegador solo envía courier/bulto/zona y
+  // muestra el valor que la API devuelve (mismos números de siempre).
+  useEffect(() => {
+    if (!order || isOperationalPickup(order.documentTypeId, order.deliveryMode)) return;
+    if (envioCarrier !== 'shalom') {
+      setShalomTariffPen(null);
+      setShalomQuoteLoading(false);
+      return;
+    }
+    let cancelled = false;
+    setShalomQuoteLoading(true);
+    fetch('/api/shipping/quote', {
+      method: 'POST',
+      credentials: 'include',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ carrier: 'shalom', bulto: effectiveBulto, zona: effectiveZona }),
+    })
+      .then((res) => (res.ok ? res.json() : null))
+      .then((data) => {
+        if (cancelled) return;
+        const tariff = String(data?.tariffPen ?? '').trim();
+        setShalomTariffPen(tariff || null);
+      })
+      .catch(() => {
+        if (!cancelled) setShalomTariffPen(null);
+      })
+      .finally(() => {
+        if (!cancelled) setShalomQuoteLoading(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [order, envioCarrier, effectiveBulto, effectiveZona]);
+
   const quote: QuoteResult =
     envioCarrier === 'olva'
       ? olvaLiveAmountPen !== null
@@ -2902,7 +2916,11 @@ export default function SalesViewPage() {
             : !olvaSelectedUbigeoId
               ? { amount: 'Selecciona distrito' }
               : { amount: 'No disponible' }
-      : staticQuote;
+      : shalomTariffPen !== null
+        ? { amount: shalomTariffPen }
+        : shalomQuoteLoading
+          ? { amount: 'Cotizando…' }
+          : { amount: 'No disponible' };
 
   // Ficha del envío: la cotización CONFIRMADA manda; sin confirmar se muestra
   // la vigente en pantalla. Siempre del courier elegido y de la calculadora
@@ -3290,12 +3308,12 @@ export default function SalesViewPage() {
 
   const confirmQuoteAction = () => {
     if (isRecojo) {
-      // Recojo: flete S/ 0.00, sin courier (la modalidad 49 no tiene paquetería)
+      // Recojo: flete S/ 0.00, sin courier (la modalidad 49 no tiene paquetería).
+      // F5 hallazgo #2 — sin monto: el servidor deriva el flete S/ 0.00.
       void runFlowAction('confirm-quote', {
         courier: 'recojo',
         bulto: 'recojo',
         zona: effectiveZona,
-        tariffPen: 'S/ 0.00',
       });
       return;
     }
@@ -3308,11 +3326,12 @@ export default function SalesViewPage() {
       envioCarrier === 'olva' && olvaDeliveryType === 'O'
         ? olvaOffices.find((o) => o.officeId === olvaSelectedOfficeId) ?? null
         : null;
+    // F5 hallazgo #2 — el navegador envía SOLO la elección (courier/bulto/zona);
+    // la tarifa la deriva y valida el servidor en confirm-quote.
     void runFlowAction('confirm-quote', {
       courier: envioCarrier,
       bulto: effectiveBulto,
       zona: effectiveZona,
-      tariffPen: quote.amount,
       deliveryAddress: quoteDeliveryAddress.trim(),
       ...(envioCarrier === 'olva'
         ? {
@@ -3524,19 +3543,20 @@ export default function SalesViewPage() {
   );
   // Sin línea de envío explícita no hay pago de flete que inferir:
   // grossTotal - productos nunca cuenta como flete pagado.
-  const effectivePaidShippingAmountPen =
-    shippingLines.length > 0 ? paidShippingLinesAmountPen : 0;
   const hasShippingPaymentInfo = shippingLines.length > 0;
+  // F5 hallazgo #3 — el BACKEND decide el pago del flete: estos tres campos
+  // los calcula GET /api/sales/orders (y /:id) con el dominio
+  // `shipping/domain/free-shipping` — umbral de S/ 500 incluido — y aquí solo
+  // se muestran. El navegador jamás vuelve a aplicar el umbral: una línea a
+  // S/ 0.00 por debajo de S/ 500.00 sigue siendo "PAGAR EN AGENCIA" (pago en
+  // destino, no envío gratis) porque así lo resolvió el servidor.
+  const effectivePaidShippingAmountPen = Number(order?.paidShippingAmountPen ?? 0);
   const isShippingAlreadyPaid = hasShippingPaymentInfo && effectivePaidShippingAmountPen > 0;
-  // Línea de envío presente a S/ 0.00 solo es envío gratis cuando el pedido
-  // califica (>= S/ 500.00 en Shopify). Por debajo de S/ 500.00, una línea a
-  // S/ 0.00 corresponde a "PAGAR EN AGENCIA" (pago en destino, no envío gratis).
-  const orderGrossTotalPen = Number(order?.grossTotalPen ?? 0);
-  const isFreeShipping =
-    hasShippingPaymentInfo && effectivePaidShippingAmountPen === 0 && orderGrossTotalPen >= 500;
-  const effectiveShippingPaymentMode: 'PREPAID' | 'DESTINATION' = isShippingAlreadyPaid || isFreeShipping
-    ? 'PREPAID'
-    : shippingPaymentMode;
+  const isFreeShipping = order?.isFreeShipping === true;
+  const effectiveShippingPaymentMode: 'PREPAID' | 'DESTINATION' =
+    isShippingAlreadyPaid || isFreeShipping || order?.shippingPaymentMode === 'PREPAID'
+      ? 'PREPAID'
+      : shippingPaymentMode;
   const shippingPaymentStatus = isRecojo
     ? 'No aplica · recojo en tienda'
     : isShippingAlreadyPaid

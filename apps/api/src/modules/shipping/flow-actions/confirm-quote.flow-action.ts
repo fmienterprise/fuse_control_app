@@ -8,6 +8,13 @@ import {
   loadSalesFlowOrder,
   SALES_FLOW_STATES,
 } from './sales-flow-persistence';
+import {
+  OLVA_TARIFFS,
+  RECOJO_TARIFF,
+  SHALOM_TARIFFS,
+  officialTariff,
+  officialTariffsFor,
+} from '../domain/courier-tariffs';
 
 /** Cuerpo de POST /api/sales/orders/:orderId/confirm-quote (T15). */
 export interface ConfirmQuoteInput {
@@ -34,6 +41,8 @@ export interface ConfirmQuoteResult {
 
 const VALID_CARRIERS = new Set(['shalom', 'olva', 'recojo']);
 const VALID_ZONAS = new Set(['lima', 'provincia']);
+/** Un valor con guion («S/ 13.00 – 18.00», «S/ 9-12») es un RANGO, no un monto. */
+const TARIFF_RANGE_RE = /[-–—]/;
 
 /**
  * POST /api/sales/orders/:orderId/confirm-quote
@@ -61,7 +70,7 @@ export class ConfirmQuoteFlowAction {
     const courier = String(body?.courier ?? '').trim().toLowerCase();
     const bulto = String(body?.bulto ?? '').trim();
     const zona = String(body?.zona ?? '').trim();
-    const tariffPen = String(body?.tariffPen ?? '').trim();
+    let tariffPen = String(body?.tariffPen ?? '').trim();
     const deliveryAddress = String(body?.deliveryAddress ?? '').trim();
     const olvaDeliveryType =
       courier === 'olva' && (body?.olvaDeliveryType === 'O' || body?.olvaDeliveryType === 'D')
@@ -80,9 +89,6 @@ export class ConfirmQuoteFlowAction {
     if (!VALID_ZONAS.has(zona)) {
       throw new BadRequestException("zona inválida: use 'lima' o 'provincia'.");
     }
-    if (!tariffPen) {
-      throw new BadRequestException('tariffPen es obligatorio para confirmar la cotización.');
-    }
 
     const isRecojo = isOperationalPickup(order.documentTypeId, order.delivery_mode);
     if (isRecojo && courier !== 'recojo') {
@@ -99,6 +105,42 @@ export class ConfirmQuoteFlowAction {
       throw new BadRequestException(
         'olvaOfficeId es obligatorio para confirmar una cotización Olva a Tienda/Agente.',
       );
+    }
+
+    // F5 hallazgo #2 — la tarifa la posee el backend: se deriva de
+    // domain/courier-tariffs (recojo → S/ 0.00); sin `tariffPen` en el body
+    // (el front ya no envía montos) manda el valor del servidor. El valor
+    // del cliente solo se acepta si es la tarifa oficial exacta o una tarifa
+    // oficial publicada del mismo courier/bulto; un monto plano alterado se
+    // ignora y gana el del servidor (nunca se confía en el dinero del
+    // cliente — precedente resolve-review) y un rango no oficial se
+    // rechaza con BadRequest honesto.
+    const serverTariff =
+      courier === 'recojo' ? RECOJO_TARIFF : officialTariff(courier, bulto, zona);
+    if (serverTariff === null) {
+      const validBultos =
+        courier === 'shalom' ? Object.keys(SHALOM_TARIFFS) : Object.keys(OLVA_TARIFFS);
+      throw new BadRequestException(
+        `bulto inválido para ${courier}: use ${validBultos.map((b) => `'${b}'`).join(', ')}.`,
+      );
+    }
+    if (!tariffPen) {
+      tariffPen = serverTariff;
+    } else if (tariffPen !== serverTariff) {
+      if (TARIFF_RANGE_RE.test(tariffPen)) {
+        const officialValues =
+          courier === 'recojo' ? [RECOJO_TARIFF] : officialTariffsFor(courier, bulto);
+        if (!officialValues.includes(tariffPen)) {
+          throw new BadRequestException(
+            `tariffPen inválido: «${tariffPen}» no es una tarifa oficial de ${courier} para ${bulto}; use ${officialValues
+              .map((v) => `'${v}'`)
+              .join(' o ')}.`,
+          );
+        }
+        // Rango oficial publicado del mismo courier/bulto: se conserva tal cual.
+      } else {
+        tariffPen = serverTariff;
+      }
     }
 
     const officeAddressFallback =
