@@ -81,6 +81,10 @@ function getProductInitials(productName: string | null | undefined): string {
   return `${words[0][0] || ''}${words[1][0] || ''}`.toUpperCase();
 }
 
+// F5 hallazgo #1: estas funciones SOLO previsualizan en pantalla (cabecera,
+// botón, comentario de BSale y bruto por línea). El request jamás envía el
+// total: el servidor lo recalcula, persiste y devuelve; el monto que se
+// muestra al emitir es el que responde la API.
 function computeLineGrossPen(line: ReviewOrderLine): number {
   const unitPrice = Number(line.shopifyUnitPricePen ?? 0);
   const qty = Number(line.quantity ?? 0);
@@ -478,10 +482,6 @@ export default function SalesReviewPage() {
       }
     }
 
-    const recalculatedTotalPen =
-      resolution === 'remove_lines_and_emit'
-        ? computeRecalculatedOrderTotalPen(order, removedMap).toFixed(2)
-        : undefined;
     const bsaleComment =
       resolution === 'remove_lines_and_emit'
         ? buildStockRemovalBsaleComment(order, removedLines, stockNotes[order.shopifyOrderId])
@@ -501,17 +501,25 @@ export default function SalesReviewPage() {
           ...(resolution === 'remove_lines_and_emit'
             ? {
                 removedLineIds: removedLines.map((l) => l.id),
-                recalculatedTotalPen,
                 bsaleComment,
               }
             : {}),
         }),
       });
       if (res.ok) {
+        // F5 hallazgo #1: el total mostrado es el que calculó y devolvió el
+        // servidor (el navegador no envía ni decide el monto persistido).
+        const updatedOrder = await res.json().catch(() => null);
+        const serverTotalPen = Number(updatedOrder?.grossTotalPen);
+        const serverTotalText = Number.isFinite(serverTotalPen)
+          ? serverTotalPen.toFixed(2)
+          : null;
         const msgByRes = {
           approve_physical_stock: `${order.orderNumber} aprobada con stock físico confirmado (quedó lista para emitirse en BSale).`,
           replace_variant: `${order.orderNumber} actualizada con el cambio de talla o prenda (quedó lista para emitirse en BSale).`,
-          remove_lines_and_emit: `${order.orderNumber} actualizada: total recalculado a S/ ${recalculatedTotalPen} y lista para emitir a BSale con comentario.`,
+          remove_lines_and_emit: serverTotalText
+            ? `${order.orderNumber} actualizada: total recalculado a S/ ${serverTotalText} y lista para emitir a BSale con comentario.`
+            : `${order.orderNumber} actualizada y lista para emitir a BSale con comentario.`,
           cancel_without_emission: `${order.orderNumber} cerrada sin emitir comprobante en BSale.`,
         };
         setNotification(msgByRes[resolution]);

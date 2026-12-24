@@ -10,6 +10,7 @@ import { BsaleErpAdapter } from '../../../../../shared/adapters/bsale/bsale-erp.
 import { SALES_DATA_PORT, SalesDataPort } from '../../ports/sales-data.port';
 import { EmitPendingOrdersUseCase } from '../emit-pending-orders.use-case';
 import { SalesOrderLookupService } from './sales-order-lookup.service';
+import { resolveReviewOrderTotal } from './resolve-review-order-total';
 
 /** Body crudo de `POST /sales/orders/:shopifyOrderId/resolve-review`. */
 export interface ResolveSalesReviewBody {
@@ -25,6 +26,7 @@ export interface ResolveSalesReviewBody {
   note?: string;
   replacements?: Array<{ lineId: string; newShopifyVariantId: string }>;
   removedLineIds?: string[];
+  /** Legacy: el servidor lo ignora (F5 hallazgo #1) — el total lo recalcula el backend. */
   recalculatedTotalPen?: string;
   bsaleComment?: string;
 }
@@ -104,17 +106,10 @@ export class ResolveSalesReviewUseCase {
     };
 
     if (resolution === 'remove_lines_and_emit') {
-      const removedLineIds = Array.isArray(body?.removedLineIds)
-        ? body.removedLineIds.map((id) => String(id || '').trim()).filter(Boolean)
-        : [];
-      const rawTotal = String(body?.recalculatedTotalPen ?? '').trim();
-      const parsedTotal = Number(rawTotal);
-      if (!rawTotal || !Number.isFinite(parsedTotal) || parsedTotal < 0) {
-        throw new BadRequestException(
-          'INVALID_TOTAL: recalculatedTotalPen debe ser un monto válido mayor o igual a 0.',
-        );
-      }
-      const recalculatedTotalPen = parsedTotal.toFixed(2);
+      // F5 hallazgo #1: el total lo recalcula SIEMPRE el servidor desde las
+      // líneas sobrevivientes; cualquier `recalculatedTotalPen` del cliente
+      // se ignora y jamás se persiste (grossTotalPen sale de este valor).
+      const { removedLineIds, recalculatedTotalPen } = resolveReviewOrderTotal(order, body);
       const bsaleComment = String(body?.bsaleComment ?? '').trim();
 
       const ops: any[] = [];
