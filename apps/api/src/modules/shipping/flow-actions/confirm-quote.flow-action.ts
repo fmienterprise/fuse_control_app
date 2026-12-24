@@ -1,7 +1,8 @@
-import { BadRequestException, Injectable } from '@nestjs/common';
+import { BadRequestException, Injectable, Optional } from '@nestjs/common';
 import { AuthUser } from '@fuse/shared-types';
 import { PrismaService } from '../../../shared/infrastructure/prisma.service';
 import { AuditLogWriter } from '../../../shared/infrastructure/audit-log.writer';
+import { DualWriteOrdersService } from '../../sales/application/dual-write-orders.service';
 import { isOperationalPickup } from '../../../shared/utils/bsale-document-type';
 import {
   courierLabel,
@@ -58,6 +59,8 @@ export class ConfirmQuoteFlowAction {
   constructor(
     private readonly prisma: PrismaService,
     private readonly audit: AuditLogWriter,
+    /** Fase 2 (T4) — espejo orders/order_shipments (opcional: tests legados sin él). */
+    @Optional() private readonly dualWrite?: DualWriteOrdersService,
   ) {}
 
   async execute(
@@ -211,6 +214,9 @@ export class ConfirmQuoteFlowAction {
          WHERE id = ${orderId}::uuid
       `;
     }
+
+    // Fase 2 (T4) — dual-write: espejo de la cotización recién persistida.
+    await this.dualWrite?.syncOrder(orderId);
 
     await this.audit.write({
       userId: user?.id ?? null,

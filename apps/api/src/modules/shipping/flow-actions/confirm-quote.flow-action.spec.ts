@@ -191,3 +191,54 @@ describe('ConfirmQuoteFlowAction — tarifa derivada en el servidor (F5 hallazgo
     );
   });
 });
+
+describe('ConfirmQuoteFlowAction — dual-write al espejo orders/order_shipments (Fase 2)', () => {
+  const makeDualWrite = () => ({
+    syncOrder: jest
+      .fn()
+      .mockResolvedValue({ ok: true, orderAction: 'updated', shipmentAction: 'updated' }),
+  });
+
+  const shippingOrder = () =>
+    makeOrder({
+      id: 'uuid-#1727',
+      orderNumber: '#1727',
+      documentTypeId: 50,
+      bsaleDocumentId: 65928,
+    });
+
+  it('doble escritura: cotización en orders_journal + syncOrder del espejo', async () => {
+    const prisma = makePrisma(shippingOrder());
+    const audit: any = makeAudit();
+    const dualWrite = makeDualWrite();
+    const action = new ConfirmQuoteFlowAction(prisma, audit, dualWrite as any);
+
+    const result = await action.execute(
+      'uuid-#1727',
+      { courier: 'olva', bulto: 'caja_xs', zona: 'lima', deliveryAddress: 'Av. Los Olivos 123, Lima' },
+      user,
+    );
+
+    expect(result.success).toBe(true);
+    expect(prisma.$executeRaw).toHaveBeenCalledTimes(1);
+    expect(argsOf(prisma.$executeRaw)).toEqual(
+      expect.arrayContaining(['QUOTE_CONFIRMED', 'olva', 'caja_xs', 'lima']),
+    );
+    expect(dualWrite.syncOrder).toHaveBeenCalledTimes(1);
+    expect(dualWrite.syncOrder).toHaveBeenCalledWith('uuid-#1727');
+  });
+
+  it('validación fallida → sin escritura legada y SIN dual-write', async () => {
+    const prisma = makePrisma(shippingOrder());
+    const audit: any = makeAudit();
+    const dualWrite = makeDualWrite();
+    const action = new ConfirmQuoteFlowAction(prisma, audit, dualWrite as any);
+
+    await expect(
+      action.execute('uuid-#1727', { courier: 'olva', bulto: '', zona: 'lima' }, user),
+    ).rejects.toThrow(BadRequestException);
+
+    expect(prisma.$executeRaw).not.toHaveBeenCalled();
+    expect(dualWrite.syncOrder).not.toHaveBeenCalled();
+  });
+});

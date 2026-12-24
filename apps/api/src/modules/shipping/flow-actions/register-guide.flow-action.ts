@@ -1,7 +1,8 @@
-import { BadRequestException, Injectable, Logger } from '@nestjs/common';
+import { BadRequestException, Injectable, Logger, Optional } from '@nestjs/common';
 import { AuthUser } from '@fuse/shared-types';
 import { PrismaService } from '../../../shared/infrastructure/prisma.service';
 import { AuditLogWriter } from '../../../shared/infrastructure/audit-log.writer';
+import { DualWriteOrdersService } from '../../sales/application/dual-write-orders.service';
 import { assignCarrier } from '../infrastructure/shipment-mapper.service';
 import { findOrderInWindow, loadPersistedGuideState, persistGuideRecord } from './guide-persistence';
 import { assertNotFraudHeld } from './fraud-hold';
@@ -56,6 +57,8 @@ export class RegisterGuideFlowAction {
   constructor(
     private readonly prisma: PrismaService,
     private readonly audit: AuditLogWriter,
+    /** Fase 2 (T4) — espejo orders/order_shipments (opcional: tests legados sin él). */
+    @Optional() private readonly dualWrite?: DualWriteOrdersService,
   ) {}
 
   async execute(
@@ -172,6 +175,9 @@ export class RegisterGuideFlowAction {
         `[${carrier.toUpperCase()}] Guía ${guideNumber} registrada pero no persistida para ${orderNumber}: ${err.message}`,
       );
     }
+
+    // Fase 2 (T4) — dual-write: espejo de lo que quedó (o no) en el legado.
+    await this.dualWrite?.syncOrder(order.id);
 
     await this.audit.write({
       userId: user?.id ?? null,

@@ -5,6 +5,7 @@ import { AuditLogWriter } from '../../../shared/infrastructure/audit-log.writer'
 import { isOperationalPickup } from '../../../shared/utils/bsale-document-type';
 import { loadSalesFlowOrder, SALES_FLOW_STATES } from './sales-flow-persistence';
 import { CustomerNotificationService, CustomerNotificationResult } from './customer-notification.service';
+import { DualWriteOrdersService } from '../../sales/application/dual-write-orders.service';
 
 /** Cuerpo de POST /api/sales/orders/:orderId/prepare (HU-010, T15). */
 export interface PrepareInput {
@@ -35,6 +36,8 @@ export class PrepareFlowAction {
     private readonly prisma: PrismaService,
     private readonly audit: AuditLogWriter,
     @Optional() private readonly customerNotifications?: CustomerNotificationService,
+    /** Fase 2 (T4) — espejo orders/order_shipments (opcional: tests legados sin él). */
+    @Optional() private readonly dualWrite?: DualWriteOrdersService,
   ) {}
 
   async execute(
@@ -69,6 +72,9 @@ export class PrepareFlowAction {
     `;
     const saved = rows?.[0] ?? {};
     const responsibleAt = new Date(saved.responsibleAt ?? Date.now()).toISOString();
+
+    // Fase 2 (T4) — dual-write: espejo del alistado recién persistido.
+    await this.dualWrite?.syncOrder(orderId);
 
     await this.audit.write({
       userId: user?.id ?? null,

@@ -1,4 +1,4 @@
-import { Inject, Injectable, Logger } from '@nestjs/common';
+import { Inject, Injectable, Logger, Optional } from '@nestjs/common';
 import {
   BsaleDocumentType,
   ShippingServiceVariant,
@@ -8,6 +8,7 @@ import {
   normalizeCustomerDocumentNumber,
 } from '@fuse/shared-types';
 import { OrderObservationsService } from '../order-observations.service';
+import { DualWriteOrdersService } from '../dual-write-orders.service';
 import {
   NoteAttributesInput,
   deliveryChoiceCarrierHint,
@@ -154,6 +155,8 @@ export class IngestPaidOrderUseCase {
     @Inject(ORDER_JOURNAL_REPOSITORY)
     private readonly repo: IOrderJournalRepository,
     private readonly observations: OrderObservationsService,
+    /** Fase 2 (T4) — espejo orders/order_shipments; opcional para no romper tests legados. */
+    @Optional() private readonly dualWrite?: DualWriteOrdersService,
   ) {}
 
   private readonly logger = new Logger(IngestPaidOrderUseCase.name);
@@ -259,6 +262,8 @@ export class IngestPaidOrderUseCase {
             documentTypeId,
             shippingServiceVariantId,
           });
+          // Fase 2 (T4) — la modalidad cambió en el legado → espejo al día.
+          await this.dualWrite?.syncOrder(existing.id);
           this.logger.warn(
             `[INGEST] Modalidad corregida a ${documentTypeId} para la orden ${payload.orderNumber}: la fila previa (${existing.documentTypeId}) seguía sin emitir.`,
           );
@@ -353,6 +358,9 @@ export class IngestPaidOrderUseCase {
           : []),
       ],
     });
+
+    // Fase 2 (T4) — dual-write: espejo inmediato de la fila recién creada.
+    await this.dualWrite?.syncOrder(created.id);
 
     await this.persistShopifyNote(created.id, payload.shopifyNote);
 

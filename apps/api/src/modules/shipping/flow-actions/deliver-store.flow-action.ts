@@ -10,6 +10,7 @@ import {
   SALES_FLOW_STATES,
 } from './sales-flow-persistence';
 import { reflectToBsale } from './bsale-reflection';
+import { DualWriteOrdersService } from '../../sales/application/dual-write-orders.service';
 
 /** Cuerpo de POST /api/sales/orders/:orderId/deliver-store (HU-008/HU-011). */
 export interface DeliverStoreInput {
@@ -43,6 +44,8 @@ export class DeliverStoreFlowAction {
     private readonly prisma: PrismaService,
     private readonly audit: AuditLogWriter,
     @Optional() @Inject(ERP_PORT) private readonly erp?: IErpPort | null,
+    /** Fase 2 (T4) — espejo orders/order_shipments (opcional: tests legados sin él). */
+    @Optional() private readonly dualWrite?: DualWriteOrdersService,
   ) {}
 
   async execute(
@@ -77,6 +80,9 @@ export class DeliverStoreFlowAction {
          SET shipping_flow_state = ${SALES_FLOW_STATES.DELIVERED_STORE}
        WHERE id = ${orderId}::uuid
     `;
+
+    // Fase 2 (T4) — dual-write: espejo de la entrega recién persistida.
+    await this.dualWrite?.syncOrder(orderId);
 
     await this.audit.write({
       userId: user?.id ?? null,

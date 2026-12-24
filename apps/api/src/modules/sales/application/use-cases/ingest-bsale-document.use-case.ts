@@ -1,4 +1,4 @@
-import { Inject, Injectable } from '@nestjs/common';
+import { Inject, Injectable, Optional } from '@nestjs/common';
 import { OrderState, ShippingServiceVariant } from '@fuse/shared-types';
 import {
   CreateOrderLineInput,
@@ -6,6 +6,7 @@ import {
   ORDER_JOURNAL_REPOSITORY,
   OrderChannel,
 } from '../../domain/order-journal.repository';
+import { DualWriteOrdersService } from '../dual-write-orders.service';
 import { BsaleErpAdapter } from '../../../../shared/adapters/bsale/bsale-erp.adapter';
 import { resolveBsaleAddress } from '../../../../shared/adapters/bsale/bsale-address';
 import { AUDIT_LOG_PORT, IAuditLogPort } from '../ports/audit-log.port';
@@ -373,6 +374,8 @@ export class IngestBsaleDocumentUseCase {
     private readonly bsaleErp: BsaleErpAdapter,
     @Inject(AUDIT_LOG_PORT)
     private readonly audit: IAuditLogPort,
+    /** Fase 2 (T4) — espejo orders/order_shipments; opcional para no romper tests legados. */
+    @Optional() private readonly dualWrite?: DualWriteOrdersService,
   ) {}
 
   private duplicateResult(existing: any, channel: OrderChannel): IngestBsaleDocumentResult {
@@ -446,6 +449,8 @@ export class IngestBsaleDocumentUseCase {
       identityPatch,
     );
     if (!wonTransition) return result;
+    // Fase 2 (T4) — la anulación BSale cambió estado/identidad del journal → espejo.
+    await this.dualWrite?.syncOrder(existing.id);
 
     if (!alreadyVoided) {
       const auditDocumentId = existing.bsaleDocumentId ?? bsaleDocumentId;
@@ -647,6 +652,10 @@ export class IngestBsaleDocumentUseCase {
         customerCarrierHint,
       });
     }
+
+    // Fase 2 (T4) — dual-write DESPUÉS de saveContactFields: el espejo nace
+    // con el contacto completo (teléfono/dirección/hint) recién persistido.
+    await this.dualWrite?.syncOrder(created.id);
 
     await this.audit.write({
       userId: null,
