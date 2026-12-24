@@ -77,8 +77,13 @@ export class RegisterGuideFlowAction {
     // Una sola lectura trae además guía + documento persistidos (prevención
     // DATA LOSS #1731: el PDF courier es irrecoverable, ver arriba).
     const persisted = await loadPersistedGuideState(this.prisma, order.id);
+    const effectiveDeliveryMode = persisted.deliveryMode ?? order.delivery_mode ?? null;
     const carrier = assignCarrier(
-      { ...order, shipping_carrier: persisted.carrier },
+      {
+        ...order,
+        shipping_carrier: persisted.carrier,
+        delivery_mode: effectiveDeliveryMode,
+      },
       body?.carrier,
     );
     if (carrier === 'recojo') {
@@ -129,8 +134,16 @@ export class RegisterGuideFlowAction {
         );
       }
     }
-    // Lo que se persiste: el PIN SOLO para Shalom; para Olva siempre null.
-    const persistedSecurityCode = carrier === 'shalom' ? securityCode : null;
+    // Lo que se persiste:
+    // - Shalom: PIN alfanumérico de 4 caracteres obligatorio.
+    // - Olva Tienda/Agente (`delivery_mode === 'courier_branch'`): clave de recojo de 4 dígitos si se proporciona.
+    // - Olva Domicilio: siempre null (no existe PIN en entrega a domicilio).
+    const isOlvaAgency =
+      carrier === 'olva' &&
+      String(effectiveDeliveryMode ?? '').trim().toLowerCase() === 'courier_branch';
+    const validOlvaAgencyPin = isOlvaAgency && /^\d{4}$/.test(securityCode) ? securityCode : null;
+    const persistedSecurityCode =
+      carrier === 'shalom' ? securityCode : validOlvaAgencyPin;
 
     // Prevención de pérdida de datos (#1731): el documento courier guardado
     // NUNCA se borra sin sustituto — no hay endpoint para volver a pedirlo.
@@ -198,12 +211,13 @@ export class RegisterGuideFlowAction {
       carrier,
       emissionSource: saved?.shipping_emission_source || 'manual_operator',
       guideNumber: saved?.shipping_guide_number ?? guideNumber,
-      // El PIN solo existe para Shalom: el eco del request jamás se devuelve
-      // para Olva (aunque el body traiga uno, no es un dato del courier).
+      // Shalom siempre devuelve PIN; Olva solo cuando es Tienda/Agente con PIN válido de 4 dígitos.
       securityCode:
         carrier === 'shalom'
           ? (saved?.shipping_security_code ?? securityCode ?? undefined)
-          : undefined,
+          : isOlvaAgency
+            ? (saved?.shipping_security_code ?? validOlvaAgencyPin ?? undefined)
+            : undefined,
       shalomClave:
         carrier === 'shalom'
           ? (saved?.shipping_shalom_clave ?? shalomClave ?? undefined)

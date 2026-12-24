@@ -125,6 +125,7 @@ export interface PersistedGuideState {
   carrier: string | null;
   guideNumber: string | null;
   documentUrl: string | null;
+  deliveryMode?: string | null;
 }
 
 export async function loadPersistedGuideState(
@@ -133,7 +134,7 @@ export async function loadPersistedGuideState(
 ): Promise<PersistedGuideState> {
   try {
     const rows: any[] = await prisma.$queryRaw`
-      SELECT shipping_carrier, shipping_guide_number, shipping_document_url
+      SELECT shipping_carrier, shipping_guide_number, shipping_document_url, delivery_mode
         FROM orders_journal
        WHERE id = ${orderId}::uuid
     `;
@@ -142,9 +143,26 @@ export async function loadPersistedGuideState(
       carrier: row?.shipping_carrier ?? null,
       guideNumber: row?.shipping_guide_number ?? null,
       documentUrl: row?.shipping_document_url ?? null,
+      deliveryMode: row?.delivery_mode ?? null,
     };
   } catch {
-    return { carrier: null, guideNumber: null, documentUrl: null };
+    return { carrier: null, guideNumber: null, documentUrl: null, deliveryMode: null };
+  }
+}
+
+export async function loadPersistedDeliveryMode(
+  prisma: PrismaLike,
+  orderId: string,
+): Promise<string | null> {
+  try {
+    const rows: any[] = await prisma.$queryRaw`
+      SELECT delivery_mode
+        FROM orders_journal
+       WHERE id = ${orderId}::uuid
+    `;
+    return rows?.[0]?.delivery_mode ?? null;
+  } catch {
+    return null;
   }
 }
 

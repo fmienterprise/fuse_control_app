@@ -9,6 +9,7 @@
     "dev": "pnpm --parallel --filter @fuse/* dev",
     "build": "pnpm --filter @fuse/* build",
     "test": "pnpm --filter @fuse/* test",
+    "test:integration": "bash scripts/run-pg-integration-tests.sh",
     "lint": "pnpm --filter @fuse/* lint",
     "guardian": "python3 tools/guardian/guardian.py --src apps/api/src --baseline tools/guardian/baseline.json --fail-on error",
     "db:generate": "pnpm --filter @fuse/api prisma:generate",

@@ -35,7 +35,7 @@ import {
   isValidShalomPin,
   normalizePeruMobilePhone,
 } from '../../../shared/adapters/shalom/shalom-shipping.adapter';
-import { findOrderInWindow, loadPersistedCarrier, loadPersistedGuideState, loadQuoteBulto, persistGuideRecord } from './guide-persistence';
+import { findOrderInWindow, loadPersistedCarrier, loadPersistedDeliveryMode, loadPersistedGuideState, loadQuoteBulto, persistGuideRecord } from './guide-persistence';
 import { assertNotFraudHeld } from './fraud-hold';
 
 /** Subconjunto del adaptador Olva que usa este flujo (fácil de mockear). */
@@ -120,8 +120,14 @@ export class EmitGuideFlowAction {
     // courier); el pedido explícito del request solo aplica si coincide
     // (conflicto → BadRequestException 400 dentro de assignCarrier).
     const persistedCarrier = await loadPersistedCarrier(this.prisma, order.id);
+    const persistedDeliveryMode =
+      (await loadPersistedDeliveryMode(this.prisma, order.id)) ?? order.delivery_mode ?? null;
     const carrier = assignCarrier(
-      { ...order, shipping_carrier: persistedCarrier },
+      {
+        ...order,
+        shipping_carrier: persistedCarrier,
+        delivery_mode: persistedDeliveryMode,
+      },
       requestedCarrier,
     );
 
