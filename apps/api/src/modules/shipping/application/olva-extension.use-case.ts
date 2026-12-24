@@ -1,9 +1,16 @@
-import { BadRequestException, Inject, Injectable, Logger, Optional } from '@nestjs/common';
+import { BadRequestException, HttpException, Inject, Injectable, Logger, Optional } from '@nestjs/common';
 import { AuthUser } from '@fuse/shared-types';
 import {
   normalizeOlvaTracking,
   parseRemitoAnio,
 } from '../../../shared/adapters/olva/olva-shipping.adapter';
+import {
+  DOCUMENT_STORAGE,
+  DocumentStoragePort,
+  StoredDocument,
+  assertNoDataUri,
+  buildShippingDocReference,
+} from '../../../shared/ports/document-storage.port';
 import { evaluateRecipientMatch, digitsOnly, phoneLast9 } from '../domain/label-routing';
 import { TRACKING_STATUS_LABELS } from '../domain/tracking-status';
 import { SHIPPING_AUDIT_PORT, ShippingAuditPort } from './ports/shipping-audit.port';
@@ -54,6 +61,7 @@ export class OlvaExtensionUseCase {
   constructor(
     @Inject(SHIPPING_DATA_PORT) private readonly data: ShippingDataPort,
     @Optional() @Inject(SHIPPING_AUDIT_PORT) private readonly audit?: ShippingAuditPort,
+    @Optional() @Inject(DOCUMENT_STORAGE) private readonly docs?: DocumentStoragePort,
   ) {}
 
   async attachGuide(orderNumber: string, body: AttachOlvaGuideBody, user?: AuthUser) {
@@ -74,7 +82,26 @@ export class OlvaExtensionUseCase {
         .replace(/^data:application\/pdf;base64,/i, '')
         .trim();
       if (cleanBase64) {
-        documentUrl = `data:application/pdf;base64,${cleanBase64}`;
+        // Fase 1 (DB-02): el PDF NUNCA se persiste como data: URI en la base.
+        // Va al storage (filesystem configurable) y en la columna solo entra
+        // la referencia `shipping-docs/{storageKey}` (sha256 en el filename).
+        if (!this.docs) {
+          throw new HttpException(
+            'DOCUMENT_STORAGE_UNAVAILABLE: no hay storage de documentos configurado; el rótulo no se guardó.',
+            503,
+          );
+        }
+        let stored: StoredDocument;
+        try {
+          stored = await this.docs.savePdf(order.id, Buffer.from(cleanBase64, 'base64'));
+        } catch (err: any) {
+          throw new HttpException(
+            `DOCUMENT_STORAGE_UNAVAILABLE: no se pudo guardar el rótulo del pedido ${orderNumber}: ${err?.message ?? err}`,
+            503,
+          );
+        }
+        documentUrl = buildShippingDocReference(stored.storageKey);
+        assertNoDataUri(documentUrl, 'shipping_document_url');
       }
     }
 
@@ -134,6 +161,7 @@ export class OlvaExtensionUseCase {
       } else if (documentUrl) {
         // Sin coincidencia única: el PDF se guarda para asignarlo después.
         staged = true;
+        assertNoDataUri(documentUrl, 'document_url');
         await this.data.stageOlvaLabel({
           guideNumber: cleanGuide,
           orderHint: order.orderNumber,
@@ -153,6 +181,7 @@ export class OlvaExtensionUseCase {
     }
 
     if (!staged) {
+      assertNoDataUri(documentUrl, 'shipping_document_url');
       await this.data.persistGuideRecord({
         orderId: targetOrder.id,
         carrier: 'olva',

@@ -1,4 +1,6 @@
 import { BadRequestException, NotFoundException } from '@nestjs/common';
+import * as fs from 'node:fs';
+import * as os from 'node:os';
 import { ShippingController } from './shipping.controller';
 import { OlvaRegistryClient } from '../../../shared/adapters/olva/olva-registry.client';
 import { OlvaPrefillUseCase } from '../application/olva-prefill.use-case';
@@ -6,6 +8,7 @@ import { OlvaCatalogsUseCase } from '../application/olva-catalogs.use-case';
 import { OlvaExtensionUseCase } from '../application/olva-extension.use-case';
 import { QuoteOlvaUseCase } from '../application/quote-shipment.use-case';
 import { PrismaShippingDataAdapter } from './prisma-shipping-data.adapter';
+import { DocumentStorageService } from '../../../shared/infrastructure/document-storage.service';
 
 const BASE_ORDER = {
   id: '11111111-1111-4111-8111-111111111111',
@@ -16,6 +19,10 @@ const BASE_ORDER = {
   grossTotalPen: '149.90',
   shippingGuideNumber: null as string | null,
 };
+
+// Fase 1 (DB-02): la columna solo recibe `shipping-docs/{orderId}/{sha256}.pdf`.
+const storageTmpDir = `${os.tmpdir()}/fuse-olva-ext-spec`;
+const LABEL_REF_RE = /shipping-docs\/11111111-1111-4111-8111-111111111111\/[a-f0-9]{64}\.pdf/;
 
 function makeController(opts?: {
   orders?: any[];
@@ -41,7 +48,7 @@ function makeController(opts?: {
       olvaPrefill: new OlvaPrefillUseCase(data, opts?.emissionDetailsProvider as any),
       olvaCatalogs: new OlvaCatalogsUseCase(registry),
       quoteOlva: new QuoteOlvaUseCase(registry),
-      olvaExtension: new OlvaExtensionUseCase(data, audit),
+      olvaExtension: new OlvaExtensionUseCase(data, audit, new DocumentStorageService(storageTmpDir)),
     } as any,
     {} as any,
     {} as any,
@@ -56,6 +63,7 @@ describe('ShippingController — Olva Chrome extension endpoints (S8 / T8a)', ()
   afterEach(() => {
     process.env = { ...originalEnv };
     jest.restoreAllMocks();
+    fs.rmSync(storageTmpDir, { recursive: true, force: true });
   });
 
   describe('GET /shipping/shipments/:orderNumber/olva-prefill', () => {
@@ -475,7 +483,8 @@ describe('ShippingController — Olva Chrome extension endpoints (S8 / T8a)', ()
       const firstCallArgs = prisma.$executeRaw.mock.calls[0];
       expect(firstCallArgs).toContain('olva');
       expect(firstCallArgs).toContain('46001234-26');
-      expect(firstCallArgs).toContain('data:application/pdf;base64,JVBERi0xLjQK');
+      expect(firstCallArgs.join('|')).toMatch(LABEL_REF_RE);
+      expect(firstCallArgs.join('|')).not.toContain('data:');
       expect(firstCallArgs).toContain('olva_extension');
 
       const secondCallArgs = prisma.$executeRaw.mock.calls[1];
@@ -568,20 +577,6 @@ describe('ShippingController — Olva Chrome extension endpoints (S8 / T8a)', ()
       );
     });
 
-    it('adds data:application/pdf;base64, prefix when raw base64 is provided', async () => {
-      const { controller, prisma } = makeController();
-
-      const res = await controller.attachOlvaGuideFromExtension('#1750', {
-        guideNumber: '46005555-26',
-        pdfBase64: 'JVBERi0xLjQK',
-      });
-
-      expect(res.hasPdf).toBe(true);
-      expect(prisma.$executeRaw).toHaveBeenCalledTimes(1);
-      expect(prisma.$executeRaw.mock.calls[0]).toContain(
-        'data:application/pdf;base64,JVBERi0xLjQK',
-      );
-    });
 
     it('throws BadRequestException when guideNumber is missing or empty', async () => {
       const { controller, prisma, audit } = makeController();
@@ -671,7 +666,8 @@ describe('ShippingController — Olva Chrome extension endpoints (S8 / T8a)', ()
       const staging = calls.find((s) => s.includes('olva_label_staging'));
       expect(staging).toBeTruthy();
       expect(staging).toContain('46009999-26');
-      expect(staging).toContain('data:application/pdf;base64,JVBERi0xLjQK');
+      expect(staging).toMatch(LABEL_REF_RE);
+      expect(staging).not.toContain('data:');
       // Jamás se escribe la guía en un pedido abierto
       expect(calls.find((s) => s.includes('shipping_carrier'))).toBeUndefined();
 

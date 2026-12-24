@@ -5,6 +5,7 @@ import {
   Injectable,
   Logger,
   NotFoundException,
+  Optional,
 } from '@nestjs/common';
 import {
   CourierDocumentFailureReason,
@@ -12,6 +13,11 @@ import {
   CourierDocumentStatusResponse,
   isExplicitCourierDocumentExpiry,
 } from '../domain/courier-document';
+import {
+  DOCUMENT_STORAGE,
+  DocumentStoragePort,
+  ShippingDocReference,
+} from '../../../shared/ports/document-storage.port';
 import {
   COURIER_DOCUMENT_HTTP_PORT,
   CourierDocumentHttpPort,
@@ -45,6 +51,8 @@ export class CourierDocumentUseCase {
     @Inject(SHIPPING_DATA_PORT) private readonly data: ShippingDataPort,
     @Inject(SHALOM_PORTAL_PORT) private readonly shalomPortal: ShalomPortalPort,
     @Inject(COURIER_DOCUMENT_HTTP_PORT) private readonly http: CourierDocumentHttpPort,
+    /** Fase 1 (DB-02): sirve referencias `shipping-docs/...` desde el storage. */
+    @Optional() @Inject(DOCUMENT_STORAGE) private readonly docs?: DocumentStoragePort,
   ) {}
 
   /** Bytes del documento + tipo + nombre de archivo (el controlador los sirve). */
@@ -187,6 +195,41 @@ export class CourierDocumentUseCase {
           );
         }
         return { ok: true, carrier, guideNumber, plan: { kind: 'olva_data', body, contentType } };
+      }
+      // Fase 1 (DB-02): PDFs extraídos al storage — la columna solo guarda
+      // `shipping-docs/{storageKey}` y los bytes se leen del filesystem.
+      if (documentUrl.startsWith(ShippingDocReference.PREFIX)) {
+        if (!this.docs) {
+          return fail(
+            carrier,
+            guideNumber,
+            'documento_no_disponible',
+            new NotFoundException(
+              `OLVA_DOCUMENT_STORAGE_UNAVAILABLE: la guía ${guideNumber} no puede resolverse sin storage de documentos.`,
+            ),
+            'El storage de documentos no está configurado.',
+          );
+        }
+        const bytes = await this.docs.get(
+          documentUrl.slice(ShippingDocReference.PREFIX.length),
+        );
+        if (!bytes || bytes.length === 0) {
+          return fail(
+            carrier,
+            guideNumber,
+            'documento_no_disponible',
+            new NotFoundException(
+              `OLVA_DOCUMENT_UNAVAILABLE: la guía ${guideNumber} no tiene documento persistido de la courier.`,
+            ),
+            'La guía no tiene documento persistido de la courier.',
+          );
+        }
+        return {
+          ok: true,
+          carrier,
+          guideNumber,
+          plan: { kind: 'olva_data', body: bytes, contentType: 'application/pdf' },
+        };
       }
       if (/^https?:\/\//i.test(documentUrl)) {
         return { ok: true, carrier, guideNumber, plan: { kind: 'olva_url', url: documentUrl } };

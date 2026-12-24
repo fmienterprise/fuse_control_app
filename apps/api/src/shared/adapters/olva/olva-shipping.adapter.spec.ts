@@ -1,5 +1,9 @@
 import { ConfigService } from '@nestjs/config';
 import { Logger } from '@nestjs/common';
+import * as crypto from 'node:crypto';
+import * as fs from 'node:fs/promises';
+import * as os from 'node:os';
+import * as path from 'node:path';
 import {
   OLVA_ORIGIN_DISPLAY_LABEL,
   OlvaShippingAdapter,
@@ -12,17 +16,34 @@ import {
   baseEmissionInput,
   createMockRegistry,
 } from './olva-shipping.harness';
+import { DocumentStorageService } from '../../infrastructure/document-storage.service';
 
 import { applySenderEnv, clearSenderEnv } from './olva-shipping.harness';
 
 beforeEach(() => applySenderEnv());
 afterEach(() => clearSenderEnv());
 
+// Fase 1 (DB-02): el rótulo del harness vive en el storage; la columna solo
+// recibe `shipping-docs/{guideNumber}/{sha256}.pdf`.
+const HARNESS_LABEL_SHA = crypto
+  .createHash('sha256')
+  .update(Buffer.from('JVBERi0xLjQ=', 'base64'))
+  .digest('hex');
+const HARNESS_LABEL_REF = `shipping-docs/01439999-26/${HARNESS_LABEL_SHA}.pdf`;
+
+async function makeStorageDir(): Promise<string> {
+  return fs.mkdtemp(path.join(os.tmpdir(), 'fuse-olva-adapter-spec-'));
+}
+
 describe('OlvaShippingAdapter — emisión real PREPAGADA (registro oficial Olva)', () => {
   let adapter: OlvaShippingAdapter;
   let registry: jest.Mocked<OlvaRegistryPort>;
+  let storageTmpDir: string;
+  let storage: DocumentStorageService;
 
-  beforeEach(() => {
+  beforeEach(async () => {
+    storageTmpDir = await makeStorageDir();
+    storage = new DocumentStorageService(storageTmpDir);
     registry = createMockRegistry();
     const config = {
       get: jest.fn((key: string) => {
@@ -32,7 +53,11 @@ describe('OlvaShippingAdapter — emisión real PREPAGADA (registro oficial Olva
         return null;
       }),
     } as unknown as ConfigService;
-    adapter = new OlvaShippingAdapter(config, undefined, registry);
+    adapter = new OlvaShippingAdapter(config, undefined, registry, storage);
+  });
+
+  afterEach(async () => {
+    await fs.rm(storageTmpDir, { recursive: true, force: true });
   });
 
   it('emite con who_pays=STORE (flete PREPAGADO por la empresa) y jamás DESTINATION', async () => {
@@ -45,7 +70,9 @@ describe('OlvaShippingAdapter — emisión real PREPAGADA (registro oficial Olva
     expect(result.guideNumber).toBe('01439999-26');
     expect(result.securityCode).toBe('3712');
     expect(result.costPen).toBe(7.71);
-    expect(result.documentUrl).toContain('data:application/pdf;base64,');
+    // Fase 1: la columna lleva la referencia al storage, jamás el binario.
+    expect(result.documentUrl).toBe(HARNESS_LABEL_REF);
+    expect(result.documentUrl).not.toContain('data:');
     expect(result.originHeadquarterId).toBe('133');
     expect(result.originLabel).toBe(OLVA_ORIGIN_DISPLAY_LABEL);
     expect(result.originLabel).not.toMatch(/LURIN/i);
@@ -158,8 +185,12 @@ describe('OlvaShippingAdapter — remitente REAL desde FUSE_SENDER_* (cero ident
   let adapter: OlvaShippingAdapter;
   let registry: jest.Mocked<OlvaRegistryPort>;
   let httpClient: { get: jest.Mock; post: jest.Mock; delete: jest.Mock };
+  let storageTmpDir: string;
+  let storage: DocumentStorageService;
 
-  beforeEach(() => {
+  beforeEach(async () => {
+    storageTmpDir = await makeStorageDir();
+    storage = new DocumentStorageService(storageTmpDir);
     registry = createMockRegistry();
     httpClient = { get: jest.fn(), post: jest.fn(), delete: jest.fn() };
     const config = {
@@ -167,7 +198,11 @@ describe('OlvaShippingAdapter — remitente REAL desde FUSE_SENDER_* (cero ident
         key === 'OLVA_USER' || key === 'OLVA_PASSWORD' ? 'FUSE_USER' : null,
       ),
     } as unknown as ConfigService;
-    adapter = new OlvaShippingAdapter(config, httpClient, registry);
+    adapter = new OlvaShippingAdapter(config, httpClient, registry, storage);
+  });
+
+  afterEach(async () => {
+    await fs.rm(storageTmpDir, { recursive: true, force: true });
   });
 
   it('SIN FUSE_SENDER_* configurados → error honesto ANTES del primer call al registro oficial (cero llamadas a la courier)', async () => {

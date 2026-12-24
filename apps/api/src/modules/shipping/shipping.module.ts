@@ -70,6 +70,8 @@ import {
   EvidenceStorage,
   LocalFsEvidenceStorage,
 } from './infrastructure/evidence-storage';
+import { DOCUMENT_STORAGE, DocumentStoragePort } from '../../shared/ports/document-storage.port';
+import { DocumentStorageService } from '../../shared/infrastructure/document-storage.service';
 
 @Global()
 @Module({
@@ -96,9 +98,12 @@ import {
     },
     {
       provide: OLVA_SHIPPING_PORT,
-      useFactory: (configService: ConfigService, registry: OlvaRegistryClient) =>
-        new OlvaShippingAdapter(configService, undefined, registry),
-      inject: [ConfigService, OlvaRegistryClient],
+      useFactory: (
+        configService: ConfigService,
+        registry: OlvaRegistryClient,
+        documentStorage: DocumentStoragePort,
+      ) => new OlvaShippingAdapter(configService, undefined, registry, documentStorage),
+      inject: [ConfigService, OlvaRegistryClient, DOCUMENT_STORAGE],
     },
     // Subpuertos de emisión usados por los flujos de guía (mismas instancias)
     { provide: 'OLVA_EMISSION_PORT', useExisting: OLVA_SHIPPING_PORT },
@@ -149,6 +154,13 @@ import {
       useFactory: (storage?: EvidenceStorePort): EvidenceStorePort =>
         storage ?? new LocalFsEvidenceStorage(),
       inject: [{ token: EVIDENCE_STORAGE, optional: true }],
+    },
+    {
+      // Fase 1 (DB-02): rótulos/guías PDF en filesystem configurable
+      // (SHIPPING_DOCS_DIR, default ./data/shipping-docs); en Postgres solo
+      // entra la referencia `shipping-docs/{storageKey}` + sha256.
+      provide: DOCUMENT_STORAGE,
+      useFactory: (): DocumentStoragePort => new DocumentStorageService(),
     },
     // --- Casos de uso por grupo cohesivo de rutas (G-04) -----------------
     ListShipmentsUseCase,

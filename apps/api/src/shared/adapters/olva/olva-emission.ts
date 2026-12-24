@@ -20,6 +20,11 @@ import {
   resolveSenderIdentity,
   senderConfigErrorMessage,
 } from '../../config/fuse-sender-identity';
+import { DocumentStoragePort } from '../../ports/document-storage.port';
+import {
+  assertNoDataUri,
+  buildShippingDocReference,
+} from '../../infrastructure/document-storage.service';
 
 /**
  * Enmascara un documento para poder mencionarlo en un log SIN exponer PII:
@@ -287,6 +292,8 @@ export async function emitOlvaShipmentWithDetails(
   logger: Logger,
   input: CreateShipmentInput,
   details: OlvaEmissionDetails,
+  /** Fase 1 (DB-02): storage de rótulos; sin él no se persiste ningún PDF. */
+  docs?: DocumentStoragePort,
 ): Promise<OlvaCreateShipmentResult> {
   const paymentModality: OlvaPaymentModality = details.paymentModality || 'STORE';
   if (paymentModality === 'DESTINATION') {
@@ -485,14 +492,33 @@ export async function emitOlvaShipmentWithDetails(
       };
     }
 
-    // 8) Documento (rótulo PDF)
+    // 8) Documento (rótulo PDF) — Fase 1 (DB-02): el binario vive en el
+    // storage y la columna solo recibe la referencia `shipping-docs/{key}`;
+    // jamás se construye un data: URI para persistir.
     let documentUrl: string | undefined;
     try {
       const label = await registry.downloadLabel(cartId);
       if (label?.pdf_base64) {
-        documentUrl = `data:application/pdf;base64,${label.pdf_base64}`;
+        if (docs) {
+          try {
+            const stored = await docs.savePdf(
+              guideNumber,
+              Buffer.from(label.pdf_base64, 'base64'),
+            );
+            documentUrl = buildShippingDocReference(stored.storageKey);
+            assertNoDataUri(documentUrl, 'shipping_document_url');
+          } catch (err: any) {
+            logger.error(`[OLVA][registry] rótulo no persistido (storage): ${err.message}`);
+          }
+        } else {
+          logger.error(
+            '[OLVA][registry] DOCUMENT_STORAGE_UNAVAILABLE: rótulo PDF descartado (sin storage inyectado); ' +
+              'no se persiste data: URI en la base.',
+          );
+        }
       } else if (label && (label as any).url) {
         documentUrl = String((label as any).url);
+        assertNoDataUri(documentUrl, 'shipping_document_url');
       }
     } catch (err: any) {
       logger.warn(`[OLVA][registry] rótulo no disponible: ${err.message}`);

@@ -259,3 +259,75 @@ model CampaignItem {
 
   @@map("campaign_items")
 }
+
+// ---------------------------------------------------------------------------
+// Fase 1 (Expand) del rediseño de orders_journal — arquitectura objetivo de
+// la auditoría (S2): núcleo fiscal del pedido + satélite 1:0..1 de logística,
+// 100% declarado en Prisma, snake_case vía @map, UUID PK, TIMESTAMPTZ.
+// NO reemplaza `OrderJournal` (legado): sus columnas siguen intactas hasta
+// la Fase 4 (Contract).
+// ---------------------------------------------------------------------------
+model Order {
+  id                      String    @id @default(uuid()) @db.Uuid
+  salesId                 String    @unique @map("sales_id")
+  shopifyOrderId          String?   @unique @map("shopify_order_id")
+  orderNumber             String    @map("order_number")
+  source                  String
+  channel                 String
+  documentTypeId          Int       @map("document_type_id")
+  bsaleDocumentId         Int?      @map("bsale_document_id")
+  bsaleSerialNumber       String?   @map("bsale_serial_number")
+  sellerId                Int?      @map("seller_id")
+  state                   String
+  grossTotalPen           Decimal   @db.Decimal(12, 2) @map("gross_total_pen")
+  shippingServiceVariantId Int?     @map("shipping_service_variant_id")
+  customerName            String    @map("customer_name")
+  customerDocType         String?   @map("customer_doc_type")
+  customerDocNumber       String?   @map("customer_doc_number")
+  customerPhone           String?   @map("customer_phone")
+  salesChannel            String?   @map("sales_channel")
+  customerSocialHandle    String?   @map("customer_social_handle")
+  isFraudHeld             Boolean   @default(false) @map("is_fraud_held")
+  fraudHoldMeta           Json?     @map("fraud_hold_meta")
+  errorCode               String?   @map("error_code")
+  reviewContext           Json?     @map("review_context")
+  paidAt                  DateTime  @db.Timestamptz @map("paid_at")
+  sourceCreatedAt         DateTime? @db.Timestamptz @map("source_created_at")
+  createdAt               DateTime  @default(now()) @db.Timestamptz @map("created_at")
+  updatedAt               DateTime  @updatedAt @db.Timestamptz @map("updated_at")
+
+  shipment                OrderShipment?
+
+  @@index([orderNumber])
+  @@index([state])
+  @@map("orders")
+}
+
+model OrderShipment {
+  id                      String    @id @default(uuid()) @db.Uuid
+  orderId                 String    @unique @map("order_id") @db.Uuid
+  flowState               String?   @map("flow_state")
+  deliveryMode            String?   @map("delivery_mode")
+  carrier                 String?
+  guideNumber             String?   @map("guide_number")
+  courierVerificationCode String?   @map("courier_verification_code")
+  pickupPin               String?   @map("pickup_pin")
+  courierOseId            String?   @map("courier_ose_id")
+  emissionSource          String?   @map("emission_source")
+  emittedAt               DateTime? @db.Timestamptz @map("emitted_at")
+  documentStorageKey      String?   @map("document_storage_key")
+  documentSha256          String?   @map("document_sha256")
+  dispatchSerial          String?   @map("dispatch_serial")
+  dispatchRetry           Boolean?  @map("dispatch_retry")
+  preparedBy              String?   @map("prepared_by")
+  preparedAt              DateTime? @db.Timestamptz @map("prepared_at")
+  destination             Json?
+  quote                   Json?
+  trackingSnapshot        Json?     @map("tracking_snapshot")
+  createdAt               DateTime  @default(now()) @db.Timestamptz @map("created_at")
+  updatedAt               DateTime  @updatedAt @db.Timestamptz @map("updated_at")
+
+  order                   Order     @relation(fields: [orderId], references: [id])
+
+  @@map("order_shipments")
+}

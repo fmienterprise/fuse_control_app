@@ -22,6 +22,7 @@ import {
   parseRemitoAnio,
 } from './olva-tracking';
 import { getDefaultAgencies } from './olva-agencies';
+import { DocumentStoragePort } from '../../ports/document-storage.port';
 
 export {
   OLVA_ORIGIN_DISPLAY_LABEL,
@@ -53,6 +54,8 @@ export class OlvaShippingAdapter {
     private readonly configService: ConfigService,
     private readonly httpClient?: OlvaHttpClient,
     private readonly registry?: OlvaRegistryPort,
+    /** Fase 1 (DB-02): storage de rótulos PDF que la emisión persiste. */
+    private readonly documentStorage?: DocumentStoragePort,
   ) {
     this.olvaUser = this.configService?.get<string>('OLVA_USER') || '';
     this.olvaPassword = this.configService?.get<string>('OLVA_PASSWORD') || '';
@@ -226,7 +229,13 @@ export class OlvaShippingAdapter {
     input: CreateShipmentInput,
     details: OlvaEmissionDetails,
   ): Promise<OlvaCreateShipmentResult> {
-    return emitOlvaShipmentWithDetails(this.registry, this.logger, input, details);
+    return emitOlvaShipmentWithDetails(
+      this.registry,
+      this.logger,
+      input,
+      details,
+      this.documentStorage,
+    );
   }
 
   async createShipmentBulk(orders: CreateShipmentInput[]): Promise<{
