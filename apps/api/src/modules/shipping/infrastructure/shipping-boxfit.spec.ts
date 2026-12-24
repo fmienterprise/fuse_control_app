@@ -1,5 +1,16 @@
 import { ShippingController } from './shipping.controller';
 import { ShalomPackageFitService } from './shalom-package-fit.service';
+import { ListShipmentsUseCase } from '../application/list-shipments.use-case';
+import { ShalomProductsUseCase } from '../application/shalom-products.use-case';
+import { PrismaShippingDataAdapter } from './prisma-shipping-data.adapter';
+
+const TEST_SETTINGS = {
+  shalomProductId: () => null as string | null,
+  shalomOriginAgencyId: () => 532,
+  senderDocument: () => null as string | null,
+  senderPhone: () => null as string | null,
+  shopifyConfigured: () => false,
+};
 
 /**
  * T26 — la ADVERTENCIA de ruta en la superficie que el equipo YA ve:
@@ -50,18 +61,19 @@ const makePrisma = (tiers: Record<string, string | null>) => ({
 
 const makeController = (items: any[], tiers: Record<string, string | null> = {}) => {
   const mapper = { listShipments: jest.fn().mockResolvedValue({ total: items.length, items }) };
+  const packageFit = new ShalomPackageFitService(shalomPort as any);
   return new ShippingController(
-    mapper as any,
+    {
+      listShipments: new ListShipmentsUseCase(
+        mapper as any,
+        packageFit,
+        new PrismaShippingDataAdapter(makePrisma(tiers) as any),
+        TEST_SETTINGS as any,
+      ),
+      shalomProducts: new ShalomProductsUseCase(shalomPort as any, TEST_SETTINGS as any),
+    } as any,
     {} as any,
     {} as any,
-    {} as any,
-    {} as any,
-    {} as any,
-    makePrisma(tiers) as any,
-    {} as any,
-    {} as any,
-    shalomPort as any,
-    new ShalomPackageFitService(shalomPort as any),
   );
 };
 

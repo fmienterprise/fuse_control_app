@@ -1,5 +1,7 @@
 import { BadRequestException, NotFoundException } from '@nestjs/common';
 import { ShippingController } from './shipping.controller';
+import { SwitchCarrierUseCase } from '../application/switch-carrier.use-case';
+import { PrismaShippingDataAdapter } from './prisma-shipping-data.adapter';
 
 /**
  * T28 — POST /shipping/shipments/:id/switch-carrier PERSISTE de verdad.
@@ -48,18 +50,11 @@ const makePrisma = (order: any) => {
 
 const makeController = (prisma: any, audit?: any) =>
   new ShippingController(
+    {
+      switchCarrier: new SwitchCarrierUseCase(new PrismaShippingDataAdapter(prisma), audit),
+    } as any,
     {} as any,
     {} as any,
-    {} as any,
-    {} as any,
-    {} as any,
-    {} as any,
-    prisma,
-    {} as any,
-    {} as any,
-    {} as any,
-    {} as any,
-    audit,
   );
 
 const pendingOrder = (overrides: any = {}) => ({

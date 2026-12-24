@@ -10,6 +10,9 @@ import {
 import { OLVA_ORIGIN_DISPLAY_LABEL } from '../../../shared/adapters/olva/olva-shipping.adapter';
 import { resolveBsaleAddress } from '../../../shared/adapters/bsale/bsale-address';
 import { isOperationalPickup, isOperationalShipping } from '../../../shared/utils/bsale-document-type';
+import { courierDisplayName, normalizeCarrier } from '../domain/courier-display';
+
+export { courierDisplayName };
 
 // Punto de origen oficial: TIENDA FUSE (Almacén Lima Norte · Oficina 3)
 // Calle Manuel Ascencio Segura 307, Los Olivos, Lima 39 (Coordenadas Google Maps)
@@ -841,19 +844,6 @@ export interface CarrierResolutionOrder {
   shipping_carrier?: string | null;
   /** Título del método de envío en Shopify (ej. "LIMA Y CALLAO (SHALOM)"). */
   shippingTitle?: string | null;
-}
-
-const normalizeCarrier = (value: unknown): 'shalom' | 'olva' | null => {
-  const v = String(value ?? '').trim().toLowerCase();
-  return v === 'shalom' || v === 'olva' ? v : null;
-};
-
-/** Nombre de negocio del courier (para mensajes honestos). */
-export function courierDisplayName(carrier: unknown): string {
-  if (carrier === 'olva') return 'Olva Courier';
-  if (carrier === 'shalom') return 'Shalom Pro';
-  if (carrier === 'recojo') return 'Recojo en Tienda';
-  return '—';
 }
 
 /**

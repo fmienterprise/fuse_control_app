@@ -1,5 +1,7 @@
 import { BadRequestException, HttpException } from '@nestjs/common';
 import { ShippingController } from './shipping.controller';
+import { QuoteOlvaUseCase } from '../application/quote-shipment.use-case';
+import { OlvaCatalogsUseCase } from '../application/olva-catalogs.use-case';
 
 /**
  * T28 — POST /shipping/quote: el cotizador REAL de Olva en la superficie que
@@ -32,15 +34,10 @@ const jsonResponse = (body: any, ok = true, status = 200) => ({
 const makeController = (catalog: any[] = REAL_CATALOG) => {
   const olvaRegistry = { ubigeos: jest.fn().mockResolvedValue({ data: catalog }) };
   const controller = new ShippingController(
-    {} as any,
-    {} as any,
-    {} as any,
-    {} as any,
-    olvaRegistry as any,
-    {} as any,
-    {} as any,
-    {} as any,
-    {} as any,
+    {
+      quoteOlva: new QuoteOlvaUseCase(olvaRegistry as any),
+      olvaCatalogs: new OlvaCatalogsUseCase(olvaRegistry as any),
+    } as any,
     {} as any,
     {} as any,
   );

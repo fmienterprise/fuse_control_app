@@ -1,6 +1,8 @@
 import { ForbiddenException, NotFoundException } from '@nestjs/common';
 import { UserRole } from '@fuse/shared-types';
 import { ShippingController } from './shipping.controller';
+import { FraudHoldUseCase } from '../application/fraud-hold.use-case';
+import { PrismaShippingDataAdapter } from './prisma-shipping-data.adapter';
 import { ROLES_KEY } from '../../auth/infrastructure/decorators/roles.decorator';
 import { RolesGuard } from '../../auth/infrastructure/guards/roles.guard';
 
@@ -81,18 +83,11 @@ const makeStatefulPrisma = (order: any | null) => {
 
 const makeController = (prisma: any, audit?: any) =>
   new ShippingController(
+    {
+      fraudHold: new FraudHoldUseCase(new PrismaShippingDataAdapter(prisma), audit),
+    } as any,
     {} as any,
     {} as any,
-    {} as any,
-    {} as any,
-    {} as any,
-    {} as any,
-    prisma,
-    {} as any,
-    {} as any,
-    {} as any,
-    {} as any,
-    audit,
   );
 
 describe('POST /shipping/shipments/:id/hold-fraud · release-fraud (HU-007 CA-5)', () => {

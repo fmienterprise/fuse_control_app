@@ -1,6 +1,11 @@
 import { BadRequestException, NotFoundException } from '@nestjs/common';
 import { ShippingController } from './shipping.controller';
 import { OlvaRegistryClient } from '../../../shared/adapters/olva/olva-registry.client';
+import { OlvaPrefillUseCase } from '../application/olva-prefill.use-case';
+import { OlvaCatalogsUseCase } from '../application/olva-catalogs.use-case';
+import { OlvaExtensionUseCase } from '../application/olva-extension.use-case';
+import { QuoteOlvaUseCase } from '../application/quote-shipment.use-case';
+import { PrismaShippingDataAdapter } from './prisma-shipping-data.adapter';
 
 const BASE_ORDER = {
   id: '11111111-1111-4111-8111-111111111111',
@@ -29,21 +34,17 @@ function makeController(opts?: {
   };
   const audit = opts?.audit ?? { write: jest.fn().mockResolvedValue(null) };
 
+  const data = new PrismaShippingDataAdapter(prisma);
+  const registry = (opts?.olvaRegistry ?? {}) as any;
   const controller = new ShippingController(
+    {
+      olvaPrefill: new OlvaPrefillUseCase(data, opts?.emissionDetailsProvider as any),
+      olvaCatalogs: new OlvaCatalogsUseCase(registry),
+      quoteOlva: new QuoteOlvaUseCase(registry),
+      olvaExtension: new OlvaExtensionUseCase(data, audit),
+    } as any,
     {} as any,
     {} as any,
-    {} as any,
-    {} as any,
-    (opts?.olvaRegistry ?? {}) as any,
-    {} as any,
-    prisma as any,
-    {} as any,
-    {} as any,
-    {} as any,
-    {} as any,
-    audit as any,
-    undefined,
-    opts?.emissionDetailsProvider as any,
   );
 
   return { controller, prisma, audit };

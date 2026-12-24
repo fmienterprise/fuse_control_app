@@ -3,6 +3,8 @@ import {
   ShippingController,
   CourierDocumentStatusResponse,
 } from './shipping.controller';
+import { CourierDocumentUseCase } from '../application/courier-document.use-case';
+import { PrismaShippingDataAdapter } from './prisma-shipping-data.adapter';
 
 /**
  * S11 — GET /api/shipping/shipments/:orderNumber/courier-document/status
@@ -35,15 +37,13 @@ describe('ShippingController — courier document status (S11)', () => {
     const portal = opts.portal ?? { findOseIdByGuide: jest.fn().mockResolvedValue(null) };
     const http = opts.http ?? { post: jest.fn(), getBinary: jest.fn() };
     const controller = new ShippingController(
-      {} as any,
-      {} as any,
-      {} as any,
-      http as any,
-      {} as any,
-      {} as any,
-      prisma as any,
-      { trackShipment: jest.fn() },
-      portal as any,
+      {
+        courierDocument: new CourierDocumentUseCase(
+          new PrismaShippingDataAdapter(prisma),
+          portal as any,
+          http as any,
+        ),
+      } as any,
       {} as any,
       {} as any,
     );

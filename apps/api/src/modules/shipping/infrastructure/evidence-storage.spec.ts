@@ -7,6 +7,9 @@ import {
   NotFoundException,
 } from '@nestjs/common';
 import { ShippingController } from './shipping.controller';
+import { DeliveryEvidenceUseCase } from '../application/delivery-evidence.use-case';
+import { PrismaShippingDataAdapter } from './prisma-shipping-data.adapter';
+import { PrismaEvidenceDataAdapter } from './prisma-evidence-data.adapter';
 import { DeliverStoreFlowAction } from '../flow-actions/deliver-store.flow-action';
 import {
   EvidenceStorage,
@@ -114,19 +117,16 @@ describe('ShippingController — evidence upload & download + DeliverStoreFlowAc
 
   const makeController = (customStorage?: EvidenceStorage) => {
     const c = new ShippingController(
+      {
+        deliveryEvidence: new DeliveryEvidenceUseCase(
+          new PrismaShippingDataAdapter(prisma),
+          new PrismaEvidenceDataAdapter(prisma),
+          customStorage ?? storage,
+          audit,
+        ),
+      } as any,
       {} as any,
       {} as any,
-      {} as any,
-      {} as any,
-      {} as any,
-      {} as any,
-      prisma,
-      { trackShipment: jest.fn() },
-      {} as any,
-      {} as any,
-      {} as any,
-      audit,
-      customStorage ?? storage,
     );
     return c;
   };
