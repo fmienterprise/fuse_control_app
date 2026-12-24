@@ -2,9 +2,12 @@ import {
   ExcelCampaignParser,
   PromotionCampaignEngine,
   RawPromotionRow,
+  matchCampaignItems,
 } from './promotions-engine';
 import { PromotionScheduler } from '../infrastructure/promotion-scheduler';
 import { PromotionsController } from '../infrastructure/promotions.controller';
+import { PrismaCampaignsRepository } from '../infrastructure/prisma-campaigns.repository';
+import { UploadCampaignUseCase } from '../application/upload-campaign.use-case';
 import { CampaignStatus, UserRole } from '@fuse/shared-types';
 
 describe('PromotionsEngine (TDD Suite — Ofertas Cyber 00:00 & Rollback 23:59 / RES-002)', () => {
@@ -132,8 +135,14 @@ describe('PromotionsEngine (TDD Suite — Ofertas Cyber 00:00 & Rollback 23:59 /
           create: jest.fn().mockImplementation(({ data }) => Promise.resolve({ id: 'camp-1', ...data })),
         },
       };
-      const schedulerMock = {} as any;
-      const controller = new PromotionsController(prismaMock as any, schedulerMock);
+      const controller = new PromotionsController(
+        {} as any,
+        new UploadCampaignUseCase(
+          new PrismaCampaignsRepository(prismaMock as any),
+        ),
+        {} as any,
+        {} as any,
+      );
 
       const res = await controller.uploadCampaign(
         {
@@ -152,6 +161,49 @@ describe('PromotionsEngine (TDD Suite — Ofertas Cyber 00:00 & Rollback 23:59 /
       );
       expect(res.appliedInStore).toBe(false);
       expect(res.createdBy).toBe('Samir FUSE');
+    });
+  });
+
+  describe('4. Homologación de SKUs con el catálogo (matchCampaignItems)', () => {
+    const valid = [
+      { sku: '787879156301', originalPrice: 159, salePrice: 119, discountPercent: 25.16 },
+      { sku: 'SKU-SIN-MAPPING', originalPrice: 129, salePrice: 99, discountPercent: 23.26 },
+    ];
+
+    it('empareja por bsaleSku y por shopifySku y descarta los SKUs sin homologar', () => {
+      const items = matchCampaignItems(valid, [
+        { id: 'vm-1', bsaleSku: '787879156301', shopifySku: null },
+        { id: 'vm-2', bsaleSku: 'OTRO-BSALE', shopifySku: 'SKU-ALIAS' },
+      ]);
+
+      expect(items).toEqual([
+        {
+          variantMappingId: 'vm-1',
+          originalPricePen: 159,
+          salePricePen: 119,
+          originalCompareAtPen: 159,
+        },
+      ]);
+
+      const alias = matchCampaignItems(
+        [{ sku: 'SKU-ALIAS', originalPrice: 129, salePrice: 99, discountPercent: 23.26 }],
+        [{ id: 'vm-2', bsaleSku: 'OTRO-BSALE', shopifySku: 'SKU-ALIAS' }],
+      );
+      expect(alias).toHaveLength(1);
+      expect(alias[0].variantMappingId).toBe('vm-2');
+    });
+
+    it('conserva el orden de las filas válidas aunque el catálogo venga en otro orden', () => {
+      const items = matchCampaignItems(valid, [
+        { id: 'vm-b', bsaleSku: 'SKU-SIN-MAPPING', shopifySku: null },
+        { id: 'vm-a', bsaleSku: '787879156301', shopifySku: null },
+      ]);
+
+      expect(items.map((i) => i.variantMappingId)).toEqual(['vm-a', 'vm-b']);
+    });
+
+    it('devuelve una lista vacía cuando ninguna fila tiene mapping homologado', () => {
+      expect(matchCampaignItems(valid, [])).toEqual([]);
     });
   });
 });
