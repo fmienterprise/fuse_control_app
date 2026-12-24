@@ -1,8 +1,25 @@
+import * as fs from 'fs';
+import * as path from 'path';
+import { DispatchSyncPort } from '../ports/dispatch-sync.port';
 import {
   BSALE_DISPATCH_SYNC_COMPLETED,
   BSALE_DISPATCH_SYNC_REVIEW,
   SyncBsaleDispatchesUseCase,
 } from './sync-bsale-dispatches.use-case';
+
+/**
+ * Doble profundo de `DispatchSyncPort` (G-03): `jest.fn` en cada método,
+ * sin importar Prisma ni infraestructura. Se deriva del puerto para que siga
+ * su forma si el puerto cambia.
+ */
+type MockedPortDeep<T> = {
+  [P in keyof T]: T[P] extends (...args: any[]) => any
+    ? jest.MockedFunction<T[P]>
+    : T[P] extends object
+      ? MockedPortDeep<T[P]>
+      : T[P];
+};
+type DispatchSyncDouble = MockedPortDeep<DispatchSyncPort>;
 
 function valueAtPath(row: any, path: string[]) {
   return path.reduce((value, key) => value?.[key], row);
@@ -87,7 +104,7 @@ function makeHarness({
       String(order.state ?? '').toUpperCase(),
     );
 
-  const prisma: any = {
+  const store: any = {
     orderJournal: {
       findUnique: jest.fn(({ where }: any) => orders.find((order) => order.id === where.id) ?? null),
       findMany: jest.fn(() => orders),
@@ -113,7 +130,7 @@ function makeHarness({
     },
   };
 
-  prisma.$queryRaw = jest.fn((...args: any[]) => {
+  store.queryRaw = jest.fn((...args: any[]) => {
     const sqlParts = args[0];
     const sql = Array.isArray(sqlParts) ? sqlParts.join('') : String(sqlParts);
     // Relaciones FUSE (BSALE_SHIPPING_CREATED) — para processFuseRelation
@@ -199,7 +216,7 @@ function makeHarness({
         shipping_flow_state: flows.get(order.id) ?? null,
       }));
   });
-  prisma.$executeRaw = jest.fn((...args: any[]) => {
+  store.executeRaw = jest.fn((...args: any[]) => {
     // args[0] can be a TemplateStringsArray (for Prisma $executeRaw`...`)
     const sqlParts = args[0];
     const sql = Array.isArray(sqlParts) ? sqlParts.join('') : String(sqlParts);
@@ -288,7 +305,7 @@ function makeHarness({
     retryFlags.set(orderId, false);
     return 1;
   });
-  prisma.$transaction = jest.fn((callback: any) => callback(prisma));
+  store.transaction = jest.fn((callback: any) => callback(store));
 
   const reader = {
     readByRelation: jest.fn(),
@@ -299,8 +316,10 @@ function makeHarness({
     listRecentActive: jest.fn().mockResolvedValue([]),
   };
 
+  // Doble del puerto: implementa DispatchSyncPort sin Prisma (G-03).
+  const portDouble = store as unknown as DispatchSyncDouble;
   return {
-    prisma,
+    store: portDouble,
     reader,
     audits,
     observations,
@@ -309,7 +328,7 @@ function makeHarness({
     guideNumbers,
     retryFlags,
     orders,
-    useCase: new SyncBsaleDispatchesUseCase(prisma, reader as any, erp),
+    useCase: new SyncBsaleDispatchesUseCase(portDouble, reader as any, erp),
   };
 }
 
@@ -503,13 +522,13 @@ describe('SyncBsaleDispatchesUseCase (S11)', () => {
     // Hold both cycles at the completion-relation read so they reach the
     // review critical section together. The transaction model then serializes
     // the advisory-lock critical section like PostgreSQL does across processes.
-    const originalFindFirst = harness.prisma.auditLog.findFirst.getMockImplementation()!;
+    const originalFindFirst = harness.store.auditLog.findFirst.getMockImplementation()!;
     let relationReads = 0;
     let releaseRelations!: () => void;
     const relationGate = new Promise<void>((resolve) => {
       releaseRelations = resolve;
     });
-    harness.prisma.auditLog.findFirst.mockImplementation((args: any) => {
+    harness.store.auditLog.findFirst.mockImplementation((args: any) => {
       if (args.where?.actionCode === BSALE_DISPATCH_SYNC_COMPLETED) {
         relationReads += 1;
         if (relationReads === 2) releaseRelations();
@@ -519,8 +538,8 @@ describe('SyncBsaleDispatchesUseCase (S11)', () => {
     });
 
     let transactionQueue = Promise.resolve();
-    harness.prisma.$transaction.mockImplementation((callback: any) => {
-      const run = transactionQueue.then(() => callback(harness.prisma));
+    harness.store.transaction.mockImplementation((callback: any) => {
+      const run = transactionQueue.then(() => callback(harness.store));
       transactionQueue = run.then(
         () => undefined,
         () => undefined,
@@ -529,14 +548,16 @@ describe('SyncBsaleDispatchesUseCase (S11)', () => {
     });
     // The lock column is `void`: it must use $executeRaw. $queryRaw fails to
     // deserialize it in production and silently aborts every shipping.
-    const originalExecuteRaw = harness.prisma.$executeRaw.getMockImplementation()!;
+    const originalExecuteRaw = harness.store.executeRaw.getMockImplementation() as (
+      ...args: any[]
+    ) => any;
     const lockKeys: string[] = [];
-    harness.prisma.$queryRaw.mockImplementation((...args: any[]) => {
+    harness.store.queryRaw.mockImplementation((...args: any[]) => {
       const sql = String(args[0].join('?'));
       if (sql.includes('pg_advisory_xact_lock')) throw new Error('lock must use $executeRaw');
       return Promise.resolve([]);
     });
-    harness.prisma.$executeRaw.mockImplementation((...args: any[]) => {
+    harness.store.executeRaw.mockImplementation((...args: any[]) => {
       const sql = String(args[0].join('?'));
       if (sql.includes('pg_advisory_xact_lock')) {
         lockKeys.push(String(args[1]));
@@ -1081,5 +1102,30 @@ describe('SyncBsaleDispatchesUseCase (S11)', () => {
 
     expect(result.recovered).toBe(1);
     expect(harness.guides.get('order-1')).toBe('DC01-5157');
+  });
+});
+
+describe('G-03 — la capa de aplicación de la sincronización no depende de Prisma', () => {
+  it('ni el caso de uso ni su puerto importan @prisma/* ni infraestructura', () => {
+    const forbidden: string[] = [];
+    const applicationFiles = [
+      'modules/sales/application/use-cases/sync-bsale-dispatches.use-case.ts',
+      'modules/sales/application/ports/dispatch-sync.port.ts',
+    ];
+    for (const relative of applicationFiles) {
+      const absolute = path.join(process.cwd(), 'src', relative);
+      if (!fs.existsSync(absolute)) {
+        forbidden.push(`${relative}: falta el archivo`);
+        continue;
+      }
+      const source = fs.readFileSync(absolute, 'utf8');
+      for (const match of source.matchAll(/from\s+'([^']+)'/g)) {
+        const spec = match[1];
+        if (spec.startsWith('@prisma/') || spec.includes('infrastructure')) {
+          forbidden.push(`${relative} importa '${spec}'`);
+        }
+      }
+    }
+    expect(forbidden).toEqual([]);
   });
 });

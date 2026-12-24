@@ -1,7 +1,13 @@
 import { validateCustomerDocument } from '@fuse/shared-types';
 import { Inject, Injectable, Logger, Optional } from '@nestjs/common';
-import { Prisma } from '@prisma/client';
-import { PrismaService } from '../../../../shared/infrastructure/prisma.service';
+import {
+  DISPATCH_SYNC_PORT,
+  DispatchSyncPort,
+  DispatchSyncStore,
+  emptySql,
+  joinSql,
+  sql,
+} from '../ports/dispatch-sync.port';
 import {
   BsaleShippingReader,
   BsaleShippingRecord,
@@ -44,7 +50,7 @@ interface AuditedRelation {
   bsaleDocumentId?: number;
 }
 
-type Store = PrismaService | Prisma.TransactionClient;
+type Store = DispatchSyncStore;
 
 function nameKey(raw: unknown): string {
   return String(raw ?? '')
@@ -216,7 +222,7 @@ export class SyncBsaleDispatchesUseCase {
   private readonly logger = new Logger(SyncBsaleDispatchesUseCase.name);
 
   constructor(
-    private readonly prisma: PrismaService,
+    @Inject(DISPATCH_SYNC_PORT) private readonly store: DispatchSyncPort,
     private readonly reader: BsaleShippingReader,
     @Optional() @Inject(ERP_PORT) private readonly erp?: IErpPort | null,
   ) {}
@@ -255,7 +261,7 @@ export class SyncBsaleDispatchesUseCase {
 
     let relations: AuditedRelation[] = [];
     try {
-      const audits = await this.prisma.auditLog.findMany({
+      const audits = await this.store.auditLog.findMany({
         where: { actionCode: CREATED_ACTION },
         orderBy: { createdAt: 'desc' },
         take: 500,
@@ -353,7 +359,7 @@ export class SyncBsaleDispatchesUseCase {
    */
   private async backfillGuidesForFinalOrders(shippings: BsaleShippingRecord[]): Promise<number> {
     // 1) Orders sin guía ni dispatch_serial (caso original)
-    const ordersNoGuide: any[] = await this.prisma.$queryRaw`
+    const ordersNoGuide: any[] = await this.store.queryRaw`
       SELECT id, "customerName", "customerDniRuc", "grossTotalPen", "bsaleDocumentId",
              COALESCE("shopifyCreatedAt", "paidAt") AS "saleAt"
         FROM orders_journal
@@ -364,7 +370,7 @@ export class SyncBsaleDispatchesUseCase {
          AND state::text NOT IN ('FAILED', 'ANULADO', 'CANCELED', 'CANCELLED', 'CANCELLED_NO_STOCK')
     `;
     // 2) T21: Orders CON guía pero SIN dispatch_serial (despacho BSale falló)
-    const ordersHasGuideNoSerial: any[] = await this.prisma.$queryRaw`
+    const ordersHasGuideNoSerial: any[] = await this.store.queryRaw`
       SELECT id, "customerName", "customerDniRuc", "grossTotalPen", "bsaleDocumentId",
              COALESCE("shopifyCreatedAt", "paidAt") AS "saleAt"
         FROM orders_journal
@@ -388,10 +394,10 @@ export class SyncBsaleDispatchesUseCase {
     const orderLinesById = new Map<string, any[]>();
     if (
       usable.some((s) => Boolean(identityOf(s.clientCode)) && s.details.length > 0) &&
-      typeof this.prisma.orderJournal?.findMany === 'function'
+      typeof this.store.orderJournal?.findMany === 'function'
     ) {
       const targetIds = taggedOrders.map((entry) => entry.order.id);
-      const rows = await this.prisma.orderJournal.findMany({
+      const rows = await this.store.orderJournal.findMany({
         where: { id: { in: targetIds } },
         select: { id: true, lines: true },
       });
@@ -435,18 +441,18 @@ export class SyncBsaleDispatchesUseCase {
       const found = matches.get(order.id) ?? [];
       if (found.length !== 1 || (claims.get(found[0].shipping.id) ?? 0) !== 1) continue;
       const { shipping, matchedBy } = found[0];
-      if (await this.findCompletionRelation(shipping, this.prisma)) continue;
+      if (await this.findCompletionRelation(shipping, this.store)) continue;
       const guide = String(shipping.guideSerial);
-      const done = await this.prisma.$transaction(async (tx) => {
-        const updated = await tx.$executeRaw`
+      const done = await this.store.transaction(async (tx) => {
+        const updated = await tx.executeRaw`
           UPDATE orders_journal
-             SET ${isNoGuide ? Prisma.sql`shipping_guide_number = ${guide},` : Prisma.empty}
+             SET ${isNoGuide ? sql`shipping_guide_number = ${guide},` : emptySql}
                  shipping_dispatch_serial = COALESCE(NULLIF(shipping_dispatch_serial, ''), ${guide}),
                  shipping_dispatch_retry = FALSE
            WHERE id = ${order.id}::uuid
             ${isNoGuide
-              ? Prisma.sql`AND (shipping_guide_number IS NULL OR shipping_guide_number = '')`
-              : Prisma.sql`AND shipping_guide_number IS NOT NULL AND shipping_guide_number <> '' AND (shipping_dispatch_serial IS NULL OR shipping_dispatch_serial = '')`}
+              ? sql`AND (shipping_guide_number IS NULL OR shipping_guide_number = '')`
+              : sql`AND shipping_guide_number IS NOT NULL AND shipping_guide_number <> '' AND (shipping_dispatch_serial IS NULL OR shipping_dispatch_serial = '')`}
             AND shipping_flow_state = 'DISPATCHED'
         `;
         if (updated !== 1) return false;
@@ -502,7 +508,7 @@ export class SyncBsaleDispatchesUseCase {
   private async processFuseRelation(
     relation: AuditedRelation,
   ): Promise<'closed' | 'review' | 'skipped'> {
-    const order = await this.prisma.orderJournal.findUnique({
+    const order = await this.store.orderJournal.findUnique({
       where: { id: relation.targetRef },
       include: { lines: true },
     });
@@ -559,7 +565,7 @@ export class SyncBsaleDispatchesUseCase {
     loadCandidates: () => Promise<any[]>,
   ): Promise<'closed' | 'review' | 'skipped'> {
     if (shipping.state !== 0 || shipping.officeId !== OFFICE_ID) return 'skipped';
-    if (await this.findCompletionRelation(shipping, this.prisma)) return 'skipped';
+    if (await this.findCompletionRelation(shipping, this.store)) return 'skipped';
 
     const clientIdentity = identityOf(shipping.clientCode);
     const hasFallbackIdentity =
@@ -632,7 +638,7 @@ export class SyncBsaleDispatchesUseCase {
   }
 
   private async loadExternalCandidates(): Promise<any[]> {
-    const orders = await this.prisma.orderJournal.findMany({
+    const orders = await this.store.orderJournal.findMany({
       where: {
         documentTypeId: { in: [45, 49, 50, 51] },
         bsaleDocumentId: { not: null },
@@ -653,8 +659,8 @@ export class SyncBsaleDispatchesUseCase {
 
   private async loadFlowStates(orderIds: string[]): Promise<Map<string, string | null>> {
     if (orderIds.length === 0) return new Map();
-    const ids = Prisma.join(orderIds.map((id) => Prisma.sql`${id}::uuid`));
-    const rows: any[] = await this.prisma.$queryRaw`
+    const ids = joinSql(orderIds.map((id) => sql`${id}::uuid`));
+    const rows: any[] = await this.store.queryRaw`
       SELECT id, shipping_flow_state
         FROM orders_journal
        WHERE id IN (${ids})
@@ -685,7 +691,7 @@ export class SyncBsaleDispatchesUseCase {
     const expectedDocumentId = expectedBsaleDocumentId ?? null;
     const guideSerial = String(shipping.guideSerial ?? shipping.guideNumber ?? '').trim() || null;
 
-    return this.prisma.$transaction(
+    return this.store.transaction(
       async (tx) => {
         if (expectedDocumentId !== null) {
           const currentIdentity = await tx.orderJournal.findUnique({
@@ -698,9 +704,9 @@ export class SyncBsaleDispatchesUseCase {
           return false;
         }
         let nextFlow = initialFlow;
-        if (order?.delivery_mode === undefined && order?.deliveryMode === undefined && typeof tx.$queryRaw === 'function') {
+        if (order?.delivery_mode === undefined && order?.deliveryMode === undefined && typeof tx.queryRaw === 'function') {
           try {
-            const dmRows: any[] = await tx.$queryRaw`
+            const dmRows: any[] = await tx.queryRaw`
               SELECT delivery_mode FROM orders_journal WHERE id = ${order.id}::uuid
             `;
             const dm = dmRows?.[0]?.delivery_mode ?? null;
@@ -711,7 +717,7 @@ export class SyncBsaleDispatchesUseCase {
             // Fallback to initialFlow if delivery_mode column is not present in lightweight mocks
           }
         }
-        const updated = await tx.$executeRaw`
+        const updated = await tx.executeRaw`
           UPDATE orders_journal
              SET shipping_flow_state = ${nextFlow},
                  shipping_guide_number = COALESCE(NULLIF(shipping_guide_number, ''), ${guideSerial}),
@@ -751,7 +757,7 @@ export class SyncBsaleDispatchesUseCase {
         );
         return true;
       },
-      { isolationLevel: Prisma.TransactionIsolationLevel.Serializable },
+      { isolationLevel: 'Serializable' },
     );
   }
 
@@ -766,10 +772,10 @@ export class SyncBsaleDispatchesUseCase {
       : `BSALE-GUIDE-${shipping.guideId ?? 'UNKNOWN'}`;
     const lockKey = `${BSALE_DISPATCH_SYNC_REVIEW}:${targetRef}`;
 
-    return this.prisma.$transaction(async (tx) => {
+    return this.store.transaction(async (tx) => {
       // One lock per review transaction, keyed consistently by action+shipping.
       // It serializes dedup across cron processes and is released at commit/rollback.
-      await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtextextended(${lockKey}, 0))`;
+      await tx.executeRaw`SELECT pg_advisory_xact_lock(hashtextextended(${lockKey}, 0))`;
       const previous = await tx.auditLog.findMany({
         where: { actionCode: BSALE_DISPATCH_SYNC_REVIEW, targetRef },
         orderBy: { createdAt: 'desc' },
@@ -832,7 +838,7 @@ export class SyncBsaleDispatchesUseCase {
   ): Promise<void> {
     let rows: any[] = [];
     try {
-      rows = await this.prisma.$queryRaw`
+      rows = await this.store.queryRaw`
         SELECT id, "orderNumber", "documentTypeId", "bsaleDocumentId", "customerName"
           FROM orders_journal
          WHERE shipping_flow_state IN ('DISPATCHED', 'DELIVERED_STORE')
@@ -863,7 +869,7 @@ export class SyncBsaleDispatchesUseCase {
         const documented = physicalMultiset(facts?.details ?? []);
         if (!documented) continue;
 
-        const createdAudits = await this.prisma.auditLog.findMany({
+        const createdAudits = await this.store.auditLog.findMany({
           where: { actionCode: CREATED_ACTION, targetRef: order.id },
           orderBy: { createdAt: 'desc' },
           take: 20,
@@ -956,7 +962,7 @@ export class SyncBsaleDispatchesUseCase {
   }
 
   private async serialBelongsToAnotherOrder(orderId: string, serial: string): Promise<boolean> {
-    const rows = await this.prisma.$queryRaw`
+    const rows = await this.store.queryRaw`
       SELECT id FROM orders_journal
        WHERE shipping_dispatch_serial = ${serial}
          AND id <> ${orderId}::uuid
@@ -975,7 +981,7 @@ export class SyncBsaleDispatchesUseCase {
 
     let pending: any[] = [];
     try {
-      pending = await this.prisma.$queryRaw`
+      pending = await this.store.queryRaw`
         SELECT id, "orderNumber", "documentTypeId", "bsaleDocumentId",
                shipping_guide_number, customer_address, "customerName"
           FROM orders_journal
@@ -999,7 +1005,7 @@ export class SyncBsaleDispatchesUseCase {
       try {
         // Si ya existe BSALE_SHIPPING_CREATED para este documento, recuperar el DC01
         // desde BSale en vez de crear un segundo despacho duplicado.
-        const existingCreated = await this.prisma.auditLog.findMany({
+        const existingCreated = await this.store.auditLog.findMany({
           where: { actionCode: CREATED_ACTION, targetRef: order.id },
           orderBy: { createdAt: 'desc' },
           take: 20,
@@ -1035,9 +1041,9 @@ export class SyncBsaleDispatchesUseCase {
         });
         const dispatchSerial = String(shippingRes?.guideSerial ?? '').trim() || null;
 
-        await this.prisma.$transaction(async (tx) => {
+        await this.store.transaction(async (tx) => {
           if (dispatchSerial) {
-            await tx.$executeRaw`
+            await tx.executeRaw`
               UPDATE orders_journal
                  SET shipping_dispatch_serial = COALESCE(NULLIF(shipping_dispatch_serial, ''), ${dispatchSerial}),
                      shipping_dispatch_retry = FALSE
@@ -1075,7 +1081,7 @@ export class SyncBsaleDispatchesUseCase {
           `[BSALE_SHIPPING_RETRY] Reintento fallido para doc ${bsaleDocumentId} (pedido ${order.id}): ${reason}`,
         );
         result.errors += 1;
-        await this.prisma.auditLog.create({
+        await this.store.auditLog.create({
           data: {
             userId: null,
             actorRole: 'Sistema',
@@ -1099,8 +1105,8 @@ export class SyncBsaleDispatchesUseCase {
     dispatchSerial: string,
     observation = `Despacho BSale ${dispatchSerial} recuperado y vinculado en reintento automático.`,
   ): Promise<void> {
-    await this.prisma.$transaction(async (tx) => {
-      await tx.$executeRaw`
+    await this.store.transaction(async (tx) => {
+      await tx.executeRaw`
         UPDATE orders_journal
            SET shipping_dispatch_serial = COALESCE(NULLIF(shipping_dispatch_serial, ''), ${dispatchSerial}),
                shipping_dispatch_retry = FALSE
