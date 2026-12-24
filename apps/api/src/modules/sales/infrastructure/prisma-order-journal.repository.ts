@@ -1,6 +1,7 @@
-import { Injectable } from '@nestjs/common';
+import { Injectable, Optional } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
 import { PrismaService } from '../../../shared/infrastructure/prisma.service';
+import { DualWriteOrdersService } from '../application/dual-write-orders.service';
 import {
   IOrderJournalRepository,
   CreateOrderWithLinesInput,
@@ -22,7 +23,11 @@ export class PrismaOrderJournalRepository
     IReconciliationJournalRepository,
     IEmissionJournalRepository
 {
-  constructor(private readonly prisma: PrismaService) {}
+  constructor(
+    private readonly prisma: PrismaService,
+    /** Fase 2 (T4) — espejo orders/order_shipments (opcional: tests legados sin él). */
+    @Optional() private readonly dualWrite?: DualWriteOrdersService,
+  ) {}
 
   async findByShopifyOrderId(shopifyOrderId: string): Promise<any | null> {
     if (!shopifyOrderId) return null;
@@ -244,6 +249,8 @@ export class PrismaOrderJournalRepository
           : {}),
       },
     });
+    // Fase 2 (T4) — dual-write: state/errorCode del legado → orders.
+    await this.dualWrite?.syncOrder(orderId);
   }
 
   /**
@@ -278,6 +285,10 @@ export class PrismaOrderJournalRepository
           : {}),
       },
     });
+    if (result.count === 1) {
+      // Fase 2 (T4) — dual-write: solo el ganador de la carrera espeja.
+      await this.dualWrite?.syncOrder(snapshot.orderId);
+    }
     return result.count === 1;
   }
 

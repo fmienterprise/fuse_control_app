@@ -10,6 +10,7 @@ import {
   BsaleShippingRecord,
 } from '../../../../shared/adapters/bsale/bsale-shipping.reader';
 import { ERP_PORT, IErpPort } from '../../../../shared/ports/erp.port';
+import { DualWriteOrdersService } from '../dual-write-orders.service';
 
 import { DispatchRecoverySync } from './sync-bsale-dispatches.recovery';
 import {
@@ -54,6 +55,8 @@ export class SyncBsaleDispatchesUseCase {
     @Inject(DISPATCH_SYNC_PORT) private readonly store: DispatchSyncPort,
     private readonly reader: BsaleShippingReader,
     @Optional() @Inject(ERP_PORT) private readonly erp?: IErpPort | null,
+    /** Fase 2 (T4) — espejo orders/order_shipments (opcional: tests legados sin él). */
+    @Optional() private readonly dualWrite?: DualWriteOrdersService,
   ) {
     this.recovery = new DispatchRecoverySync(this.store, this.reader, this.erp, this.logger);
   }
@@ -372,7 +375,7 @@ export class SyncBsaleDispatchesUseCase {
     const expectedDocumentId = expectedBsaleDocumentId ?? null;
     const guideSerial = String(shipping.guideSerial ?? shipping.guideNumber ?? '').trim() || null;
 
-    return this.store.transaction(
+    const closed = await this.store.transaction(
       async (tx) => {
         if (expectedDocumentId !== null) {
           const currentIdentity = await tx.orderJournal.findUnique({
@@ -440,6 +443,12 @@ export class SyncBsaleDispatchesUseCase {
       },
       { isolationLevel: 'Serializable' },
     );
+    if (closed) {
+      // Fase 2 (T4) — el tx del puerto YA hizo commit: el espejo corre con el
+      // cliente por defecto (fire-and-report) y solo si el cierre persistió.
+      await this.dualWrite?.syncOrder(order.id);
+    }
+    return closed;
   }
 
   private async recordReview(

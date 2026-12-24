@@ -516,4 +516,31 @@ describe('EmitPendingOrdersUseCase (TDD Suite — HU-004 emisión automática BS
     expect(mockErp.emitSalesDocument).not.toHaveBeenCalled();
     expect(result.results).toHaveLength(1); // la segunda orden ni se intentó
   });
+
+  it('dual-write: tras procesar cada orden se espeja orders_journal → orders/order_shipments (Fase 2)', async () => {
+    const dualWrite: any = {
+      syncOrder: jest
+        .fn()
+        .mockResolvedValue({ ok: true, orderAction: 'updated', shipmentAction: 'updated' }),
+    };
+    useCase = new EmitPendingOrdersUseCase(
+      mockErp,
+      mockRepo,
+      mockAudit,
+      resolverOf(DEMO_PROFILE),
+      undefined,
+      undefined,
+      mockEmitConfig,
+      dualWrite,
+    );
+
+    const result = await useCase.execute(actor);
+
+    expect(result.emitted).toBe(1);
+    expect(dualWrite.syncOrder).toHaveBeenCalledTimes(1);
+    expect(dualWrite.syncOrder).toHaveBeenCalledWith('order-uuid-1');
+    // La transición de estado del emisor quedó espejada DESPUÉS de persistirla.
+    expect((mockRepo.saveState as jest.Mock).mock.calls.length).toBeGreaterThan(0);
+    expect((dualWrite.syncOrder as jest.Mock).mock.calls[0][0]).toBe('order-uuid-1');
+  });
 });

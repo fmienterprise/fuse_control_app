@@ -26,6 +26,7 @@ import {
 import { AUDIT_LOG_PORT, IAuditLogPort } from '../ports/audit-log.port';
 import { OrderIngestionStateMachine } from '../../domain/order-ingestion-state-machine';
 import { TaxAndRoundingCalculator } from '../../domain/tax-and-rounding-calculator';
+import { DualWriteOrdersService } from '../dual-write-orders.service';
 
 import {
   EMISSION_JOURNAL_REPO,
@@ -114,6 +115,12 @@ export class EmitPendingOrdersUseCase {
      */
     @Inject(SALES_EMIT_CONFIG_PORT)
     private readonly emitConfig?: ISalesEmitConfigPort,
+    /**
+     * Fase 2 (T4) — espejo orders/order_shipments. Opcional al final para no
+     * romper las construcciones manuales legadas (specs que no lo pasan).
+     */
+    @Optional()
+    private readonly dualWrite?: DualWriteOrdersService,
   ) {
     this.payloadBuilder = new EmissionPayloadBuilder(
       this.calculator,
@@ -286,6 +293,9 @@ export class EmitPendingOrdersUseCase {
       }
 
       const outcome = await this.processOrder(order, ctx, profile, officeStockMap);
+      // Fase 2 (T4) — dual-write: tras TODAS las escrituras de esta orden
+      // (contactos §7.8 + transiciones de estado) se espeja el legado.
+      await this.dualWrite?.syncOrder(order.id);
       result.results.push(outcome);
 
       if (outcome.outcome === 'SKIPPED') {

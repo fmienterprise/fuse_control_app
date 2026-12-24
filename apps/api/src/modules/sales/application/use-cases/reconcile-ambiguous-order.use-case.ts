@@ -1,5 +1,6 @@
-import { Inject, Injectable, NotFoundException } from '@nestjs/common';
+import { Inject, Injectable, NotFoundException, Optional } from '@nestjs/common';
 import { OrderState } from '@fuse/shared-types';
+import { DualWriteOrdersService } from '../dual-write-orders.service';
 
 export interface IReconciliationErpPort {
   searchDocuments(params: { state?: number }): Promise<any[]>;
@@ -41,6 +42,8 @@ export class ReconcileAmbiguousOrderUseCase {
     private readonly erpPort: IReconciliationErpPort,
     @Inject(RECONCILIATION_JOURNAL_REPO)
     private readonly journalRepo: IReconciliationJournalRepository,
+    /** Fase 2 (T4) — espejo orders/order_shipments (opcional: tests legados sin él). */
+    @Optional() private readonly dualWrite?: DualWriteOrdersService,
   ) {}
 
   async execute(shopifyOrderId: string): Promise<ReconciliationResult> {
@@ -67,6 +70,8 @@ export class ReconcileAmbiguousOrderUseCase {
       await this.journalRepo.updateStateToReviewRequired(order.id, reasonCode, {
         error: error.message,
       });
+      // Fase 2 (T4) — dual-write: la transición ya quedó escrita en el legado.
+      await this.dualWrite?.syncOrder(order.id);
       throw error;
     }
 
@@ -81,6 +86,8 @@ export class ReconcileAmbiguousOrderUseCase {
       } else {
         await this.journalRepo.updateStateToCompleted(order.id, exactMatch.id);
       }
+      // Fase 2 (T4) — dual-write: COMPLETED → orders.state/bsale_*.
+      await this.dualWrite?.syncOrder(order.id);
       return {
         outcome: 'FOUND_BY_SALES_ID',
         bsaleDocumentId: exactMatch.id,
@@ -106,6 +113,8 @@ export class ReconcileAmbiguousOrderUseCase {
         'ECONOMIC_CANDIDATE_FOUND',
         { candidateDocId: economicCandidate.id, docTotal: economicCandidate.totalAmount },
       );
+      // Fase 2 (T4) — dual-write: REVIEW_REQUIRED → orders.state/errorCode.
+      await this.dualWrite?.syncOrder(order.id);
       return {
         outcome: 'ECONOMIC_MATCH_REQUIRES_REVIEW',
         candidateDocId: economicCandidate.id,
@@ -115,6 +124,9 @@ export class ReconcileAmbiguousOrderUseCase {
 
     // 4. Ausencia 100% verificada: seguro para reintentar emisión
     await this.journalRepo.updateStateToValidated(order.id, true);
+
+    // Fase 2 (T4) — dual-write: VALIDATED → orders.state/errorCode.
+    await this.dualWrite?.syncOrder(order.id);
 
     return {
       outcome: 'CONFIRMED_ABSENT_READY_TO_RETRY',

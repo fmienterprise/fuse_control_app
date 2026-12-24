@@ -16,6 +16,7 @@ import {
   loadFullFlowOrder,
   runWithTransactionalAudit,
 } from './flow-audit-snapshot';
+import { DualWriteOrdersService } from '../../sales/application/dual-write-orders.service';
 
 export interface VoidDispatchAndRevertInput {
   reason?: string;
@@ -56,6 +57,8 @@ export class VoidDispatchAndRevertFlowAction {
     private readonly prisma: PrismaService,
     private readonly audit: AuditLogWriter,
     @Optional() @Inject(ERP_PORT) private readonly erp?: IErpPort | null,
+    /** Fase 2 (T4) — espejo orders/order_shipments (opcional: tests legados sin él). */
+    @Optional() private readonly dualWrite?: DualWriteOrdersService,
   ) {}
 
   async execute(
@@ -168,6 +171,9 @@ export class VoidDispatchAndRevertFlowAction {
                  "updatedAt" = NOW()
            WHERE id = ${orderId}::uuid
         `;
+
+        // Fase 2 (T4) — dual-write dentro del mismo tx del flujo.
+        await this.dualWrite?.syncOrder(orderId, tx);
       },
     );
 

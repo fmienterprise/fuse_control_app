@@ -9,6 +9,7 @@ import {
 } from '../domain/carrier-switch';
 import { SHIPPING_AUDIT_PORT, ShippingAuditPort } from './ports/shipping-audit.port';
 import { SHIPPING_DATA_PORT, ShippingDataPort } from './ports/shipping-data.port';
+import { DualWriteOrdersService } from '../../sales/application/dual-write-orders.service';
 
 /**
  * T28 — cambio de courier ANTES de emitir la guía (solo envíos pendientes).
@@ -28,6 +29,8 @@ export class SwitchCarrierUseCase {
   constructor(
     @Inject(SHIPPING_DATA_PORT) private readonly data: ShippingDataPort,
     @Optional() @Inject(SHIPPING_AUDIT_PORT) private readonly audit?: ShippingAuditPort,
+    /** Fase 2 (T4) — espejo orders/order_shipments (opcional: tests legados sin él). */
+    @Optional() private readonly dualWrite?: DualWriteOrdersService,
   ) {}
 
   async execute(id: string, rawCarrier: string | undefined, user?: AuthUser) {
@@ -66,6 +69,9 @@ export class SwitchCarrierUseCase {
         text: carrierSwitchAuditText(carrier),
       },
     });
+
+    // Fase 2 (T4) — dual-write: shipping_carrier → order_shipments.carrier.
+    await this.dualWrite?.syncOrder(order.id);
 
     return {
       success: true,

@@ -3,6 +3,7 @@ import * as path from 'path';
 import {
   BSALE_DISPATCH_SYNC_COMPLETED,
   BSALE_DISPATCH_SYNC_REVIEW,
+  SyncBsaleDispatchesUseCase,
 } from './sync-bsale-dispatches.use-case';
 import { makeHarness, makeOrder, makeShipping } from './sync-bsale-dispatches.harness';
 describe('SyncBsaleDispatchesUseCase (S11)', () => {
@@ -334,5 +335,69 @@ describe('G-03 — la capa de aplicación de la sincronización no depende de Pr
       }
     }
     expect(forbidden).toEqual([]);
+  });
+});
+
+describe('SyncBsaleDispatchesUseCase — dual-write al espejo orders/order_shipments (Fase 2)', () => {
+  const makeDualWrite = () => ({
+    syncOrder: jest
+      .fn()
+      .mockResolvedValue({ ok: true, orderAction: 'updated', shipmentAction: 'updated' }),
+  });
+
+  it('cierre de despacho en orders_journal → syncOrder del espejo tras el commit del tx', async () => {
+    const harness = makeHarness({
+      creationAudits: [
+        {
+          actionCode: 'BSALE_SHIPPING_CREATED',
+          targetRef: 'order-1',
+          payloadDiff: { bsaleDocumentId: 9001, shippingId: 7001, guideId: 8001 },
+        },
+      ],
+    });
+    harness.reader.readByRelation.mockResolvedValue(makeShipping());
+    const dualWrite = makeDualWrite();
+    const useCase = new SyncBsaleDispatchesUseCase(
+      harness.store,
+      harness.reader as any,
+      undefined,
+      dualWrite as any,
+    );
+
+    const result = await useCase.execute();
+
+    expect(result.closed).toBe(1);
+    expect(harness.flows.get('order-1')).toBe('DISPATCHED');
+    expect(dualWrite.syncOrder).toHaveBeenCalledTimes(1);
+    expect(dualWrite.syncOrder).toHaveBeenCalledWith('order-1');
+  });
+
+  it('sin cierre (relación ambigua) → SIN dual-write', async () => {
+    const harness = makeHarness({
+      creationAudits: [
+        {
+          actionCode: 'BSALE_SHIPPING_CREATED',
+          targetRef: 'order-1',
+          payloadDiff: { bsaleDocumentId: 9001, shippingId: 7001, guideId: 8001 },
+        },
+        {
+          actionCode: 'BSALE_SHIPPING_CREATED',
+          targetRef: 'order-2',
+          payloadDiff: { bsaleDocumentId: 9002, shippingId: 7001 },
+        },
+      ],
+    });
+    const dualWrite = makeDualWrite();
+    const useCase = new SyncBsaleDispatchesUseCase(
+      harness.store,
+      harness.reader as any,
+      undefined,
+      dualWrite as any,
+    );
+
+    const result = await useCase.execute();
+
+    expect(result.closed).toBe(0);
+    expect(dualWrite.syncOrder).not.toHaveBeenCalled();
   });
 });

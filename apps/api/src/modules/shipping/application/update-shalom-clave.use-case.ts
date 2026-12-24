@@ -18,6 +18,7 @@ import {
   SHIPPING_SETTINGS_PORT,
   ShippingSettingsPort,
 } from './ports/shipping-settings.port';
+import { DualWriteOrdersService } from '../../sales/application/dual-write-orders.service';
 
 /**
  * T29 (S25) — Cambiar la clave manual de 4 dígitos en Shalom Y en FUSE.
@@ -32,6 +33,8 @@ export class UpdateShalomClaveUseCase {
     @Inject(SHALOM_CATALOG_PORT) private readonly shalomPort: ShalomCatalogPort,
     @Inject(SHIPPING_SETTINGS_PORT) private readonly settings: ShippingSettingsPort,
     @Optional() @Inject(SHIPPING_AUDIT_PORT) private readonly audit?: ShippingAuditPort,
+    /** Fase 2 (T4) — espejo orders/order_shipments (opcional: tests legados sin él). */
+    @Optional() private readonly dualWrite?: DualWriteOrdersService,
   ) {}
 
   async execute(orderNumber: string, rawClave: string | undefined, user?: AuthUser) {
@@ -104,6 +107,9 @@ export class UpdateShalomClaveUseCase {
         carrier: 'shalom',
       },
     });
+
+    // Fase 2 (T4) — dual-write: shipping_shalom_clave → order_shipments.pickup_pin.
+    await this.dualWrite?.syncOrder(order.id);
 
     return {
       success: true,
