@@ -6,38 +6,17 @@ import {
 } from './emit-pending-orders.use-case';
 import { IErpPort } from '../../../../shared/ports/erp.port';
 import { ISalesEmitConfigPort } from '../../../../shared/ports/sales-emit-config.port';
-import {
-  BsaleEmissionProfile,
-  BsaleEmissionProfileResolver,
-} from '../../../../shared/adapters/bsale/bsale-emission-profile';
 import { IAuditLogPort } from '../ports/audit-log.port';
-
-/** Perfil DEMO que el descubrimiento resuelve en el mundo de estas pruebas. */
-const DEMO_PROFILE: BsaleEmissionProfile = {
-  docTypeRecojo: 88,
-  docTypeEnvio: 88,
-  officeId: 1,
-  sellerId: undefined,
-  priceListId: 22,
-  paymentTypeId: 1,
-  taxId: '[1]',
-};
-
-/** Perfil de la instancia en que los scripts de Samir YA emitieron. */
-const PRODUCTION_PROFILE: BsaleEmissionProfile = {
-  docTypeRecojo: 49,
-  docTypeEnvio: 50,
-  officeId: 3,
-  sellerId: 8,
-  priceListId: 4,
-  paymentTypeId: 14,
-  taxId: '[1]',
-};
-
-const resolverOf = (profile: BsaleEmissionProfile): BsaleEmissionProfileResolver => ({
-  resolve: async () => profile,
-});
-
+import {
+  DEMO_PROFILE,
+  PROFILE_ENV_KEYS,
+  PRODUCTION_PROFILE,
+  actor,
+  baseTddOrder as baseOrder,
+  createTddMocks,
+  resolverOf,
+  wireTddRepo,
+} from './emit-pending-orders.harness';
 /**
  * HU-004 — Emisión automática de documentos de venta en BSale (TDD Suite).
  * Samir: "QUE SE EMITAN SOLAS LAS ORDENES PAGADAS, PERO JAMÁS DOS VECES
@@ -51,16 +30,6 @@ describe('EmitPendingOrdersUseCase (TDD Suite — HU-004 emisión automática BS
   let mockEmitConfig: jest.Mocked<ISalesEmitConfigPort>;
   let orders: EmissionOrder[];
 
-  const PROFILE_ENV_KEYS = [
-    'BSALE_DOC_TYPE_RECOJO',
-    'BSALE_DOC_TYPE_ENVIO',
-    'BSALE_OFFICE_ID',
-    'BSALE_SELLER_ID',
-    'BSALE_PRICE_LIST_ID',
-    'BSALE_PAYMENT_TYPE_ID',
-    'BSALE_TAX_ID',
-  ];
-
   beforeEach(() => {
     // Perfil DEMO determinista (sin variables de entorno heredadas)
     for (const key of PROFILE_ENV_KEYS) delete process.env[key];
@@ -70,86 +39,14 @@ describe('EmitPendingOrdersUseCase (TDD Suite — HU-004 emisión automática BS
     for (const key of PROFILE_ENV_KEYS) delete process.env[key];
   });
 
-  const actor = { userId: 'user-uuid-1', actorRole: 'Ow', ipAddress: '127.0.0.1' };
-
-  const baseOrder = (): EmissionOrder => ({
-    id: 'order-uuid-1',
-    shopifyOrderId: '6190482190',
-    orderNumber: '#1724',
-    salesId: 'SHOPIFY-6190482190',
-    state: OrderState.RECEIVED,
-    documentTypeId: 50,
-    shippingServiceVariantId: 453,
-    bsaleDocumentId: null,
-    customerDniRuc: '60749888',
-    customerName: 'María Fernanda Ríos',
-    grossTotalPen: '171.00',
-    paidAt: new Date('2026-11-10T16:45:00.000Z'),
-    lines: [
-      {
-        id: 'line-uuid-1',
-        shopifyVariantId: '49085196468324',
-        bsaleVariantId: 0, // El webhook siempre guarda 0: se cruza con variant_mappings
-        quantity: 1,
-        shopifyUnitPricePen: '159.00',
-        allocatedDiscountPen: '0.00',
-      },
-    ],
-  });
-
   /** Repo en memoria: replica el filtro real (estados emitibles + sin documento). */
   function wireInMemoryRepo() {
-    mockRepo.findPendingEmission.mockImplementation(async () =>
-      orders.filter(
-        (o) =>
-          [OrderState.RECEIVED, OrderState.VALIDATED, OrderState.MAY_WRITE].includes(o.state) &&
-          !o.bsaleDocumentId,
-      ),
-    );
-    mockRepo.saveState.mockImplementation(async (orderId, state, patch) => {
-      const o = orders.find((x) => x.id === orderId);
-      if (!o) return;
-      o.state = state;
-      if (patch?.bsaleDocumentId) o.bsaleDocumentId = patch.bsaleDocumentId;
-      if (patch?.errorCode !== undefined) o.errorCode = patch.errorCode;
-      if (patch?.reviewContext !== undefined) o.reviewContext = patch.reviewContext;
-    });
+    wireTddRepo(() => orders, mockRepo);
   }
 
   beforeEach(() => {
     orders = [baseOrder()];
-    mockRepo = {
-      findPendingEmission: jest.fn(),
-      findReviewRequired: jest.fn().mockResolvedValue([]),
-      resolveBsaleVariantIds: jest.fn().mockResolvedValue({ '49085196468324': 1563 }),
-      persistComputedLines: jest.fn().mockResolvedValue(undefined),
-      saveState: jest.fn().mockResolvedValue(undefined),
-      listObservations: jest.fn().mockResolvedValue([]),
-      saveContactFields: jest.fn().mockResolvedValue(undefined),
-      isFraudHeld: jest.fn().mockResolvedValue(false),
-    };
-    mockErp = {
-      fetchOfficeStocks: jest.fn().mockResolvedValue([]),
-      fetchVariantPrices: jest.fn().mockResolvedValue([]),
-      fetchStockHistory: jest.fn().mockResolvedValue([]),
-      emitSalesDocument: jest.fn().mockResolvedValue({
-        documentId: 89412,
-        salesId: 'SHOPIFY-6190482190',
-        serialNumber: 'TK08-1066',
-      }),
-      resolveOrCreateClient: jest.fn().mockResolvedValue(9012),
-      addDocumentComment: jest.fn().mockResolvedValue(undefined),
-      addClientNote: jest.fn().mockResolvedValue({ clientId: 9012, note: '' }),
-      readDocumentObservations: jest.fn(),
-      readClientNote: jest.fn(),
-    };
-    mockAudit = {
-      write: jest.fn().mockResolvedValue({ id: 'audit-1' }),
-    };
-    // Puerto de configuración (G-07): doble con el default histórico (apagado).
-    mockEmitConfig = {
-      isAutoRetryEnabled: jest.fn(() => false),
-    };
+    ({ mockRepo, mockErp, mockAudit, mockEmitConfig } = createTddMocks());
     wireInMemoryRepo();
     useCase = new EmitPendingOrdersUseCase(
       mockErp,
@@ -618,269 +515,5 @@ describe('EmitPendingOrdersUseCase (TDD Suite — HU-004 emisión automática BS
     expect(mockRepo.saveState).not.toHaveBeenCalled();
     expect(mockErp.emitSalesDocument).not.toHaveBeenCalled();
     expect(result.results).toHaveLength(1); // la segunda orden ni se intentó
-  });
-});
-
-/**
- * HU-007 CA-5 / FT-004 RF-006 — guard duro antifraude en la EMISIÓN de
- * documentos: el pedido en retención por contracargo NO se emite (se consulta
- * `fraud_hold` ANTES del POST) y, al liberarlo, vuelve a emitirse solo.
- */
-describe('EmitPendingOrdersUseCase — retención por contracargo (HU-007 CA-5)', () => {
-  let useCase: EmitPendingOrdersUseCase;
-  let mockRepo: jest.Mocked<IEmissionJournalRepository>;
-  let mockErp: jest.Mocked<IErpPort>;
-  let mockAudit: jest.Mocked<IAuditLogPort>;
-  let mockEmitConfig: jest.Mocked<ISalesEmitConfigPort>;
-  let orders: EmissionOrder[];
-
-  const actor = { userId: 'user-uuid-1', actorRole: 'Ow', ipAddress: '127.0.0.1' };
-
-  const baseOrder = (): EmissionOrder => ({
-    id: 'order-uuid-hold',
-    shopifyOrderId: '6190482191',
-    orderNumber: '#1750',
-    salesId: 'SHOPIFY-6190482191',
-    state: OrderState.RECEIVED,
-    documentTypeId: 50,
-    shippingServiceVariantId: 453,
-    bsaleDocumentId: null,
-    customerDniRuc: '60749888',
-    customerName: 'María Fernanda Ríos',
-    grossTotalPen: '171.00',
-    paidAt: new Date('2026-11-10T16:45:00.000Z'),
-    lines: [
-      {
-        id: 'line-uuid-hold',
-        shopifyVariantId: '49085196468324',
-        bsaleVariantId: 1563,
-        quantity: 1,
-        shopifyUnitPricePen: '159.00',
-        allocatedDiscountPen: '0.00',
-      },
-    ],
-  });
-
-  beforeEach(() => {
-    orders = [baseOrder()];
-    mockRepo = {
-      findPendingEmission: jest.fn(async () => [...orders]),
-      findReviewRequired: jest.fn().mockResolvedValue([]),
-      resolveBsaleVariantIds: jest.fn().mockResolvedValue({ '49085196468324': 1563 }),
-      persistComputedLines: jest.fn().mockResolvedValue(undefined),
-      saveState: jest.fn().mockResolvedValue(undefined),
-      listObservations: jest.fn().mockResolvedValue([]),
-      saveContactFields: jest.fn().mockResolvedValue(undefined),
-      isFraudHeld: jest.fn().mockResolvedValue(false),
-    };
-    mockErp = {
-      fetchOfficeStocks: jest.fn().mockResolvedValue([]),
-      fetchVariantPrices: jest.fn().mockResolvedValue([]),
-      fetchStockHistory: jest.fn().mockResolvedValue([]),
-      emitSalesDocument: jest.fn().mockResolvedValue({
-        documentId: 89413,
-        salesId: 'SHOPIFY-6190482191',
-      }),
-      resolveOrCreateClient: jest.fn().mockResolvedValue(9012),
-      addDocumentComment: jest.fn().mockResolvedValue(undefined),
-      addClientNote: jest.fn().mockResolvedValue({ clientId: 9012, note: '' }),
-      readDocumentObservations: jest.fn(),
-      readClientNote: jest.fn(),
-    };
-    mockAudit = { write: jest.fn().mockResolvedValue({ id: 'audit-1' }) };
-    // Puerto de configuración (G-07): doble con el default histórico (apagado).
-    mockEmitConfig = {
-      isAutoRetryEnabled: jest.fn(() => false),
-    };
-    mockRepo.saveState.mockImplementation(async (orderId, state, patch) => {
-      const order = orders.find((o) => o.id === orderId);
-      if (!order) return;
-      order.state = state;
-      if (patch?.bsaleDocumentId) order.bsaleDocumentId = patch.bsaleDocumentId;
-    });
-    useCase = new EmitPendingOrdersUseCase(
-      mockErp,
-      mockRepo,
-      mockAudit,
-      { resolve: async () => PRODUCTION_PROFILE },
-      undefined,
-      undefined,
-      mockEmitConfig,
-    );
-  });
-
-  it('pedido RETENIDO por contracargo → NO se emite: sin POST, sin transición y resultado SKIPPED', async () => {
-    mockRepo.isFraudHeld.mockResolvedValue(true);
-
-    const result = await useCase.execute(actor);
-
-    expect(mockRepo.isFraudHeld).toHaveBeenCalledWith('order-uuid-hold');
-    expect(mockErp.emitSalesDocument).not.toHaveBeenCalled();
-    expect(result.emitted).toBe(0);
-    expect(result.skipped).toBe(1);
-    expect(orders[0].state).toBe(OrderState.RECEIVED);
-    expect(orders[0].bsaleDocumentId).toBeNull();
-  });
-
-  it('RETENCIÓN LIBERADA (fraud_hold=false) → la orden se emite normalmente', async () => {
-    mockRepo.isFraudHeld.mockResolvedValue(false);
-
-    const result = await useCase.execute(actor);
-
-    expect(mockErp.emitSalesDocument).toHaveBeenCalledTimes(1);
-    expect(result.emitted).toBe(1);
-    expect(orders[0].bsaleDocumentId).toBe(89413);
-  });
-
-  it('freno previo de stock BSale: si falta stock en oficina deriva a REVIEW_REQUIRED (INSUFFICIENT_BSALE_STOCK) sin emitir', async () => {
-    mockErp.fetchOfficeStocks.mockResolvedValueOnce([
-      { variantId: 1563, quantity: 0, quantityReserved: 0, quantityAvailable: 0 },
-    ]);
-
-    const result = await useCase.execute(actor);
-
-    expect(mockErp.emitSalesDocument).not.toHaveBeenCalled();
-    expect(result.emitted).toBe(0);
-    expect(result.reviewRequired).toBe(1);
-    expect(orders[0].state).toBe(OrderState.REVIEW_REQUIRED);
-    expect(mockRepo.saveState).toHaveBeenCalledWith(
-      'order-uuid-hold',
-      OrderState.REVIEW_REQUIRED,
-      expect.objectContaining({
-        errorCode: 'INSUFFICIENT_BSALE_STOCK',
-        reviewContext: expect.objectContaining({
-          officeId: 3,
-          shortages: [
-            expect.objectContaining({
-              lineId: 'line-uuid-hold',
-              bsaleVariantId: 1563,
-              requiredQty: 1,
-              bsaleAvailable: 0,
-            }),
-          ],
-        }),
-      }),
-    );
-  });
-
-  it('freno previo de stock BSale: si el operador aprobó stock físico (stockOverrideApproved) permite emitir', async () => {
-    orders[0].state = OrderState.VALIDATED;
-    orders[0].reviewContext = { stockOverrideApproved: true };
-    mockErp.fetchOfficeStocks.mockResolvedValueOnce([
-      { variantId: 1563, quantity: 0, quantityReserved: 0, quantityAvailable: 0 },
-    ]);
-
-    const result = await useCase.execute(actor);
-
-    expect(mockErp.emitSalesDocument).toHaveBeenCalledTimes(1);
-    expect(result.emitted).toBe(1);
-    expect(orders[0].bsaleDocumentId).toBe(89413);
-  });
-
-  it('freno previo de stock BSale: dos órdenes compitiendo por 1 sola unidad en lote emiten la primera y frenan la segunda', async () => {
-    const second = {
-      ...baseOrder(),
-      id: 'order-uuid-second',
-      shopifyOrderId: '6190482192',
-      orderNumber: '#1751',
-      salesId: 'SHOPIFY-6190482192',
-    };
-    orders = [baseOrder(), second];
-    mockErp.fetchOfficeStocks.mockResolvedValueOnce([
-      { variantId: 1563, quantity: 1, quantityReserved: 0, quantityAvailable: 1 },
-    ]);
-
-    const result = await useCase.execute(actor);
-
-    expect(mockErp.emitSalesDocument).toHaveBeenCalledTimes(1);
-    expect(result.emitted).toBe(1);
-    expect(result.reviewRequired).toBe(1);
-    expect(orders[0].state).toBe(OrderState.COMPLETED);
-    expect(orders[1].state).toBe(OrderState.REVIEW_REQUIRED);
-  });
-
-  it('S5: si resolveOrCreateClient lanza CLIENT_DNI_UNVERIFIED deriva a REVIEW_REQUIRED sin emitir comprobante', async () => {
-    mockErp.resolveOrCreateClient.mockRejectedValueOnce(
-      new Error(
-        'CLIENT_DNI_UNVERIFIED: El DNI «78901234» no fue encontrado en RENIEC. Completa o corrige los datos del cliente en FUSE Control para emitir en BSale.',
-      ),
-    );
-
-    const result = await useCase.execute(actor);
-
-    expect(mockErp.emitSalesDocument).not.toHaveBeenCalled();
-    expect(result.emitted).toBe(0);
-    expect(result.reviewRequired).toBe(1);
-    expect(orders[0].state).toBe(OrderState.REVIEW_REQUIRED);
-    expect(mockRepo.saveState).toHaveBeenCalledWith(
-      'order-uuid-hold',
-      OrderState.REVIEW_REQUIRED,
-      expect.objectContaining({
-        errorCode: 'CLIENT_DNI_UNVERIFIED',
-      }),
-    );
-  });
-
-  it('S5: cuando reviewContext.manualCustomerVerified=true pasa skipDniLookup=true a resolveOrCreateClient y emite automáticamente', async () => {
-    orders[0].state = OrderState.VALIDATED;
-    orders[0].reviewContext = { manualCustomerVerified: true };
-
-    const result = await useCase.execute(actor);
-
-    expect(mockErp.resolveOrCreateClient).toHaveBeenCalledWith(
-      expect.objectContaining({
-        code: orders[0].customerDniRuc,
-        name: orders[0].customerName,
-        skipDniLookup: true,
-      }),
-    );
-    expect(mockErp.emitSalesDocument).toHaveBeenCalledTimes(1);
-    expect(result.emitted).toBe(1);
-    expect(orders[0].bsaleDocumentId).toBe(89413);
-  });
-
-  it('T24: cuando BSale/RENIEC devuelve nombre real validado, actualiza y persiste customerName en el pedido', async () => {
-    orders[0].customerName = 'mafer shopify';
-    (mockErp as any).resolveOrCreateClientWithName = jest.fn().mockResolvedValueOnce({
-      clientId: 9012,
-      resolvedName: 'MARIA FERNANDA RIOS PEREZ',
-    });
-
-    const result = await useCase.execute(actor);
-
-    expect(result.emitted).toBe(1);
-    expect(orders[0].customerName).toBe('MARIA FERNANDA RIOS PEREZ');
-    expect(mockRepo.saveState).toHaveBeenLastCalledWith(
-      'order-uuid-hold',
-      OrderState.COMPLETED,
-      expect.objectContaining({
-        bsaleDocumentId: 89413,
-        customerName: 'MARIA FERNANDA RIOS PEREZ',
-      }),
-    );
-  });
-
-  it('T25: si resolveOrCreateClientWithName lanza CLIENT_DNI_UNVERIFIED deriva a REVIEW_REQUIRED sin emitir comprobante', async () => {
-    (mockErp as any).resolveOrCreateClientWithName = jest
-      .fn()
-      .mockRejectedValueOnce(
-        new Error(
-          'CLIENT_DNI_UNVERIFIED: El DNI «78901234» no fue encontrado en RENIEC. Completa o corrige los datos del cliente en FUSE Control para emitir en BSale.',
-        ),
-      );
-
-    const result = await useCase.execute(actor);
-
-    expect(mockErp.emitSalesDocument).not.toHaveBeenCalled();
-    expect(result.emitted).toBe(0);
-    expect(result.reviewRequired).toBe(1);
-    expect(orders[0].state).toBe(OrderState.REVIEW_REQUIRED);
-    expect(mockRepo.saveState).toHaveBeenCalledWith(
-      'order-uuid-hold',
-      OrderState.REVIEW_REQUIRED,
-      expect.objectContaining({
-        errorCode: 'CLIENT_DNI_UNVERIFIED',
-      }),
-    );
   });
 });

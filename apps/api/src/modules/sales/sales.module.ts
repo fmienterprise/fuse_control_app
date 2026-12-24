@@ -55,6 +55,7 @@ import { BsaleShippingReader } from '../../shared/adapters/bsale/bsale-shipping.
 import { salesApplicationProviders } from './infrastructure/sales-application.providers';
 import { salesCatalogDiscoveryProviders } from './infrastructure/sales-catalog-discovery.providers';
 import { SALES_DISPATCH_SYNC_PROVIDERS } from './infrastructure/sales-dispatch-sync.providers';
+import { SALES_QUERIES_PROVIDERS } from './infrastructure/sales-queries.providers';
 
 @Module({
   imports: [AuthModule, ShippingModule, CatalogMappingModule],
@@ -159,6 +160,9 @@ import { SALES_DISPATCH_SYNC_PROVIDERS } from './infrastructure/sales-dispatch-s
     ...salesApplicationProviders,
     ...salesCatalogDiscoveryProviders,
     ...SALES_DISPATCH_SYNC_PROVIDERS,
+    // G-04/G-05 — casos de uso de las rutas de sales (puerto de datos +
+    // adaptador Prisma + servicios compartidos de lookup/void).
+    ...SALES_QUERIES_PROVIDERS,
   ],
   exports: [
     IngestPaidOrderUseCase,
