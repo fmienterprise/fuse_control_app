@@ -8,11 +8,93 @@ import {
   NotFoundException,
 } from '@nestjs/common';
 import { AuthUser, UserRole } from '@fuse/shared-types';
-import { PrismaService } from '../../../shared/infrastructure/prisma.service';
-import { AuditLogWriter } from '../../../shared/infrastructure/audit-log.writer';
 import { IErpPort, ERP_PORT } from '../../../shared/ports/erp.port';
 import { classifyObservationKind } from '../domain/observation-kind.classifier';
-import { ShipmentMapperService } from '../../shipping/infrastructure/shipment-mapper.service';
+import { AUDIT_LOG_PORT, IAuditLogPort } from './ports/audit-log.port';
+
+// —— Puertos de la aplicación (G-03) ————————————————————————————————
+// Este servicio solo conoce estas interfaces y tokens: los adaptadores de
+// `sales/infrastructure/` delegan en PrismaService, AuditLogWriter y
+// ShipmentMapperService con comportamiento byte-idéntico.
+
+/** Fila de `order_journals` que consume este servicio. */
+export interface OrderJournalReadRow {
+  id: string;
+  orderNumber?: string | null;
+  bsaleDocumentId?: number | null;
+  customerDniRuc?: string | null;
+  createdAt: Date;
+}
+
+/** Fila de `order_observations` que consume este servicio. */
+export interface OrderObservationReadRow {
+  id: string;
+  text: string;
+  kind: string;
+  authorName: string;
+  createdAt: Date;
+}
+
+/** Entrada de `audit_logs` (con el usuario de sesión) para el historial. */
+export interface OrderAuditTrailRow {
+  actionCode: string;
+  actorRole?: string | null;
+  payloadDiff?: unknown;
+  createdAt: Date;
+  user?: { fullName?: string | null } | null;
+}
+
+export interface CreateOrderObservationInput {
+  orderId: string;
+  authorName: string;
+  authorRole: string;
+  text: string;
+  kind: string;
+}
+
+/**
+ * Lectura de pedidos, observaciones y auditoría que usa el servicio
+ * (anti-corruption layer sobre Prisma: mismas filas, mismo orden, mismo límite).
+ */
+export interface IOrderJournalReadPort {
+  findOrderById(id: string): Promise<OrderJournalReadRow | null>;
+  /** Observaciones del pedido, más recientes primero (listado e historial). */
+  listObservations(orderId: string): Promise<OrderObservationReadRow[]>;
+  /** TODAS las observaciones del pedido (barrido de ecos de la importación). */
+  listAllObservations(orderId: string): Promise<OrderObservationReadRow[]>;
+  createObservation(data: CreateOrderObservationInput): Promise<OrderObservationReadRow>;
+  findObservation(where: {
+    id: string;
+    orderId: string;
+  }): Promise<OrderObservationReadRow | null>;
+  findObservationByContent(where: {
+    orderId: string;
+    kind: string;
+    text: string;
+  }): Promise<OrderObservationReadRow | null>;
+  deleteObservation(id: string): Promise<OrderObservationReadRow>;
+  /** Traza de auditoría del pedido (`audit_logs.targetRef`), más reciente primero. */
+  listAuditTrail(targetRef: string, limit: number): Promise<OrderAuditTrailRow[]>;
+}
+
+export const ORDER_JOURNAL_READ_PORT = Symbol('IOrderJournalReadPort');
+
+/** Elemento del panel de envíos que consume el historial fusionado. */
+export interface ShipmentListItemRead {
+  orderNumber: string;
+  updatedAt: string;
+  carrier?: string | null;
+  timeline?: Array<{ title: string; detail?: string | null }>;
+}
+
+export interface ShippingQueryPort {
+  listShipments(orderNumber?: string): Promise<{
+    total?: number;
+    items: ShipmentListItemRead[];
+  }>;
+}
+
+export const SHIPPING_QUERY_PORT = Symbol('IShippingQueryPort');
 
 export interface ObservationDto {
   id: string;
@@ -145,18 +227,18 @@ export class OrderObservationsService {
   private readonly logger = new Logger(OrderObservationsService.name);
 
   constructor(
-    private readonly prisma: PrismaService,
-    private readonly audit: AuditLogWriter,
-    private readonly shipments: ShipmentMapperService,
+    @Inject(ORDER_JOURNAL_READ_PORT)
+    private readonly journal: IOrderJournalReadPort,
+    @Inject(AUDIT_LOG_PORT)
+    private readonly audit: IAuditLogPort,
+    @Inject(SHIPPING_QUERY_PORT)
+    private readonly shipments: ShippingQueryPort,
     @Inject(ERP_PORT)
     private readonly erp?: IErpPort,
   ) {}
 
   async list(orderId: string): Promise<ObservationDto[]> {
-    const rows = await this.prisma.orderObservation.findMany({
-      where: { orderId },
-      orderBy: { createdAt: 'desc' },
-    });
+    const rows = await this.journal.listObservations(orderId);
     return rows.map((r) => ({
       id: r.id,
       text: r.text,
@@ -177,23 +259,19 @@ export class OrderObservationsService {
       throw new BadRequestException('La observación no puede estar vacía.');
     }
 
-    const order = await this.prisma.orderJournal.findUnique({
-      where: { id: orderId },
-    });
+    const order = await this.journal.findOrderById(orderId);
     if (!order) {
       throw new NotFoundException(`Pedido ${orderId} no encontrado.`);
     }
 
     const kind = classifyObservationKind(trimmed);
 
-    const created = await this.prisma.orderObservation.create({
-      data: {
-        orderId,
-        authorName: user.fullName,
-        authorRole: user.role,
-        text: trimmed,
-        kind,
-      },
+    const created = await this.journal.createObservation({
+      orderId,
+      authorName: user.fullName,
+      authorRole: user.role,
+      text: trimmed,
+      kind,
     });
 
     await this.audit.write({
@@ -230,26 +308,26 @@ export class OrderObservationsService {
       return { created: false };
     }
 
-    const order = await this.prisma.orderJournal.findUnique({ where: { id: orderId } });
+    const order = await this.journal.findOrderById(orderId);
     if (!order) {
       throw new NotFoundException(`Pedido ${orderId} no encontrado.`);
     }
 
-    const existing = await this.prisma.orderObservation.findFirst({
-      where: { orderId, kind: SHOPIFY_OBSERVATION_KIND, text: trimmed },
+    const existing = await this.journal.findObservationByContent({
+      orderId,
+      kind: SHOPIFY_OBSERVATION_KIND,
+      text: trimmed,
     });
     if (existing) {
       return { created: false, observationId: existing.id };
     }
 
-    const created = await this.prisma.orderObservation.create({
-      data: {
-        orderId,
-        authorName: SHOPIFY_OBSERVATION_AUTHOR,
-        authorRole: SHOPIFY_OBSERVATION_AUTHOR,
-        text: trimmed,
-        kind: SHOPIFY_OBSERVATION_KIND,
-      },
+    const created = await this.journal.createObservation({
+      orderId,
+      authorName: SHOPIFY_OBSERVATION_AUTHOR,
+      authorRole: SHOPIFY_OBSERVATION_AUTHOR,
+      text: trimmed,
+      kind: SHOPIFY_OBSERVATION_KIND,
     });
 
     await this.audit.write({
@@ -272,21 +350,17 @@ export class OrderObservationsService {
     user: AuthUser,
     ipAddress?: string,
   ): Promise<{ id: string; text: string }> {
-    const order = await this.prisma.orderJournal.findUnique({
-      where: { id: orderId },
-    });
+    const order = await this.journal.findOrderById(orderId);
     if (!order) {
       throw new NotFoundException(`Pedido ${orderId} no encontrado.`);
     }
 
-    const observation = await this.prisma.orderObservation.findFirst({
-      where: { id: observationId, orderId },
-    });
+    const observation = await this.journal.findObservation({ id: observationId, orderId });
     if (!observation) {
       throw new NotFoundException(`Observación ${observationId} no encontrada en el pedido.`);
     }
 
-    await this.prisma.orderObservation.delete({ where: { id: observationId } });
+    await this.journal.deleteObservation(observationId);
 
     await this.audit.write({
       userId: user.id,
@@ -392,7 +466,7 @@ export class OrderObservationsService {
     user: AuthUser,
     ipAddress?: string,
   ): Promise<BsaleNoteImportResult> {
-    const order = await this.prisma.orderJournal.findUnique({ where: { id: orderId } });
+    const order = await this.journal.findOrderById(orderId);
     if (!order) {
       throw new NotFoundException(`Pedido ${orderId} no encontrado.`);
     }
@@ -443,7 +517,7 @@ export class OrderObservationsService {
     // 2) Candidatas LEÍDAS (comentario del documento · atributos OBSERVACIONES
     //    · líneas del note del cliente), contra las observaciones locales.
     const localRows: Array<{ text: string; authorName: string }> =
-      (await this.prisma.orderObservation.findMany({ where: { orderId } })) ?? [];
+      (await this.journal.listAllObservations(orderId)) ?? [];
     const existingTexts = new Set(localRows.map((row) => String(row.text ?? '').trim()));
 
     const candidates: string[] = [];
@@ -499,14 +573,12 @@ export class OrderObservationsService {
       }
       const kind =
         classifyObservationKind(text) === 'UNIR_PEDIDOS' ? 'UNIR_PEDIDOS' : 'NOTA_BSALE';
-      const created = await this.prisma.orderObservation.create({
-        data: {
-          orderId,
-          authorName: BSALE_OBSERVATION_AUTHOR,
-          authorRole: 'BSale',
-          text,
-          kind,
-        },
+      const created = await this.journal.createObservation({
+        orderId,
+        authorName: BSALE_OBSERVATION_AUTHOR,
+        authorRole: 'BSale',
+        text,
+        kind,
       });
       imported.push({
         id: created.id,
@@ -562,26 +634,17 @@ export class OrderObservationsService {
   }
 
   async history(orderId: string): Promise<HistoryEventDto[]> {
-    const order = await this.prisma.orderJournal.findUnique({
-      where: { id: orderId },
-    });
+    const order = await this.journal.findOrderById(orderId);
     if (!order) {
       throw new NotFoundException(`Pedido ${orderId} no encontrado.`);
     }
 
     const [observations, auditRows, shipmentData] = await Promise.all([
-      this.prisma.orderObservation.findMany({
-        where: { orderId },
-        orderBy: { createdAt: 'desc' },
-      }),
-      this.prisma.auditLog.findMany({
-        where: { targetRef: orderId },
-        // Join con users: el «quién» del historial es la persona real de la
-        // sesión (fallback: el rol registrado, nunca el código de acción).
-        include: { user: true },
-        orderBy: { createdAt: 'desc' },
-        take: HISTORY_PAGE_SIZE,
-      }),
+      this.journal.listObservations(orderId),
+      // Join con users (en el adaptador): el «quién» del historial es la
+      // persona real de la sesión (fallback: el rol registrado, nunca el
+      // código de acción).
+      this.journal.listAuditTrail(orderId, HISTORY_PAGE_SIZE),
       this.shipments.listShipments(),
     ]);
 

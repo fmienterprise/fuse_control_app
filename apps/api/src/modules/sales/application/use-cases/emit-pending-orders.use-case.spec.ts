@@ -10,7 +10,7 @@ import {
   BsaleEmissionProfile,
   BsaleEmissionProfileResolver,
 } from '../../../../shared/adapters/bsale/bsale-emission-profile';
-import { AuditLogWriter } from '../../../../shared/infrastructure/audit-log.writer';
+import { IAuditLogPort } from '../ports/audit-log.port';
 
 /** Perfil DEMO que el descubrimiento resuelve en el mundo de estas pruebas. */
 const DEMO_PROFILE: BsaleEmissionProfile = {
@@ -47,7 +47,7 @@ describe('EmitPendingOrdersUseCase (TDD Suite — HU-004 emisión automática BS
   let useCase: EmitPendingOrdersUseCase;
   let mockRepo: jest.Mocked<IEmissionJournalRepository>;
   let mockErp: jest.Mocked<IErpPort>;
-  let mockAudit: jest.Mocked<AuditLogWriter>;
+  let mockAudit: jest.Mocked<IAuditLogPort>;
   let mockEmitConfig: jest.Mocked<ISalesEmitConfigPort>;
   let orders: EmissionOrder[];
 
@@ -145,7 +145,7 @@ describe('EmitPendingOrdersUseCase (TDD Suite — HU-004 emisión automática BS
     };
     mockAudit = {
       write: jest.fn().mockResolvedValue({ id: 'audit-1' }),
-    } as any;
+    };
     // Puerto de configuración (G-07): doble con el default histórico (apagado).
     mockEmitConfig = {
       isAutoRetryEnabled: jest.fn(() => false),
@@ -630,7 +630,7 @@ describe('EmitPendingOrdersUseCase — retención por contracargo (HU-007 CA-5)'
   let useCase: EmitPendingOrdersUseCase;
   let mockRepo: jest.Mocked<IEmissionJournalRepository>;
   let mockErp: jest.Mocked<IErpPort>;
-  let mockAudit: jest.Mocked<AuditLogWriter>;
+  let mockAudit: jest.Mocked<IAuditLogPort>;
   let mockEmitConfig: jest.Mocked<ISalesEmitConfigPort>;
   let orders: EmissionOrder[];
 
@@ -687,7 +687,7 @@ describe('EmitPendingOrdersUseCase — retención por contracargo (HU-007 CA-5)'
       readDocumentObservations: jest.fn(),
       readClientNote: jest.fn(),
     };
-    mockAudit = { write: jest.fn().mockResolvedValue({ id: 'audit-1' }) } as any;
+    mockAudit = { write: jest.fn().mockResolvedValue({ id: 'audit-1' }) };
     // Puerto de configuración (G-07): doble con el default histórico (apagado).
     mockEmitConfig = {
       isAutoRetryEnabled: jest.fn(() => false),

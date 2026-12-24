@@ -52,6 +52,9 @@ import { CatalogMappingModule } from '../catalog-mapping/catalog-mapping.module'
 import { BsaleDispatchSyncScheduler } from './infrastructure/bsale-dispatch-sync.scheduler';
 import { SyncBsaleDispatchesUseCase } from './application/use-cases/sync-bsale-dispatches.use-case';
 import { BsaleShippingReader } from '../../shared/adapters/bsale/bsale-shipping.reader';
+import { salesApplicationProviders } from './infrastructure/sales-application.providers';
+import { salesCatalogDiscoveryProviders } from './infrastructure/sales-catalog-discovery.providers';
+import { SALES_DISPATCH_SYNC_PROVIDERS } from './infrastructure/sales-dispatch-sync.providers';
 
 @Module({
   imports: [AuthModule, ShippingModule, CatalogMappingModule],
@@ -151,6 +154,11 @@ import { BsaleShippingReader } from '../../shared/adapters/bsale/bsale-shipping.
       provide: RECONCILIATION_ERP_PORT,
       useExisting: ERP_PORT,
     },
+    // G-03 — puertos de la aplicación de sales (auditoría, lectura de
+    // journal, consulta de envíos, descubrimiento de catálogo y dispatch sync).
+    ...salesApplicationProviders,
+    ...salesCatalogDiscoveryProviders,
+    ...SALES_DISPATCH_SYNC_PROVIDERS,
   ],
   exports: [
     IngestPaidOrderUseCase,

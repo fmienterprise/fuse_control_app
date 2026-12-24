@@ -19,13 +19,16 @@ import {
 } from '../../../../shared/adapters/bsale/bsale-emission-profile';
 import { BsaleInstanceMetadataService } from '../../../../shared/adapters/bsale/bsale-instance-metadata.service';
 import { fuseLimaDate } from '../../../../shared/adapters/bsale/bsale-erp.adapter';
-import { BsaleCatalogDiscoveryService } from '../../../catalog-mapping/infrastructure/bsale-catalog-discovery.service';
+import {
+  SALES_CATALOG_DISCOVERY_PORT,
+  CatalogDiscoveryPort,
+} from '../ports/catalog-discovery.port';
 import {
   OrderDestination,
   OrderDestinationSource,
   ORDER_DESTINATION_SOURCE,
 } from '../../../shipping/flow-actions/emission-details.provider';
-import { AuditLogWriter } from '../../../../shared/infrastructure/audit-log.writer';
+import { AUDIT_LOG_PORT, IAuditLogPort } from '../ports/audit-log.port';
 import { OrderIngestionStateMachine } from '../../domain/order-ingestion-state-machine';
 import { TaxAndRoundingCalculator } from '../../domain/tax-and-rounding-calculator';
 
@@ -432,14 +435,16 @@ export class EmitPendingOrdersUseCase {
     private readonly erp: IErpPort,
     @Inject(EMISSION_JOURNAL_REPO)
     private readonly repo: IEmissionJournalRepository,
-    private readonly audit: AuditLogWriter,
+    @Inject(AUDIT_LOG_PORT)
+    private readonly audit: IAuditLogPort,
     /** Perfil descubierto de la instancia BSale (fase 0 de cada corrida). */
     @Inject(BsaleInstanceMetadataService)
     @Optional()
     private readonly profileResolver?: BsaleEmissionProfileResolver,
     /** Catálogo vivo de la instancia: refresco de mapeos y flete por nombre. */
+    @Inject(SALES_CATALOG_DISCOVERY_PORT)
     @Optional()
-    private readonly catalogDiscovery?: BsaleCatalogDiscoveryService,
+    private readonly catalogDiscovery?: CatalogDiscoveryPort,
     /**
      * Contacto REAL de Shopify (dirección de envío) para los
      * `dynamicAttributes` de BSale (§7.8). Mismo proveedor que el listado

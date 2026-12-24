@@ -716,6 +716,7 @@ describe('GET /api/sales/orders/:orderId/history — los eventos nuevos aparecen
   let service: OrderObservationsService;
   let prisma: any;
   let audit: any;
+  let journalPort: any;
 
   beforeEach(() => {
     audit = makeAudit();
@@ -750,8 +751,16 @@ describe('GET /api/sales/orders/:orderId/history — los eventos nuevos aparecen
         ]),
       },
     };
+    // Dobles del contrato de puertos (G-03): mismas filas que el doble de
+    // Prisma anterior — findUnique → findOrderById, orderObservation.findMany
+    // → listObservations, auditLog.findMany → listAuditTrail (mismo orden).
+    journalPort = {
+      findOrderById: (id: string) => prisma.orderJournal.findUnique({ where: { id } }),
+      listObservations: () => prisma.orderObservation.findMany(),
+      listAuditTrail: jest.fn(() => prisma.auditLog.findMany()),
+    };
     service = new OrderObservationsService(
-      prisma,
+      journalPort as any,
       audit as any,
       { listShipments: jest.fn().mockResolvedValue({ items: [] }) } as any,
       undefined,
@@ -778,12 +787,11 @@ describe('GET /api/sales/orders/:orderId/history — los eventos nuevos aparecen
 
   it('la consulta de auditoría trae el usuario asociado (join) para el «quién»', async () => {
     await service.history('uuid-#1725');
-    expect(prisma.auditLog.findMany).toHaveBeenCalledWith(
-      expect.objectContaining({
-        where: { targetRef: 'uuid-#1725' },
-        include: { user: true },
-      }),
-    );
+    // G-03: el «quién» (join con users) es contrato del journal port —
+    // history() pide la traza de auditoría del pedido con el límite del
+    // historial; el SQL exacto (where targetRef + include user) está fijado
+    // en order-journal-read.adapter.spec.ts.
+    expect(journalPort.listAuditTrail).toHaveBeenCalledWith('uuid-#1725', 50);
   });
 });
 

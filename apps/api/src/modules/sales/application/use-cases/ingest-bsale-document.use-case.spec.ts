@@ -11,7 +11,7 @@ import {
 } from '../../domain/order-journal.repository';
 import { BsaleErpAdapter } from '../../../../shared/adapters/bsale/bsale-erp.adapter';
 import { ERP_PORT } from '../../../../shared/ports/erp.port';
-import { AuditLogWriter } from '../../../../shared/infrastructure/audit-log.writer';
+import { AUDIT_LOG_PORT, IAuditLogPort } from '../ports/audit-log.port';
 
 describe('IngestBsaleDocumentUseCase (T9b — S5 multi-canal)', () => {
   let useCase: IngestBsaleDocumentUseCase;
@@ -38,7 +38,7 @@ describe('IngestBsaleDocumentUseCase (T9b — S5 multi-canal)', () => {
     useCase = new IngestBsaleDocumentUseCase(
       mockRepo,
       mockBsaleErp as unknown as BsaleErpAdapter,
-      mockAudit as unknown as AuditLogWriter,
+      mockAudit as unknown as IAuditLogPort,
     );
   });
 
@@ -555,7 +555,7 @@ describe('IngestBsaleDocumentUseCase (T9b — S5 multi-canal)', () => {
         { provide: ORDER_JOURNAL_REPOSITORY, useValue: mockRepo },
         { provide: ERP_PORT, useValue: mockBsaleErp },
         { provide: BsaleErpAdapter, useExisting: ERP_PORT },
-        { provide: AuditLogWriter, useValue: mockAudit },
+        { provide: AUDIT_LOG_PORT, useValue: mockAudit },
       ],
     }).compile();
 
