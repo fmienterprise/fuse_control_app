@@ -8,6 +8,13 @@ import {
 import { resolveBsaleAddress } from '../../../shared/adapters/bsale/bsale-address';
 import { isOperationalPickup } from '../../../shared/utils/bsale-document-type';
 import { courierDisplayName } from '../domain/courier-display';
+// F5 hallazgo #3 — el umbral de envío gratis y las tarifas estándar viven en
+// el dominio (fuente única); el front los consume desde el DTO de ventas.
+import {
+  isFreeShippingOrder,
+  LIMA_FREIGHT_PEN,
+  PROVINCIA_FREIGHT_PEN,
+} from '../domain/free-shipping';
 
 export { courierDisplayName };
 
@@ -515,20 +522,20 @@ export class ShipmentMapperService {
         step = flowState === 'DISPATCHED' ? 5 : 3;
       }
 
-      // Tarifas oficiales de los 4 métodos de envío configurados en Shopify
-      const orderTotalNum = Number(order.grossTotalPen) || 0;
-      const isFreeByThreshold = orderTotalNum >= 500;
-      let freightPen = 12.0;
+      // Tarifas oficiales de los 4 métodos de envío configurados en Shopify.
+      // F5 hallazgo #3: umbral y tarifas salen del dominio (fuente única).
+      const isFreeByThreshold = isFreeShippingOrder(order.grossTotalPen);
+      let freightPen = LIMA_FREIGHT_PEN;
       let packageType = 'Caja/Paquete XS';
 
       if (isRecojo) {
         freightPen = 0.0;
         packageType = 'Recojo en Tienda FUSE (Gratis)';
       } else if (isLimaEnvio) {
-        freightPen = isFreeByThreshold ? 0.0 : 12.0;
+        freightPen = isFreeByThreshold ? 0.0 : LIMA_FREIGHT_PEN;
         packageType = `Lima y Callao (${carrier === 'olva' ? 'Olva' : 'Shalom'})${isFreeByThreshold ? ' · Gratis' : ''}`;
       } else if (isProvincia) {
-        freightPen = isFreeByThreshold ? 0.0 : 17.0;
+        freightPen = isFreeByThreshold ? 0.0 : PROVINCIA_FREIGHT_PEN;
         packageType = `Envío Provincia (${carrier === 'olva' ? 'Olva' : 'Shalom'})${isFreeByThreshold ? ' · Gratis' : ''}`;
       }
 

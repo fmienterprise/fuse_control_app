@@ -31,11 +31,14 @@ test('envío gratis solo desde S/ 500 (S/ 0.00 con < S/ 500 es pago en destino /
   // Shopify: LIMA Y CALLAO S/ 12.00 y ENVIO PROVINCIA S/ 17.00, gratis desde
   // S/ 500.00. Si una orden < S/ 500 llega con línea S/ 0.00 (ej. "PAGAR EN AGENCIA"),
   // NO es envío gratis ni PREPAID: debe quedar como Envío no pagado / DESTINATION.
-  assert.match(source, /const isFreeShipping =[\s\S]*?orderGrossTotalPen >= 500/);
+  assert.match(source, /const isFreeShipping = order\?\.isFreeShipping === true;/);
+  assert.match(source, /const effectivePaidShippingAmountPen = Number\(order\?\.paidShippingAmountPen \?\? 0\);/);
+  assert.match(source, /order\?\.shippingPaymentMode === 'PREPAID'/);
+  assert.doesNotMatch(source, />=\s*500\b/);
   assert.match(source, /'Envío gratis'/);
   assert.match(source, /isShippingAlreadyPaid \|\| isFreeShipping/);
-  assert.match(source, /const qualifiesFreeShipping = shipLines\.length > 0 && paidAmt === 0 && orderGrossPen >= 500;/);
-  assert.match(source, /if \(paidAmt > 0 \|\| qualifiesFreeShipping\)/);
+  assert.match(source, /if \(order\.shippingPaymentMode === 'PREPAID'\)/);
+  assert.doesNotMatch(source, /qualifiesFreeShipping|orderGrossTotalPen/);
 });
 
 test('modalidad fuera de Lima sale Envío a Provincia como en Shopify, aunque la guía haya persistido el carrier', () => {

@@ -1,5 +1,9 @@
 import { Inject, Injectable, NotFoundException } from '@nestjs/common';
 import { SALES_DATA_PORT, SalesDataPort } from '../../ports/sales-data.port';
+import { sumShippingServiceLines } from '../../../domain/shipping-service-totals';
+// F5 hallazgo #3 — el pago del flete (umbral de envío gratis incluido) lo
+// resuelve el dominio de envíos; el detalle solo lo expone en el DTO.
+import { decideShippingPayment } from '../../../../shipping/domain/free-shipping';
 import { SalesOrderLookupService } from './sales-order-lookup.service';
 
 /**
@@ -118,9 +122,20 @@ export class GetSalesOrderDetailUseCase {
       };
     });
 
+    // F5 hallazgo #3 — decisiones de pago de flete calculadas por el
+    // servidor (dominio `shipping/domain/free-shipping`): el front las
+    // muestra, jamás vuelve a aplicar el umbral de S/ 500 en el navegador.
+    const shippingLines = lines.filter((l: any) => l.isShippingService === true);
+    const shippingPayment = decideShippingPayment({
+      orderGrossPen: order.grossTotalPen,
+      paidShippingAmountPen: sumShippingServiceLines(shippingLines),
+      hasShippingLine: shippingLines.length > 0,
+    });
+
     return {
       ...order,
       lines: enrichedLines,
+      ...shippingPayment,
       shippingFlowState: flowRow.shipping_flow_state ?? null,
       shippingCarrier: flowRow.shipping_carrier ?? null,
       shippingGuideNumber: flowRow.shipping_guide_number ?? null,
