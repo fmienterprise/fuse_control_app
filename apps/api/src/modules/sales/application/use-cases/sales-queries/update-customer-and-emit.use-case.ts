@@ -12,7 +12,6 @@ import {
   validateCustomerDocument,
 } from '@fuse/shared-types';
 import { SALES_DATA_PORT, SalesDataPort } from '../../ports/sales-data.port';
-import { DualWriteOrdersService } from '../../dual-write-orders.service';
 import { EmitPendingOrdersUseCase } from '../emit-pending-orders.use-case';
 import {
   normalizeCustomerName,
@@ -37,8 +36,6 @@ export class UpdateSalesCustomerAndEmitUseCase {
   constructor(
     @Inject(SALES_DATA_PORT) private readonly data: SalesDataPort,
     private readonly emitUseCase: EmitPendingOrdersUseCase,
-    /** Fase 2 (T4) — espejo orders/order_shipments (opcional: tests legados sin él). */
-    @Optional() private readonly dualWrite?: DualWriteOrdersService,
   ) {}
 
   async execute(input: { id: string; body: UpdateCustomerAndEmitBody; user?: AuthUser; ip?: string }) {
@@ -106,10 +103,6 @@ export class UpdateSalesCustomerAndEmitUseCase {
         } as any,
       },
     });
-
-    // Fase 2 (T4) — dual-write: customerDniRuc/customerDocument*/customerName/
-    // state/errorCode/reviewContext → orders.
-    await this.dualWrite?.syncOrder(order.id);
 
     try {
       await this.data.auditLog.create({

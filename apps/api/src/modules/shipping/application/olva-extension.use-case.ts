@@ -15,7 +15,6 @@ import { evaluateRecipientMatch, digitsOnly, phoneLast9 } from '../domain/label-
 import { TRACKING_STATUS_LABELS } from '../domain/tracking-status';
 import { SHIPPING_AUDIT_PORT, ShippingAuditPort } from './ports/shipping-audit.port';
 import { SHIPPING_DATA_PORT, ShippingDataPort } from './ports/shipping-data.port';
-import { DualWriteOrdersService } from '../../sales/application/dual-write-orders.service';
 
 export interface AttachOlvaGuideBody {
   guideNumber: string;
@@ -63,8 +62,6 @@ export class OlvaExtensionUseCase {
     @Inject(SHIPPING_DATA_PORT) private readonly data: ShippingDataPort,
     @Optional() @Inject(SHIPPING_AUDIT_PORT) private readonly audit?: ShippingAuditPort,
     @Optional() @Inject(DOCUMENT_STORAGE) private readonly docs?: DocumentStoragePort,
-    /** Fase 2 (T4) — espejo orders/order_shipments (opcional: tests legados sin él). */
-    @Optional() private readonly dualWrite?: DualWriteOrdersService,
   ) {}
 
   async attachGuide(orderNumber: string, body: AttachOlvaGuideBody, user?: AuthUser) {
@@ -214,9 +211,6 @@ export class OlvaExtensionUseCase {
         }
       }
 
-      // Fase 2 (T4) — dual-write: guide/security_code/delivery_branch/quote_tariff
-      // → orders + order_shipments (solo si la guía quedó en un pedido real).
-      await this.dualWrite?.syncOrder(targetOrder.id);
     }
 
     await this.audit?.write({
@@ -337,9 +331,6 @@ export class OlvaExtensionUseCase {
     };
 
     await this.data.saveTrackingSnapshot(order.id, JSON.stringify(snapshot));
-
-    // Fase 2 (T4) — dual-write: shipping_tracking_snapshot → order_shipments.
-    await this.dualWrite?.syncOrder(order.id);
 
     await this.audit?.write({
       userId: user?.id ?? null,

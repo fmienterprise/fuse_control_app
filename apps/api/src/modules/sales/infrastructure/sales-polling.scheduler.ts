@@ -2,7 +2,6 @@ import { Injectable, Logger, Optional } from '@nestjs/common';
 import { resolveCustomerDocumentFromShopify } from '@fuse/shared-types';
 import { Cron } from '@nestjs/schedule';
 import { IngestPaidOrderUseCase } from '../application/use-cases/ingest-paid-order.use-case';
-import { DualWriteOrdersService } from '../application/dual-write-orders.service';
 import { PrismaService } from '../../../shared/infrastructure/prisma.service';
 import { DefaultShopifyGraphqlClient } from '../../../shared/adapters/shopify/shopify-oauth-graphql.client';
 import {
@@ -24,8 +23,6 @@ export class SalesPollingScheduler {
   constructor(
     private readonly ingestUseCase: IngestPaidOrderUseCase,
     private readonly prisma: PrismaService,
-    /** Fase 2 (T4) — espejo orders/order_shipments (opcional: tests legados sin él). */
-    @Optional() private readonly dualWrite?: DualWriteOrdersService,
   ) {}
 
   // Consulta automática periódica cada 60 segundos
@@ -366,14 +363,6 @@ export class SalesPollingScheduler {
                   data: { shopifyCreatedAt: new Date(bo.createdAt) },
                 });
                 filled += r.count;
-                if (r.count > 0) {
-                  // Fase 2 (T4) — dual-write: shopifyCreatedAt → orders.source_created_at.
-                  const legacy = await this.prisma.orderJournal.findUnique({
-                    where: { shopifyOrderId: backfillId },
-                    select: { id: true },
-                  });
-                  if (legacy?.id) await this.dualWrite?.syncOrder(legacy.id);
-                }
               }
               pages++;
             }

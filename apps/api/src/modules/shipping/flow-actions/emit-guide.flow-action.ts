@@ -37,7 +37,6 @@ import {
 } from '../../../shared/adapters/shalom/shalom-shipping.adapter';
 import { findOrderInWindow, loadPersistedCarrier, loadPersistedGuideState, loadQuoteBulto, persistGuideRecord } from './guide-persistence';
 import { assertNotFraudHeld } from './fraud-hold';
-import { DualWriteOrdersService } from '../../sales/application/dual-write-orders.service';
 
 /** Subconjunto del adaptador Olva que usa este flujo (fácil de mockear). */
 export interface OlvaEmissionPort {
@@ -97,8 +96,6 @@ export class EmitGuideFlowAction {
     @Inject(EMISSION_DETAILS_PROVIDER)
     private readonly detailsProvider: EmissionDetailsProvider,
     private readonly audit: AuditLogWriter,
-    /** Fase 2 (T4) — espejo orders/order_shipments (opcional: tests legados sin él). */
-    @Optional() private readonly dualWrite?: DualWriteOrdersService,
   ) {}
 
   async execute(
@@ -462,9 +459,6 @@ export class EmitGuideFlowAction {
         `[${carrier.toUpperCase()}] Guía ${result.guideNumber} emitida pero no persistida para ${orderNumber}: ${err.message}`,
       );
     }
-
-    // Fase 2 (T4) — dual-write: espejo de lo que quedó (o no) en el legado.
-    await this.dualWrite?.syncOrder(order.id);
 
     await this.audit.write({
       userId: user?.id ?? null,

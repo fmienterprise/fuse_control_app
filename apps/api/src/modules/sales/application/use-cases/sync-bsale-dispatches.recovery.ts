@@ -13,7 +13,6 @@ import {
   BsaleShippingRecord,
 } from '../../../../shared/adapters/bsale/bsale-shipping.reader';
 import { IErpPort } from '../../../../shared/ports/erp.port';
-import { DualWriteOrdersService } from '../dual-write-orders.service';
 import {
   BSALE_DISPATCH_SYNC_COMPLETED,
   CREATED_ACTION,
@@ -37,8 +36,6 @@ export class DispatchRecoverySync {
     private readonly reader: BsaleShippingReader,
     private readonly erp?: IErpPort | null,
     private readonly logger?: Logger,
-    /** Fase 2 (T4) — espejo orders/order_shipments (opcional: tests legados sin él). */
-    @Optional() private readonly dualWrite?: DualWriteOrdersService,
   ) {}
 
   /**
@@ -226,9 +223,6 @@ export class DispatchRecoverySync {
       });
       if (done) {
         linked += 1;
-        // Fase 2 (T4) — el tx del puerto YA hizo commit: el espejo corre con el
-        // cliente por defecto (fire-and-report), solo si la guía quedó vinculada.
-        await this.dualWrite?.syncOrder(order.id);
       }
     }
     return linked;
@@ -591,9 +585,6 @@ export class DispatchRecoverySync {
             },
           });
         });
-        // Fase 2 (T4) — el tx del puerto YA hizo commit: el espejo corre con el
-        // cliente por defecto (fire-and-report).
-        await this.dualWrite?.syncOrder(order.id);
         result.retried += 1;
       } catch (err: any) {
         const reason = String(err?.message || err);
@@ -635,9 +626,6 @@ export class DispatchRecoverySync {
       `;
       await this.ensureObservation(tx, orderId, observation);
     });
-    // Fase 2 (T4) — el tx del puerto YA hizo commit: el espejo corre con el
-    // cliente por defecto (fire-and-report).
-    await this.dualWrite?.syncOrder(orderId);
   }
 
   async ensureObservation(store: Store, orderId: string, text: string): Promise<void> {

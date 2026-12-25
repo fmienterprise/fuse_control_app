@@ -7,7 +7,6 @@ import {
 } from '@nestjs/common';
 import { AuthUser, OrderState } from '@fuse/shared-types';
 import { SALES_DATA_PORT, SalesDataPort } from '../../ports/sales-data.port';
-import { DualWriteOrdersService } from '../../dual-write-orders.service';
 import { EmitPendingOrdersUseCase } from '../emit-pending-orders.use-case';
 import { bsaleDocRef } from '../../../domain/bsale-doc-ref';
 import { rotateSalesId } from '../../../domain/sales-id-rotation';
@@ -32,8 +31,6 @@ export class ReissueSalesOrderUseCase {
     @Inject(SALES_DATA_PORT) private readonly data: SalesDataPort,
     private readonly voidGuard: BsaleVoidGuardService,
     private readonly emitUseCase: EmitPendingOrdersUseCase,
-    /** Fase 2 (T4) — espejo orders/order_shipments (opcional: tests legados sin él). */
-    @Optional() private readonly dualWrite?: DualWriteOrdersService,
   ) {}
 
   async execute(input: { identifier: string; body: ReissueAfterVoidBody } & {
@@ -182,10 +179,6 @@ export class ReissueSalesOrderUseCase {
 
     const results = await this.data.$transaction(ops);
     const updated = results[results.length - 1];
-
-    // Fase 2 (T4) — dual-write: salesId/bsaleDocumentId/state/errorCode/
-    // reviewContext → orders (y las líneas reemplazadas al espejo).
-    await this.dualWrite?.syncOrder(order.id);
 
     try {
       await this.data.auditLog.create({

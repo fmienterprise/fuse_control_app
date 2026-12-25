@@ -2,9 +2,10 @@ import { ForbiddenException, BadRequestException } from '@nestjs/common';
 import { VoidDispatchAndRevertFlowAction } from './void-dispatch-and-revert.flow-action';
 
 /**
- * Fase 2 (T4) — dual-write de `void-dispatch-and-revert`: al revertir el flujo
- * el espejo orders/order_shipments debe quedar sincronizado dentro del MISMO
- * tx que escribe `orders_journal` (patrón de revert-flow.flow-action.ts).
+ * void-dispatch-and-revert: anula DC01 en BSale y revierte orders_journal en
+ * una sola operación; guard de rol (403) y fail-closed cuando BSale rechaza
+ * la anulación (400, sin escribir nada).
+ * (Fase 4: el dual-write al espejo fue retirado con la feature.)
  */
 const ORDER_ID = 'f8eb8791-f285-4007-afbb-c9b56a828c9f';
 
@@ -59,18 +60,13 @@ const makeDeps = (order: any, withTransaction = true) => {
       .fn()
       .mockResolvedValue({ voidedShippingIds: [11987], alreadyVoided: false }),
   };
-  const dualWrite: any = {
-    syncOrder: jest
-      .fn()
-      .mockResolvedValue({ ok: true, orderAction: 'updated', shipmentAction: 'cleared' }),
-  };
-  return { prisma, audit, erp, dualWrite };
+  return { prisma, audit, erp };
 };
 
-describe('VoidDispatchAndRevertFlowAction — dual-write al espejo orders/order_shipments (Fase 2)', () => {
-  it('doble escritura: anula DC01 + revierte orders_journal y sincroniza el espejo', async () => {
-    const { prisma, audit, erp, dualWrite } = makeDeps(makeOrder());
-    const action = new VoidDispatchAndRevertFlowAction(prisma, audit, erp, dualWrite);
+describe('VoidDispatchAndRevertFlowAction — anula DC01 y revierte el flujo (fail-closed)', () => {
+  it('anula DC01 en BSale y revierte orders_journal dentro de la transacción', async () => {
+    const { prisma, audit, erp } = makeDeps(makeOrder());
+    const action = new VoidDispatchAndRevertFlowAction(prisma, audit, erp);
 
     const res = await action.execute(
       ORDER_ID,
@@ -79,17 +75,14 @@ describe('VoidDispatchAndRevertFlowAction — dual-write al espejo orders/order_
     );
 
     expect(res.success).toBe(true);
+    expect(erp.voidDocumentShipping).toHaveBeenCalledTimes(1);
     const updateSql = prisma.$executeRaw.mock.calls[0][0].join('?');
     expect(updateSql).toContain('UPDATE orders_journal');
-    expect(dualWrite.syncOrder).toHaveBeenCalledTimes(1);
-    expect(dualWrite.syncOrder.mock.calls[0][0]).toBe(ORDER_ID);
-    // Corre dentro del mismo tx que escribe el legado.
-    expect(dualWrite.syncOrder.mock.calls[0][1]).toBe(prisma);
   });
 
-  it('rol no autorizado (OPERATOR) → 403 y SIN dual-write', async () => {
-    const { prisma, audit, erp, dualWrite } = makeDeps(makeOrder());
-    const action = new VoidDispatchAndRevertFlowAction(prisma, audit, erp, dualWrite);
+  it('rol no autorizado (OPERATOR) → 403 sin llamar a BSale ni escribir nada', async () => {
+    const { prisma, audit, erp } = makeDeps(makeOrder());
+    const action = new VoidDispatchAndRevertFlowAction(prisma, audit, erp);
 
     await expect(
       action.execute(ORDER_ID, { reason: 'Despachado por error en almacén' }, {
@@ -98,15 +91,16 @@ describe('VoidDispatchAndRevertFlowAction — dual-write al espejo orders/order_
       } as any),
     ).rejects.toThrow(ForbiddenException);
 
-    expect(dualWrite.syncOrder).not.toHaveBeenCalled();
+    expect(erp.voidDocumentShipping).not.toHaveBeenCalled();
+    expect(prisma.$executeRaw).not.toHaveBeenCalled();
   });
 
-  it('BSale rechaza la anulación → 400 fail-closed y SIN dual-write', async () => {
-    const { prisma, audit, dualWrite } = makeDeps(makeOrder());
+  it('BSale rechaza la anulación → 400 fail-closed sin escribir nada', async () => {
+    const { prisma, audit } = makeDeps(makeOrder());
     const erp: any = {
       voidDocumentShipping: jest.fn().mockRejectedValue(new Error('BSALE_HTTP_ERROR: 500')),
     };
-    const action = new VoidDispatchAndRevertFlowAction(prisma, audit, erp, dualWrite);
+    const action = new VoidDispatchAndRevertFlowAction(prisma, audit, erp);
 
     await expect(
       action.execute(ORDER_ID, { reason: 'Despachado por error en almacén' }, {
@@ -116,6 +110,5 @@ describe('VoidDispatchAndRevertFlowAction — dual-write al espejo orders/order_
     ).rejects.toThrow(BadRequestException);
 
     expect(prisma.$executeRaw).not.toHaveBeenCalled();
-    expect(dualWrite.syncOrder).not.toHaveBeenCalled();
   });
 });

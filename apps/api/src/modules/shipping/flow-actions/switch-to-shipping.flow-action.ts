@@ -12,7 +12,6 @@ import {
   loadFullFlowOrder,
   runWithTransactionalAudit,
 } from './flow-audit-snapshot';
-import { DualWriteOrdersService } from '../../sales/application/dual-write-orders.service';
 
 export interface SwitchToShippingInput {
   reason?: string;
@@ -47,8 +46,6 @@ export class SwitchToShippingFlowAction {
   constructor(
     private readonly prisma: PrismaService,
     private readonly audit: AuditLogWriter,
-    /** Fase 2 (T4) — espejo orders/order_shipments; corre en el MISMO tx. */
-    @Optional() private readonly dualWrite?: DualWriteOrdersService,
   ) {}
 
   async execute(
@@ -183,8 +180,6 @@ export class SwitchToShippingFlowAction {
           );
         }
 
-        // Fase 2 (T4) — dual-write dentro del mismo tx del flujo.
-        await this.dualWrite?.syncOrder(orderId, tx);
       },
     );
 

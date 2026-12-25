@@ -2,7 +2,6 @@ import { BadRequestException, Injectable, Optional } from '@nestjs/common';
 import { AuthUser } from '@fuse/shared-types';
 import { PrismaService } from '../../../shared/infrastructure/prisma.service';
 import { AuditLogWriter } from '../../../shared/infrastructure/audit-log.writer';
-import { DualWriteOrdersService } from '../../sales/application/dual-write-orders.service';
 import {
   isOperationalPickup,
   isPickupDocumentType,
@@ -61,8 +60,6 @@ export class RevertFlowAction {
   constructor(
     private readonly prisma: PrismaService,
     private readonly audit: AuditLogWriter,
-    /** Fase 2 (T4) — espejo orders/order_shipments; corre en el MISMO tx. */
-    @Optional() private readonly dualWrite?: DualWriteOrdersService,
   ) {}
 
   async execute(
@@ -188,8 +185,6 @@ export class RevertFlowAction {
           );
         }
 
-        // Fase 2 (T4) — dual-write dentro del mismo tx del flujo.
-        await this.dualWrite?.syncOrder(orderId, tx);
       },
     );
 

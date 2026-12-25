@@ -548,33 +548,19 @@ describe('PrismaOrderJournalRepository — T32 sales_channel and seller_name per
   });
 });
 
-describe('PrismaOrderJournalRepository — Fase 2 dual-write (espejo orders/order_shipments)', () => {
-  const makeDualWrite = () => ({
-    syncOrder: jest
-      .fn()
-      .mockResolvedValue({ ok: true, orderAction: 'updated', shipmentAction: 'updated' }),
-  });
-
-  it('saveState espeja el estado/errorCode persistidos en el legado', async () => {
+describe('PrismaOrderJournalRepository — saveState y anulación BSale en el legado', () => {
+  it('saveState persiste estado/errorCode en orders_journal', async () => {
     const update = jest.fn().mockResolvedValue({});
-    const dualWrite = makeDualWrite();
-    const repo = new PrismaOrderJournalRepository(
-      { orderJournal: { update } } as any,
-      dualWrite as any,
-    );
+    const repo = new PrismaOrderJournalRepository({ orderJournal: { update } } as any);
 
     await repo.saveState('journal-1', OrderState.COMPLETED, { errorCode: null });
 
     expect(update).toHaveBeenCalledTimes(1);
-    expect(dualWrite.syncOrder).toHaveBeenCalledTimes(1);
-    expect(dualWrite.syncOrder).toHaveBeenCalledWith('journal-1');
   });
 
-  it('transitionToBsaleVoided espeja SOLO cuando la carrera la gana (count === 1)', async () => {
-    const dualWrite = makeDualWrite();
+  it('transitionToBsaleVoided solo gana la carrera cuando count === 1', async () => {
     const wonRepo = new PrismaOrderJournalRepository(
       { orderJournal: { updateMany: jest.fn().mockResolvedValue({ count: 1 }) } } as any,
-      dualWrite as any,
     );
 
     const won = await wonRepo.transitionToBsaleVoided({
@@ -583,13 +569,9 @@ describe('PrismaOrderJournalRepository — Fase 2 dual-write (espejo orders/orde
     } as any);
 
     expect(won).toBe(true);
-    expect(dualWrite.syncOrder).toHaveBeenCalledTimes(1);
-    expect(dualWrite.syncOrder).toHaveBeenCalledWith('journal-1');
 
-    const lostDualWrite = makeDualWrite();
     const lostRepo = new PrismaOrderJournalRepository(
       { orderJournal: { updateMany: jest.fn().mockResolvedValue({ count: 0 }) } } as any,
-      lostDualWrite as any,
     );
 
     const lost = await lostRepo.transitionToBsaleVoided({
@@ -598,6 +580,5 @@ describe('PrismaOrderJournalRepository — Fase 2 dual-write (espejo orders/orde
     } as any);
 
     expect(lost).toBe(false);
-    expect(lostDualWrite.syncOrder).not.toHaveBeenCalled();
   });
 });

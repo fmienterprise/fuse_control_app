@@ -491,25 +491,11 @@ describe('SyncBsaleDispatchesUseCase (S11)', () => {
       ],
       erp,
     });
-    const dualWrite = {
-      syncOrder: jest
-        .fn()
-        .mockResolvedValue({ ok: true, orderAction: 'updated', shipmentAction: 'updated' }),
-    };
-    const useCase = new SyncBsaleDispatchesUseCase(
-      harness.store as any,
-      harness.reader as any,
-      erp as any,
-      dualWrite as any,
-    );
+    const useCase = new SyncBsaleDispatchesUseCase(harness.store as any, harness.reader as any, erp as any);
 
     const result = await useCase.execute();
 
     expect(result.retried).toBe(1);
     expect(harness.guides.get('order-1')).toBe('DC01-5163');
-    // El reintento escribe shipping_dispatch_serial/retry en orders_journal y
-    // el espejo orders/order_shipments lo refleja en la misma ruta.
-    expect(dualWrite.syncOrder).toHaveBeenCalledTimes(1);
-    expect(dualWrite.syncOrder).toHaveBeenCalledWith('order-1');
   });
 });

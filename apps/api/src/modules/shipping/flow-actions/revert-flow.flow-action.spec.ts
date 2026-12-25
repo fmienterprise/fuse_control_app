@@ -2,8 +2,9 @@ import { BadRequestException } from '@nestjs/common';
 import { RevertFlowAction } from './revert-flow.flow-action';
 
 /**
- * Fase 2 (T4) — revert-flow: el UPDATE del legado y el espejo
- * orders/order_shipments corren en el MISMO tx (dual-write transaccional).
+ * revert-flow: el UPDATE del legado (limpia el flujo) corre en una sola
+ * transacción; el guard de pedido ya despachado rechaza con 400.
+ * (Fase 4: el dual-write al espejo fue retirado con la feature.)
  */
 
 const ORDER_ID = 'f8eb8791-f285-4007-afbb-c9b56a828c9f';
@@ -41,16 +42,13 @@ function makeDeps(order: any) {
     $transaction: jest.fn(async (cb: (tx: any) => Promise<any>) => cb(prisma)),
   };
   const audit: any = { write: jest.fn().mockResolvedValue(undefined) };
-  const dualWrite = {
-    syncOrder: jest.fn().mockResolvedValue({ ok: true, orderAction: 'updated', shipmentAction: 'cleared' }),
-  };
-  return { prisma, audit, dualWrite, executedSql };
+  return { prisma, audit, executedSql };
 }
 
-describe('RevertFlowAction — dual-write en el mismo tx (Fase 2)', () => {
-  it('doble escritura: UPDATE legado (limpia flujo) + syncOrder dentro de la transacción', async () => {
-    const { prisma, audit, dualWrite, executedSql } = makeDeps(makeOrder());
-    const action = new RevertFlowAction(prisma, audit, dualWrite as any);
+describe('RevertFlowAction — revierte el flujo de envío en una transacción', () => {
+  it('UPDATE legado limpia el flujo dentro de la transacción y devuelve el estado previo', async () => {
+    const { prisma, audit, executedSql } = makeDeps(makeOrder());
+    const action = new RevertFlowAction(prisma, audit);
 
     const result = await action.execute(
       ORDER_ID,
@@ -61,20 +59,18 @@ describe('RevertFlowAction — dual-write en el mismo tx (Fase 2)', () => {
     expect(result.success).toBe(true);
     expect(result.previousFlowState).toBe('QUOTE_CONFIRMED');
     expect(executedSql.some((sql) => sql.includes('shipping_flow_state = NULL'))).toBe(true);
-    expect(dualWrite.syncOrder).toHaveBeenCalledTimes(1);
-    expect(dualWrite.syncOrder).toHaveBeenCalledWith(ORDER_ID, prisma);
     expect(prisma.$transaction).toHaveBeenCalledTimes(1);
   });
 
-  it('guard (pedido ya despachado) → 400 y SIN dual-write', async () => {
-    const { prisma, audit, dualWrite } = makeDeps(
+  it('guard (pedido ya despachado) → 400 y no se escribe nada', async () => {
+    const { prisma, audit } = makeDeps(
       makeOrder({ shipping_flow_state: 'DISPATCHED', shipping_dispatch_serial: 'DC01-1' }),
     );
-    const action = new RevertFlowAction(prisma, audit, dualWrite as any);
+    const action = new RevertFlowAction(prisma, audit);
 
     await expect(
       action.execute(ORDER_ID, { reason: 'Motivo válido de retroceso' }),
     ).rejects.toThrow(BadRequestException);
-    expect(dualWrite.syncOrder).not.toHaveBeenCalled();
+    expect(prisma.$executeRaw).not.toHaveBeenCalled();
   });
 });

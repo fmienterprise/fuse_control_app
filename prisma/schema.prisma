@@ -123,6 +123,19 @@ model InventorySnapshot {
   effectiveTargetQty     Int            @default(0)
   shopifyPublishedQty    Int            @default(0)
   lastSyncedAt           DateTime       @default(now())
+  // Fase 4 (T6) — DB-01: columnas que antes creaba ADD_ONLY_SCHEMA_DDL en
+  // runtime (prisma.service.ts): declaradas aquí con su @map exacto para que
+  // el esquema y la BD no diverjan (mismos tipos: INTEGER/TEXT/TIMESTAMP(3)
+  // nullable que el ALTER histórico garantizaba).
+  fuseAdjustedQty        Int?           @map("fuse_adjusted_qty")
+  fusePreviousQty        Int?           @map("fuse_previous_qty")
+  fuseAdjustmentReason   String?        @map("fuse_adjustment_reason")
+  fuseAdjustedBy         String?        @map("fuse_adjusted_by")
+  fuseAdjustedAt         DateTime?      @map("fuse_adjusted_at")
+  fusePublishAction      String?        @map("fuse_publish_action")
+  fusePublishTargetQty   Int?           @map("fuse_publish_target_qty")
+  fusePublishedBy        String?        @map("fuse_published_by")
+  fusePublishedAt        DateTime?      @map("fuse_published_at")
 
   variantMapping         VariantMapping @relation(fields: [shopifyVariantId], references: [shopifyVariantId], onDelete: Cascade)
 
@@ -146,6 +159,10 @@ model OrderJournal {
   customerDocumentType      String?                 @map("customer_document_type")
   customerDocumentNumber    String?                 @map("customer_document_number")
   customerName              String
+  // Fase 4 (T6) — DB-01: customer_phone era columna ADD-ONLY creada en
+  // runtime; se declara con su @map para que las 24 columnas restantes de
+  // orders_journal queden 100% en schema.prisma (la keep-list del DROP).
+  customerPhone             String?                 @map("customer_phone")
   grossTotalPen             Decimal                 @db.Decimal(12, 2)
   errorCode                 String?
   reviewContext             Json?
@@ -182,6 +199,9 @@ model OrderLine {
 
   order                  OrderJournal @relation(fields: [orderJournalId], references: [id], onDelete: Cascade)
 
+  // Fase 4 (T6) — DB-09: FK index aditivo (migración Fase 4 lo crea con
+  // CREATE INDEX IF NOT EXISTS; db push lo crea desde aquí).
+  @@index([orderJournalId])
   @@map("order_lines")
 }
 
@@ -195,6 +215,9 @@ model ReconciliationAttempt {
 
   order             OrderJournal @relation(fields: [orderJournalId], references: [id], onDelete: Cascade)
 
+  // Fase 4 (T6) — DB-09: FK index aditivo (migración Fase 4 lo crea con
+  // CREATE INDEX IF NOT EXISTS; db push lo crea desde aquí).
+  @@index([orderJournalId])
   @@map("reconciliation_attempts")
 }
 

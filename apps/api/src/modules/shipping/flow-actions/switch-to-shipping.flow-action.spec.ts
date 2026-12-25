@@ -2,8 +2,9 @@ import { BadRequestException } from '@nestjs/common';
 import { SwitchToShippingFlowAction } from './switch-to-shipping.flow-action';
 
 /**
- * Fase 2 (T4) — switch-to-shipping: el UPDATE del legado y el espejo
- * orders/order_shipments corren en el MISMO tx (dual-write transaccional).
+ * switch-to-shipping: el UPDATE del legado (delivery_mode=shipping_override)
+ * y la auditoría corren en el MISMO tx; el guard de pedido anulado rechaza
+ * con 400. (Fase 4: el dual-write al espejo fue retirado con la feature.)
  */
 
 const ORDER_ID = 'f8eb8791-f285-4007-afbb-c9b56a828c9f';
@@ -36,16 +37,13 @@ function makeDeps(order: any) {
     $transaction: jest.fn(async (cb: (tx: any) => Promise<any>) => cb(prisma)),
   };
   const audit: any = { write: jest.fn().mockResolvedValue(undefined) };
-  const dualWrite = {
-    syncOrder: jest.fn().mockResolvedValue({ ok: true, orderAction: 'updated', shipmentAction: 'updated' }),
-  };
-  return { prisma, audit, dualWrite, executedSql };
+  return { prisma, audit, executedSql };
 }
 
-describe('SwitchToShippingFlowAction — dual-write en el mismo tx (Fase 2)', () => {
-  it('doble escritura: UPDATE legado + syncOrder dentro de la transacción', async () => {
-    const { prisma, audit, dualWrite, executedSql } = makeDeps(makeOrder());
-    const action = new SwitchToShippingFlowAction(prisma, audit, dualWrite as any);
+describe('SwitchToShippingFlowAction — cambia el pedido a envío con override', () => {
+  it('UPDATE legado fija shipping_override y audita en el MISMO tx', async () => {
+    const { prisma, audit, executedSql } = makeDeps(makeOrder());
+    const action = new SwitchToShippingFlowAction(prisma, audit);
 
     const result = await action.execute(
       ORDER_ID,
@@ -58,19 +56,16 @@ describe('SwitchToShippingFlowAction — dual-write en el mismo tx (Fase 2)', ()
     expect(executedSql.some((sql) => sql.includes('delivery_mode'))).toBe(true);
     // Auditoría transaccional (INSERT audit_logs en el MISMO tx, no audit.write).
     expect(executedSql.some((sql) => sql.includes('INSERT INTO audit_logs'))).toBe(true);
-    // Mismo tx: el espejo se escribe con el cliente transaccional.
-    expect(dualWrite.syncOrder).toHaveBeenCalledTimes(1);
-    expect(dualWrite.syncOrder).toHaveBeenCalledWith(ORDER_ID, prisma);
     expect(prisma.$transaction).toHaveBeenCalledTimes(1);
   });
 
-  it('guard (pedido ya anulado) → 400 y SIN dual-write', async () => {
-    const { prisma, audit, dualWrite } = makeDeps(makeOrder({ state: 'FAILED' }));
-    const action = new SwitchToShippingFlowAction(prisma, audit, dualWrite as any);
+  it('guard (pedido ya anulado) → 400 y no se escribe nada', async () => {
+    const { prisma, audit } = makeDeps(makeOrder({ state: 'FAILED' }));
+    const action = new SwitchToShippingFlowAction(prisma, audit);
 
     await expect(
       action.execute(ORDER_ID, { reason: 'Cambio cualquiera', customerAddress: 'Av. Lima 100' }),
     ).rejects.toThrow(BadRequestException);
-    expect(dualWrite.syncOrder).not.toHaveBeenCalled();
+    expect(prisma.$executeRaw).not.toHaveBeenCalled();
   });
 });

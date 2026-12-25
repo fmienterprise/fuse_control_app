@@ -72,15 +72,6 @@ import {
 } from './infrastructure/evidence-storage';
 import { DOCUMENT_STORAGE, DocumentStoragePort } from '../../shared/ports/document-storage.port';
 import { DocumentStorageService } from '../../shared/infrastructure/document-storage.service';
-// Fase 2 (T4) — dual-write de orders_journal → orders/order_shipments: el
-// servicio vive en sales/application (dónde está su contrato) pero se provee
-// AQUÍ porque ShippingModule es @Global y SalesModule lo importa (los dos
-// módulos que contienen flow-actions/casos de uso con escritura de logística).
-import {
-  DUAL_WRITE_DB,
-  DualWriteDb,
-  DualWriteOrdersService,
-} from '../sales/application/dual-write-orders.service';
 
 @Global()
 @Module({
@@ -88,14 +79,6 @@ import {
   controllers: [ShippingController, ShalomLoginProxyController, ShalomSessionCaptureController],
   providers: [
     PrismaService,
-    // Fase 2 (T4) — espejo orders/order_shipments (el adaptador Prisma es el
-    // propio cliente; la escritura del legado sigue siendo de cada flujo).
-    {
-      provide: DUAL_WRITE_DB,
-      useFactory: (prisma: PrismaService): DualWriteDb => prisma as unknown as DualWriteDb,
-      inject: [PrismaService],
-    },
-    DualWriteOrdersService,
     ShipmentMapperService,
     AuditLogWriter,
     {
@@ -249,10 +232,6 @@ import {
     ShipmentMapperService,
     EmitGuideFlowAction,
     RegisterGuideFlowAction,
-    // Fase 2 (T4) — dual-write visible para SalesModule (flow-actions T15 +
-    // casos de uso de ingesta) sin romper la dirección de dependencias.
-    DUAL_WRITE_DB,
-    DualWriteOrdersService,
     // §7.8 — fuente REAL de destino/dirección/teléfono de Shopify: también la
     // usa la emisión de documentos (dynamicAttributes) en el módulo de ventas.
     ORDER_DESTINATION_SOURCE,

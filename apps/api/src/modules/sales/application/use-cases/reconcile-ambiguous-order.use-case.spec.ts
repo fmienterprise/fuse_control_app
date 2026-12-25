@@ -9,7 +9,6 @@ describe('ReconcileAmbiguousOrderUseCase (TDD Suite — Conciliación Anti-Dupli
   let useCase: ReconcileAmbiguousOrderUseCase;
   let mockErpPort: jest.Mocked<IReconciliationErpPort>;
   let mockJournalRepo: jest.Mocked<IReconciliationJournalRepository>;
-  let mockDualWrite: { syncOrder: jest.Mock };
 
   beforeEach(() => {
     mockErpPort = {
@@ -21,17 +20,7 @@ describe('ReconcileAmbiguousOrderUseCase (TDD Suite — Conciliación Anti-Dupli
       updateStateToReviewRequired: jest.fn(),
       updateStateToValidated: jest.fn(),
     };
-    // Fase 2 (T4) — espejo orders/order_shipments tras cada transición.
-    mockDualWrite = {
-      syncOrder: jest
-        .fn()
-        .mockResolvedValue({ ok: true, orderAction: 'updated', shipmentAction: 'unchanged' }),
-    };
-    useCase = new ReconcileAmbiguousOrderUseCase(
-      mockErpPort,
-      mockJournalRepo,
-      mockDualWrite as any,
-    );
+    useCase = new ReconcileAmbiguousOrderUseCase(mockErpPort, mockJournalRepo);
   });
 
   const sampleOrder = {
@@ -201,49 +190,8 @@ describe('ReconcileAmbiguousOrderUseCase (TDD Suite — Conciliación Anti-Dupli
     await expect(useCase.execute('9999999999')).rejects.toThrow('no encontrada en el journal');
     expect(mockErpPort.searchDocuments).not.toHaveBeenCalled();
     expect(mockJournalRepo.updateStateToValidated).not.toHaveBeenCalled();
-    expect(mockDualWrite.syncOrder).not.toHaveBeenCalled();
   });
 
-  it('dual-write: cada transición de estado persistida espeja orders_journal → orders/order_shipments (Fase 2)', async () => {
-    mockJournalRepo.findOrderForReconciliation.mockResolvedValue(sampleOrder as any);
-    mockErpPort.searchDocuments.mockResolvedValueOnce([
-      {
-        id: 89412,
-        salesId: 'SHOPIFY-6190482190',
-        totalAmount: 171.0,
-        client: { code: '72849102' },
-      },
-    ]);
 
-    await useCase.execute('6190482190');
 
-    expect(mockJournalRepo.updateStateToCompleted).toHaveBeenCalledWith(
-      'journal-uuid-1',
-      89412,
-    );
-    expect(mockDualWrite.syncOrder).toHaveBeenCalledTimes(1);
-    expect(mockDualWrite.syncOrder).toHaveBeenCalledWith('journal-uuid-1');
-  });
-
-  it('dual-write: la derivación a REVIEW_REQUIRED también espeja antes de propagar el error', async () => {
-    mockJournalRepo.findOrderForReconciliation.mockResolvedValue(sampleOrder as any);
-    mockErpPort.searchDocuments.mockRejectedValueOnce(new Error('BSALE_READ_FAILED: 503'));
-
-    await expect(useCase.execute('6190482190')).rejects.toThrow('BSALE_READ_FAILED');
-
-    expect(mockJournalRepo.updateStateToReviewRequired).toHaveBeenCalled();
-    expect(mockDualWrite.syncOrder).toHaveBeenCalledTimes(1);
-    expect(mockDualWrite.syncOrder).toHaveBeenCalledWith('journal-uuid-1');
-  });
-
-  it('dual-write: la ausencia verificada que vuelve a VALIDATED también espeja', async () => {
-    mockJournalRepo.findOrderForReconciliation.mockResolvedValue(sampleOrder as any);
-    mockErpPort.searchDocuments.mockResolvedValueOnce([]);
-
-    await useCase.execute('6190482190');
-
-    expect(mockJournalRepo.updateStateToValidated).toHaveBeenCalledWith('journal-uuid-1', true);
-    expect(mockDualWrite.syncOrder).toHaveBeenCalledTimes(1);
-    expect(mockDualWrite.syncOrder).toHaveBeenCalledWith('journal-uuid-1');
-  });
 });

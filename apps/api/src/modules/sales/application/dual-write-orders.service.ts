@@ -1,23 +1,20 @@
-import { Inject, Injectable, Logger } from '@nestjs/common';
 import { randomUUID } from 'node:crypto';
 
 /**
- * Fase 2 (T4) — DUAL-WRITE: espejo único de `orders_journal` (legado) hacia
- * `orders` + `order_shipments`. Principios (L2 «sin pérdida de datos»):
- *  · El legado JAMÁS se escribe aquí: solo se lee (SELECT) y se mapea.
- *  · Mismo mapa que `scripts/backfill-orders-shipments.ts` y el de paridad
- *    `scripts/verify-orders-parity.ts` → backfill, dual-write y paridad no
- *    pueden divergir. Idempotente por sales_id/order_id (nunca duplica).
- *  · Espejo EXACTO: sin datos de logística en el legado (revert/switch) la
- *    fila satellite se limpia; sin filas obsoletas en el espejo.
- *  · Fire-and-report: un fallo de espejo se registra y NUNCA rompe el flujo;
- *    corre dentro del `tx` del flujo cuando el flujo ya tiene transacción.
+ * MAPA §4.2 compartido de `orders_journal` (legado) → `orders` +
+ * `order_shipments`. Fase 2 (T4) creó aquí el dual-write (espejo por
+ * `syncOrder`); la Fase 4 (T6, Contract) RETIRÓ el espejo y su cableado
+ * (0 call sites): el modelo tipado ya es la fuente de lectura y el legado
+ * solo lo escriben sus propias rutas. Este módulo conserva el ÚNICO mapa
+ * que comparten hoy:
+ *  · `scripts/backfill-orders-shipments.ts` (backfill idempotente),
+ *  · `scripts/verify-orders-parity.ts` (paridad campo por campo), y
+ *  · las guardias del DO block de la migración Fase 4
+ *    (`generateContractGuardSql` + `scripts/contract-guard.spec.ts`),
+ * para que backfill, paridad y DROP no puedan divergir jamás.
  */
 
-/** Token de inyección: el adaptador Prisma se declara en infraestructura. */
-export const DUAL_WRITE_DB = 'DUAL_WRITE_DB';
-
-/** Subconjunto de PrismaClient que usa este servicio (legado + tablas nuevas). */
+/** Subconjunto de PrismaClient que usan los scripts (legado + tablas nuevas). */
 export interface DualWriteDb {
   $queryRaw(template: TemplateStringsArray, ...values: any[]): Promise<any[]>;
   $executeRaw(template: TemplateStringsArray, ...values: any[]): Promise<any>;
@@ -145,7 +142,7 @@ export interface ShipmentUpsertData {
 
 const SHIPPING_DOCS_PREFIX = 'shipping-docs/';
 
-const emptyToNull = (value: unknown): string | null => {
+export const emptyToNull = (value: unknown): string | null => {
   if (value === null || value === undefined) return null;
   const text = String(value).trim();
   return text === '' ? null : text;
@@ -545,18 +542,6 @@ export function compareLegacyToStored(
   return out;
 }
 
-// --- Servicio ---
-
-export type SyncAction = 'created' | 'updated' | 'unchanged' | 'excluded' | 'cleared'
-  | 'not-found' | 'error';
-
-export interface DualWriteResult {
-  ok: boolean;
-  orderAction: SyncAction;
-  shipmentAction: SyncAction;
-  error?: string;
-}
-
 async function loadLegacyOrderRows(db: DualWriteDb): Promise<LegacyOrderRow[]> {
   const sql = `SELECT ${LEGACY_ORDER_COLUMNS} FROM orders_journal ORDER BY "createdAt", id`;
   const strings = Object.assign([sql], { raw: [sql] }) as unknown as TemplateStringsArray;
@@ -571,128 +556,14 @@ async function loadLegacyOrderRow(db: DualWriteDb, legacyId: string): Promise<Le
   return rows?.[0] ?? null;
 }
 
-/**
- * `created_at`/`updated_at` se fijan EXACTAMENTE al valor legado: Prisma
- * gestiona `@updatedAt` por su cuenta y la paridad exige igualdad campo a
- * campo también en los timestamps (espejo byte a byte del legado).
- */
-async function fixupTimestamps(
-  db: DualWriteDb,
-  table: 'orders' | 'order_shipments',
-  id: string,
-  data: { createdAt: Date; updatedAt: Date },
-): Promise<void> {
-  if (table === 'orders') {
-    await db.$executeRaw`UPDATE orders SET created_at = ${data.createdAt}, updated_at = ${data.updatedAt} WHERE id = ${id}::uuid`;
-  } else {
-    await db.$executeRaw`UPDATE order_shipments SET created_at = ${data.createdAt}, updated_at = ${data.updatedAt} WHERE id = ${id}::uuid`;
-  }
-}
-
-@Injectable()
-export class DualWriteOrdersService {
-  private readonly logger = new Logger(DualWriteOrdersService.name);
-
-  constructor(@Inject(DUAL_WRITE_DB) private readonly db: DualWriteDb) {}
-
-  /**
-   * Relee la fila legada por su id y la espeja en `orders` (+ `order_shipments`
-   * cuando hay logística). Idempotente: sin cambios no escribe nada.
-   * `target` permite correr dentro del tx de un flow-action.
-   */
-  async syncOrder(legacyId: string, target: DualWriteDb = this.db): Promise<DualWriteResult> {
-    try {
-      const row = await loadLegacyOrderRow(target, legacyId);
-      if (!row) {
-        this.logger.warn(`[DUAL_WRITE] orders_journal ${legacyId} no existe: nada que espejar.`);
-        return { ok: true, orderAction: 'not-found', shipmentAction: 'not-found' };
-      }
-
-      const expectedOrder = mapLegacyRowToOrder(row);
-      const expectedShipment = mapLegacyRowToShipment(row);
-      const existingOrder = await target.order.findUnique({ where: { salesId: row.salesId } });
-      const existingShipment = existingOrder
-        ? await target.orderShipment.findUnique({ where: { orderId: existingOrder.id } })
-        : null;
-      const comparisons = compareLegacyToStored(row, existingOrder, existingShipment);
-
-      let orderId: string;
-      let orderAction: SyncAction;
-      if (!existingOrder) {
-        orderId = newUuid();
-        await target.order.upsert({
-          where: { salesId: row.salesId },
-          create: { id: orderId, ...expectedOrder },
-          update: { ...expectedOrder },
-        });
-        orderAction = 'created';
-      } else {
-        orderId = existingOrder.id;
-        const differs = comparisons.some(
-          (c) =>
-            c.field.startsWith('orders.') &&
-            (c.status === 'mismatch' || c.status === 'missing'),
-        );
-        if (differs) {
-          await target.order.upsert({
-            where: { salesId: row.salesId },
-            create: { id: orderId, ...expectedOrder },
-            update: { ...expectedOrder },
-          });
-          orderAction = 'updated';
-        } else {
-          orderAction = 'unchanged';
-        }
-      }
-      if (orderAction !== 'unchanged') {
-        await fixupTimestamps(target, 'orders', orderId, expectedOrder);
-      }
-
-      let shipmentAction: SyncAction;
-      if (!expectedShipment) {
-        if (existingShipment && typeof target.orderShipment.delete === 'function') {
-          await target.orderShipment.delete({ where: { orderId } });
-          shipmentAction = 'cleared';
-        } else {
-          shipmentAction = 'excluded';
-        }
-      } else if (!existingShipment) {
-        await target.orderShipment.upsert({
-          where: { orderId },
-          create: { id: newUuid(), orderId, ...expectedShipment },
-          update: { ...expectedShipment },
-        });
-        await fixupTimestamps(target, 'order_shipments', orderId, expectedShipment);
-        shipmentAction = 'created';
-      } else {
-        const differs = comparisons.some(
-          (c) =>
-            c.field.startsWith('order_shipments.') &&
-            (c.status === 'mismatch' || c.status === 'missing'),
-        );
-        if (differs) {
-          await target.orderShipment.upsert({
-            where: { orderId },
-            create: { id: newUuid(), orderId, ...expectedShipment },
-            update: { ...expectedShipment },
-          });
-          await fixupTimestamps(target, 'order_shipments', orderId, expectedShipment);
-          shipmentAction = 'updated';
-        } else {
-          shipmentAction = 'unchanged';
-        }
-      }
-
-      return { ok: true, orderAction, shipmentAction };
-    } catch (err: any) {
-      const message = String(err?.message ?? err);
-      // Fire-and-report: el espejo jamás rompe el flujo que lo invoca.
-      this.logger.error(
-        `[DUAL_WRITE] No se pudo espejar orders_journal ${legacyId} → orders/order_shipments: ${message}`,
-      );
-      return { ok: false, orderAction: 'error', shipmentAction: 'error', error: message };
-    }
-  }
-}
-
 export { loadLegacyOrderRows, loadLegacyOrderRow };
+
+// Re-export del contract (§4.2) — los consumidores (backfill, paridad,
+// contract-guard) siguen importando todo desde este módulo.
+export {
+  CONTRACT_DROP_COLUMNS,
+  CONTRACT_KEEP_COLUMNS,
+  ContractGuard,
+  buildContractGuards,
+  generateContractGuardSql,
+} from './orders-journal-contract';

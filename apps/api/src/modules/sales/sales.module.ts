@@ -53,7 +53,6 @@ import { BsaleDispatchSyncScheduler } from './infrastructure/bsale-dispatch-sync
 import { SyncBsaleDispatchesUseCase } from './application/use-cases/sync-bsale-dispatches.use-case';
 import { BsaleShippingReader } from '../../shared/adapters/bsale/bsale-shipping.reader';
 import { salesApplicationProviders } from './infrastructure/sales-application.providers';
-import { DualWriteOrdersService } from './application/dual-write-orders.service';
 import { salesCatalogDiscoveryProviders } from './infrastructure/sales-catalog-discovery.providers';
 import { SALES_DISPATCH_SYNC_PROVIDERS } from './infrastructure/sales-dispatch-sync.providers';
 import { SALES_QUERIES_PROVIDERS } from './infrastructure/sales-queries.providers';
@@ -102,21 +101,20 @@ import { SALES_QUERIES_PROVIDERS } from './infrastructure/sales-queries.provider
         repo: PrismaOrderJournalRepository,
         erpPort: BsaleErpAdapter,
         audit: AuditLogWriter,
-        dualWrite: DualWriteOrdersService,
       ) => {
         try {
           // Resolución diferida para coexistir con T9b (IngestBsaleDocumentUseCase) antes y después del merge
           // eslint-disable-next-line @typescript-eslint/no-var-requires
           const mod = require('./application/use-cases/ingest-bsale-document.use-case');
           if (mod?.IngestBsaleDocumentUseCase) {
-            return new mod.IngestBsaleDocumentUseCase(repo, erpPort, audit, dualWrite);
+            return new mod.IngestBsaleDocumentUseCase(repo, erpPort, audit);
           }
         } catch {
           // Aún no integrado en esta rama; el scheduler omite ciclos de forma segura
         }
         return null;
       },
-      inject: [ORDER_JOURNAL_REPOSITORY, ERP_PORT, AuditLogWriter, DualWriteOrdersService],
+      inject: [ORDER_JOURNAL_REPOSITORY, ERP_PORT, AuditLogWriter],
     },
     {
       provide: ORDER_JOURNAL_REPOSITORY,

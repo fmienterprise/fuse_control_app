@@ -2,8 +2,9 @@ import { BadRequestException } from '@nestjs/common';
 import { SwitchToPickupFlowAction } from './switch-to-pickup.flow-action';
 
 /**
- * Fase 2 (T4) — switch-to-pickup: el UPDATE del legado y el espejo
- * orders/order_shipments corren en el MISMO tx (dual-write transaccional).
+ * switch-to-pickup: el UPDATE del legado (store_pickup) corre en una sola
+ * transacción; el guard de motivo corto rechaza con 400.
+ * (Fase 4: el dual-write al espejo fue retirado con la feature.)
  */
 
 const ORDER_ID = 'f8eb8791-f285-4007-afbb-c9b56a828c9f';
@@ -35,16 +36,13 @@ function makeDeps(order: any) {
     $transaction: jest.fn(async (cb: (tx: any) => Promise<any>) => cb(prisma)),
   };
   const audit: any = { write: jest.fn().mockResolvedValue(undefined) };
-  const dualWrite = {
-    syncOrder: jest.fn().mockResolvedValue({ ok: true, orderAction: 'updated', shipmentAction: 'updated' }),
-  };
-  return { prisma, audit, dualWrite, executedSql };
+  return { prisma, audit, executedSql };
 }
 
-describe('SwitchToPickupFlowAction — dual-write en el mismo tx (Fase 2)', () => {
-  it('doble escritura: UPDATE legado (store_pickup) + syncOrder dentro de la transacción', async () => {
-    const { prisma, audit, dualWrite, executedSql } = makeDeps(makeOrder());
-    const action = new SwitchToPickupFlowAction(prisma, audit, dualWrite as any);
+describe('SwitchToPickupFlowAction — cambia el pedido a recojo en tienda', () => {
+  it('UPDATE legado fija delivery_mode=store_pickup dentro de la transacción', async () => {
+    const { prisma, audit, executedSql } = makeDeps(makeOrder());
+    const action = new SwitchToPickupFlowAction(prisma, audit);
 
     const result = await action.execute(
       ORDER_ID,
@@ -55,16 +53,14 @@ describe('SwitchToPickupFlowAction — dual-write en el mismo tx (Fase 2)', () =
     expect(result.success).toBe(true);
     expect(result.deliveryMode).toBe('store_pickup');
     expect(executedSql.some((sql) => sql.includes("delivery_mode = 'store_pickup'"))).toBe(true);
-    expect(dualWrite.syncOrder).toHaveBeenCalledTimes(1);
-    expect(dualWrite.syncOrder).toHaveBeenCalledWith(ORDER_ID, prisma);
     expect(prisma.$transaction).toHaveBeenCalledTimes(1);
   });
 
-  it('guard (motivo corto) → 400 y SIN dual-write', async () => {
-    const { prisma, audit, dualWrite } = makeDeps(makeOrder());
-    const action = new SwitchToPickupFlowAction(prisma, audit, dualWrite as any);
+  it('guard (motivo corto) → 400 y no se escribe nada', async () => {
+    const { prisma, audit } = makeDeps(makeOrder());
+    const action = new SwitchToPickupFlowAction(prisma, audit);
 
     await expect(action.execute(ORDER_ID, { reason: 'x' })).rejects.toThrow(BadRequestException);
-    expect(dualWrite.syncOrder).not.toHaveBeenCalled();
+    expect(prisma.$executeRaw).not.toHaveBeenCalled();
   });
 });

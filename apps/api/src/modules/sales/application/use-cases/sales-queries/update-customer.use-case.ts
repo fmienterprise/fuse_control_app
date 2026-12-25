@@ -8,7 +8,6 @@ import {
 } from '@nestjs/common';
 import { AuthUser, CustomerDocumentType, validateCustomerDocument } from '@fuse/shared-types';
 import { SALES_DATA_PORT, SalesDataPort } from '../../ports/sales-data.port';
-import { DualWriteOrdersService } from '../../dual-write-orders.service';
 import { bsaleDocRef } from '../../../domain/bsale-doc-ref';
 import {
   normalizeCustomerName,
@@ -40,8 +39,6 @@ export class UpdateSalesCustomerUseCase {
   constructor(
     @Inject(SALES_DATA_PORT) private readonly data: SalesDataPort,
     private readonly lookup: SalesOrderLookupService,
-    /** Fase 2 (T4) — espejo orders/order_shipments (opcional: tests legados sin él). */
-    @Optional() private readonly dualWrite?: DualWriteOrdersService,
   ) {}
 
   async execute(input: { id: string; body: UpdateCustomerBody; user?: AuthUser; ip?: string }) {
@@ -178,10 +175,6 @@ export class UpdateSalesCustomerUseCase {
          WHERE id = ${order.id}::uuid
       `;
     }
-
-    // Fase 2 (T4) — dual-write: customerName/customerDniRuc/customer_phone/
-    // address/district/province/sales_channel/seller_name → orders.
-    await this.dualWrite?.syncOrder(order.id);
 
     const resolvedPhone = hasPhone ? nextPhone : (prevContact.customer_phone ?? null);
     const resolvedAddress = hasAddress ? nextAddress : (prevContact.customer_address ?? null);

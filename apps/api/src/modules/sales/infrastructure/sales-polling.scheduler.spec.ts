@@ -10,7 +10,6 @@ describe('SalesPollingScheduler (HU-004 — descuentos reales en el poller)', ()
   let scheduler: SalesPollingScheduler;
   let ingest: { execute: jest.Mock };
   let prisma: any;
-  let dualWrite: { syncOrder: jest.Mock };
   const originalFetch = global.fetch;
   const originalEnv: Record<string, string | undefined> = {
     SHOPIFY_SHOP_DOMAIN: process.env.SHOPIFY_SHOP_DOMAIN,
@@ -68,16 +67,7 @@ describe('SalesPollingScheduler (HU-004 — descuentos reales en el poller)', ()
         update: jest.fn().mockResolvedValue({}),
       },
     };
-    dualWrite = {
-      syncOrder: jest
-        .fn()
-        .mockResolvedValue({ ok: true, orderAction: 'updated', shipmentAction: 'updated' }),
-    };
-    scheduler = new SalesPollingScheduler(
-      ingest as unknown as IngestPaidOrderUseCase,
-      prisma as any,
-      dualWrite as any,
-    );
+    scheduler = new SalesPollingScheduler(ingest as unknown as IngestPaidOrderUseCase, prisma as any);
 
     process.env.SHOPIFY_SHOP_DOMAIN = 'test-shop.myshopify.com';
     process.env.SHOPIFY_CLIENT_ID = 'cid';
@@ -114,7 +104,7 @@ describe('SalesPollingScheduler (HU-004 — descuentos reales en el poller)', ()
     }
   });
 
-  it('backfill de shopifyCreatedAt → syncOrder del espejo (orders.source_created_at, dual-write T4)', async () => {
+  it('backfill de shopifyCreatedAt: popula la fecha de compra en las filas pendientes', async () => {
     // Hay 1 fila sin fecha de compra y el backfill de GraphQL la encuentra UNA vez
     // (las ventanas siguientes ya no la ven: shopifyCreatedAt quedó poblada).
     prisma.orderJournal.count = jest.fn().mockResolvedValue(1);
@@ -151,8 +141,6 @@ describe('SalesPollingScheduler (HU-004 — descuentos reales en el poller)', ()
     await scheduler.pollRecentOrders();
 
     expect(prisma.orderJournal.updateMany).toHaveBeenCalled();
-    expect(dualWrite.syncOrder).toHaveBeenCalledTimes(1);
-    expect(dualWrite.syncOrder).toHaveBeenCalledWith('legacy-order-1');
   });
 
   it('pide discountAllocations en el query y pasa el descuento sumado como discountPen', async () => {

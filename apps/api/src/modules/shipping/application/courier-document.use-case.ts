@@ -25,7 +25,6 @@ import {
   ShalomPortalPort,
 } from './ports/courier-clients.port';
 import { SHIPPING_DATA_PORT, ShippingDataPort } from './ports/shipping-data.port';
-import { DualWriteOrdersService } from '../../sales/application/dual-write-orders.service';
 
 export type {
   CourierDocumentFailureReason,
@@ -54,8 +53,6 @@ export class CourierDocumentUseCase {
     @Inject(COURIER_DOCUMENT_HTTP_PORT) private readonly http: CourierDocumentHttpPort,
     /** Fase 1 (DB-02): sirve referencias `shipping-docs/...` desde el storage. */
     @Optional() @Inject(DOCUMENT_STORAGE) private readonly docs?: DocumentStoragePort,
-    /** Fase 2 (T4) — espejo orders/order_shipments (opcional: tests legados sin él). */
-    @Optional() private readonly dualWrite?: DualWriteOrdersService,
   ) {}
 
   /** Bytes del documento + tipo + nombre de archivo (el controlador los sirve). */
@@ -270,8 +267,6 @@ export class CourierDocumentUseCase {
             // Sanidad: se guarda para no repetir la búsqueda (columna es TEXT)
             try {
               await this.data.persistOseId(order.id, oseId);
-              // Fase 2 (T4) — dual-write: shipping_ose_id → order_shipments.courier_ose_id.
-              await this.dualWrite?.syncOrder(order.id);
             } catch {
               /* best-effort: el rótulo no depende de esta escritura */
             }

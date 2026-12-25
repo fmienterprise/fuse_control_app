@@ -1,23 +1,23 @@
 import {
-  DualWriteOrdersService,
+  CONTRACT_DROP_COLUMNS,
+  CONTRACT_KEEP_COLUMNS,
+  compareLegacyToStored,
+  hasShipmentData,
+  mapCourierCodes,
+  mapLegacyRowToOrder,
   mapLegacyRowToShipment,
   shipmentExclusionReason,
 } from './dual-write-orders.service';
-import { IngestPaidOrderUseCase } from './use-cases/ingest-paid-order.use-case';
-import { createIngestHarness, samplePaidOrder } from './use-cases/ingest-paid-order.harness';
-import { IngestBsaleDocumentUseCase } from './use-cases/ingest-bsale-document.use-case';
-import {
-  buildRawBsaleDoc,
-  createIngestBsaleHarness,
-} from './use-cases/ingest-bsale-document.harness';
 
 /**
- * Fase 2 (T4) — dual-write orders_journal → orders + order_shipments.
+ * Fase 4 (T6) — el dual-write fue RETIRADO (0 call sites); este módulo
+ * conserva el ÚNICO mapa §4.2 compartido por el backfill, la paridad y las
+ * guardias del DROP. Este spec pinea ese contrato: que el mapa de cada
+ * columna sea el que la migración del contract exige, para que backfill,
+ * paridad y DROP no puedan divergir jamás.
  *
- * El servicio es el ÚNICO espejo: relee la fila legada, aplica el mismo mapa
- * §4.2 que el backfill y escribe solo sobre las tablas nuevas (el legado jamás
- * se modifica). Idempotente por sales_id, aislante de fallos (nunca rompe el
- * flujo que lo invoca) y respetuoso con el tx del flujo cuando existe.
+ * (El DualWriteOrdersService que este archivo probaba en Fase 2 fue
+ * retirado con la feature — sus aserciones se fueron con él.)
  */
 
 const legacyRow = (over: Record<string, any> = {}) => ({
@@ -57,402 +57,213 @@ const legacyRow = (over: Record<string, any> = {}) => ({
   shipping_flow_state: 'QUOTE_CONFIRMED',
   delivery_mode: 'home_delivery',
   shipping_carrier: 'olva',
-  shipping_guide_number: null,
-  shipping_ose_id: null,
-  shipping_emission_source: null,
-  shipping_emitted_at: null,
-  shipping_dispatch_serial: null,
+  shipping_guide_number: '01439999-26',
+  shipping_ose_id: '109166537',
+  shipping_emission_source: 'fuse',
+  shipping_emitted_at: new Date('2026-11-22T15:00:00.000Z'),
+  shipping_dispatch_serial: 'DC01',
   shipping_dispatch_retry: false,
-  responsibleName: null,
-  responsibleAt: null,
+  responsibleName: 'Farid',
+  responsibleAt: new Date('2026-11-22T14:00:00.000Z'),
   shipping_security_code: null,
   shipping_shalom_clave: null,
-  shipping_document_url: null,
-  customer_address: 'Av Andromeda Oeste 180',
-  delivery_address2_raw: null,
-  customer_district: 'Chiclayo',
-  customer_province: 'Lambayeque',
-  delivery_region: null,
-  delivery_zip: null,
-  delivery_latitude: null,
-  delivery_longitude: null,
+  shipping_document_url: 'shipping-docs/olva/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.pdf',
+  shipping_tracking_snapshot: null,
+  customer_address: 'Av. Los Olivos 123',
+  delivery_address2_raw: '| -12.05,-77.04',
+  customer_district: 'Independencia',
+  customer_province: 'Lima',
+  delivery_region: 'Lima',
+  delivery_zip: '15000',
+  delivery_latitude: -12.05,
+  delivery_longitude: -77.04,
   delivery_branch_id: null,
   delivery_branch_name: null,
   delivery_branch_address: null,
   delivery_branch_department: null,
-  delivery_branch_found: null,
+  delivery_branch_found: false,
   quote_bulto: 'caja_xs',
   quote_zona: 'lima',
-  quote_tariff_pen: 'S/ 13.00',
+  quote_tariff_pen: 'S/ 12.00',
   delivery_courier: 'olva',
   customer_carrier_hint: null,
-  delivery_choice_source: null,
+  delivery_choice_source: 'attributes',
   delivery_choice_conflict: false,
-  shipping_tracking_snapshot: null,
   ...over,
 });
 
-/** POS doc 10 sin logística (no debe existir fila shipment). */
-const posLegacyRow = () =>
-  legacyRow({
-    id: '33333333-3333-4333-8333-333333333333',
-    shopifyOrderId: null,
-    orderNumber: 'TK09-1118',
-    salesId: 'BSALE-65999',
-    source: 'BSALE',
-    channel: 'TIENDA',
-    documentTypeId: 10,
-    shipping_flow_state: null,
-    delivery_mode: null,
-    shipping_carrier: null,
-    quote_bulto: null,
-    quote_zona: null,
-    quote_tariff_pen: null,
-    delivery_courier: null,
-    customer_address: null,
-    customer_district: null,
-    customer_province: null,
+describe('mapa §4.2 — consolidación de orders (legado → modelo tipado)', () => {
+  it('campos escalares del núcleo fiscal y de cliente llegan con el mismo valor', () => {
+    const order = mapLegacyRowToOrder(legacyRow());
+    expect(order.salesId).toBe('SHOPIFY-6190482190');
+    expect(order.orderNumber).toBe('#1750');
+    expect(order.documentTypeId).toBe(50);
+    expect(order.grossTotalPen).toBe('173.44');
+    expect(order.customerName).toBe('María Fernanda Ríos');
+    expect(order.customerPhone).toBe('926599753');
+    expect(order.errorCode).toBeNull();
   });
 
-function makeDb(legacyRows: any[]) {
-  const state = {
-    orders: new Map<string, any>(),
-    shipments: new Map<string, any>(),
-    writes: [] as string[],
-    failSalesIds: new Set<string>(),
-  };
-  const db: any = {
-    $queryRaw: jest.fn(async (strings: TemplateStringsArray, ...values: any[]) => {
-      const sql = strings.join('?');
-      if (sql.includes('FROM orders_journal') && sql.includes('WHERE id =')) {
-        const row = legacyRows.find((r) => r.id === values[0]);
-        return row ? [{ ...row }] : [];
-      }
-      if (sql.includes('FROM orders_journal')) return legacyRows.map((r) => ({ ...r }));
-      return [];
-    }),
-    $executeRaw: jest.fn(async (strings: TemplateStringsArray, ...values: any[]) => {
-      const sql = strings.join('?');
-      state.writes.push(sql);
-      const [createdAt, updatedAt, id] = values;
-      for (const row of state.orders.values()) {
-        if (row.id === id) Object.assign(row, { createdAt, updatedAt });
-      }
-      for (const row of state.shipments.values()) {
-        if (row.id === id) Object.assign(row, { createdAt, updatedAt });
-      }
-      return 1;
-    }),
-    order: {
-      findUnique: jest.fn(async ({ where }: any) => state.orders.get(where.salesId) ?? null),
-      upsert: jest.fn(async ({ where, create, update }: any) => {
-        state.writes.push(`order.upsert:${where.salesId}`);
-        if (state.failSalesIds.has(where.salesId)) throw new Error('boom-upsert');
-        const existing = state.orders.get(where.salesId);
-        if (existing) {
-          Object.assign(existing, update);
-          return existing;
-        }
-        const row = { ...create };
-        state.orders.set(where.salesId, row);
-        return row;
-      }),
-    },
-    orderShipment: {
-      findUnique: jest.fn(async ({ where }: any) => state.shipments.get(where.orderId) ?? null),
-      upsert: jest.fn(async ({ where, create, update }: any) => {
-        state.writes.push(`shipment.upsert:${where.orderId}`);
-        const existing = state.shipments.get(where.orderId);
-        if (existing) {
-          Object.assign(existing, update);
-          return existing;
-        }
-        const row = { ...create };
-        state.shipments.set(where.orderId, row);
-        return row;
-      }),
-      delete: jest.fn(async ({ where }: any) => {
-        state.writes.push(`shipment.delete:${where.orderId}`);
-        const row = state.shipments.get(where.orderId) ?? null;
-        state.shipments.delete(where.orderId);
-        return row;
-      }),
-    },
-    $transaction: jest.fn(async (fn: (tx: any) => Promise<any>) => fn(db)),
-  };
-  return { db, state };
-}
-
-describe('DualWriteOrdersService — espejo orders/order_shipments (Fase 2)', () => {
-  it('crea ambas filas desde el legado con el mismo mapa §4.2 y SIN tocar orders_journal', async () => {
-    const rows = [legacyRow()];
-    const { db, state } = makeDb(rows);
-    const service = new DualWriteOrdersService(db);
-
-    const result = await service.syncOrder('11111111-1111-4111-8111-111111111111');
-
-    expect(result).toEqual({ ok: true, orderAction: 'created', shipmentAction: 'created' });
-    expect(state.orders.size).toBe(1);
-    expect(state.shipments.size).toBe(1);
-    const order = state.orders.get('SHOPIFY-6190482190');
-    expect(order).toMatchObject({
-      orderNumber: '#1750',
-      customerDocNumber: '72849102',
-      customerSocialHandle: '@lounge.fly',
-      salesChannel: 'INSTAGRAM',
-      isFraudHeld: false,
-    });
-    const shipment = state.shipments.get(order.id);
-    expect(shipment).toMatchObject({
-      flowState: 'QUOTE_CONFIRMED',
-      carrier: 'olva',
-      quote: { bulto: 'caja_xs', zona: 'lima', tariffPen: 'S/ 13.00' },
-      destination: expect.objectContaining({ district: 'Chiclayo' }),
-      createdAt: new Date('2026-11-20T10:01:00.000Z'),
-      updatedAt: new Date('2026-11-21T09:00:00.000Z'),
-    });
-    // El legado jamás se escribe: cada UPDATE/upsert apunta a las tablas nuevas.
-    expect(state.writes.filter((w) => w.includes('orders_journal'))).toEqual([]);
+  it('customer doc: 3→2 — customerDniRuc gana, con fallback al document_number', () => {
+    expect(mapLegacyRowToOrder(legacyRow()).customerDocNumber).toBe('72849102');
     expect(
-      state.writes.every(
-        (w) =>
-          w.startsWith('UPDATE orders ') ||
-          w.startsWith('UPDATE order_shipments ') ||
-          w.startsWith('order.upsert:') ||
-          w.startsWith('shipment.upsert:'),
-      ),
-    ).toBe(true);
+      mapLegacyRowToOrder(
+        legacyRow({ customerDniRuc: null, customer_document_number: '44556677' }),
+      ).customerDocNumber,
+    ).toBe('44556677');
+    expect(mapLegacyRowToOrder(legacyRow()).customerDocType).toBe('DNI');
   });
 
-  it('idempotente: la segunda sync reporta unchanged y no escribe nada', async () => {
-    const { db, state } = makeDb([legacyRow()]);
-    const service = new DualWriteOrdersService(db);
-
-    await service.syncOrder('11111111-1111-4111-8111-111111111111');
-    const writesAfterFirst = state.writes.length;
-    const second = await service.syncOrder('11111111-1111-4111-8111-111111111111');
-
-    expect(second).toEqual({ ok: true, orderAction: 'unchanged', shipmentAction: 'unchanged' });
-    expect(state.writes).toHaveLength(writesAfterFirst);
-    expect(db.order.upsert).toHaveBeenCalledTimes(1);
+  it('§2.1 social handle: instagram ?? seller_name, sin el @ del vendedor como tal', () => {
+    expect(mapLegacyRowToOrder(legacyRow()).customerSocialHandle).toBe('@lounge.fly');
+    const whatsapp = mapLegacyRowToOrder(
+      legacyRow({ sales_channel: 'WHATSAPP', seller_name: '926599753', customer_instagram: null }),
+    );
+    expect(whatsapp.customerSocialHandle).toBe('926599753');
+    expect(whatsapp.salesChannel).toBe('WHATSAPP');
   });
 
-  it('sincroniza cambios del legado (lo que escribe un flow-action)', async () => {
-    const rows = [legacyRow()];
-    const { db, state } = makeDb(rows);
-    const service = new DualWriteOrdersService(db);
-    await service.syncOrder('11111111-1111-4111-8111-111111111111');
-
-    rows[0].shipping_flow_state = 'PREPARED';
-    rows[0].shipping_guide_number = '106612405';
-    rows[0].responsibleName = 'Fernando';
-    rows[0].updatedAt = new Date('2026-11-23T10:00:00.000Z');
-    const result = await service.syncOrder('11111111-1111-4111-8111-111111111111');
-
-    expect(result).toEqual({ ok: true, orderAction: 'updated', shipmentAction: 'updated' });
-    const order = state.orders.get('SHOPIFY-6190482190');
-    const shipment = state.shipments.get(order.id);
-    expect(shipment.flowState).toBe('PREPARED');
-    expect(shipment.guideNumber).toBe('106612405');
-    expect(shipment.preparedBy).toBe('Fernando');
-    expect(shipment.updatedAt).toEqual(new Date('2026-11-23T10:00:00.000Z'));
-    expect(order.updatedAt).toEqual(new Date('2026-11-23T10:00:00.000Z'));
+  it('fraud: 6→2 — booleano + meta JSONB con las 5 claves', () => {
+    const held = mapLegacyRowToOrder(
+      legacyRow({
+        fraud_hold: true,
+        fraud_hold_reason: 'contracargo',
+        fraud_hold_by: 'SA',
+        fraud_hold_at: new Date('2026-11-23T10:00:00.000Z'),
+        fraud_hold_released_by: null,
+        fraud_hold_released_at: null,
+      }),
+    );
+    expect(held.isFraudHeld).toBe(true);
+    expect(held.fraudHoldMeta).toEqual({
+      reason: 'contracargo',
+      heldBy: 'SA',
+      heldAt: new Date('2026-11-23T10:00:00.000Z'),
+      releasedBy: null,
+      releasedAt: null,
+    });
   });
+});
 
-  it('espejo exacto tras revert/switch: legado sin logística → shipment eliminado (nada obsoleto)', async () => {
-    const rows = [legacyRow()];
-    const { db, state } = makeDb(rows);
-    const service = new DualWriteOrdersService(db);
-    await service.syncOrder('11111111-1111-4111-8111-111111111111');
-    expect(state.shipments.size).toBe(1);
-
-    // revert-flow / switch-to-pickup limpian las columnas de logística.
-    Object.assign(rows[0], {
+describe('mapa §4.2 — consolidación de order_shipments (solo logística)', () => {
+  it('sin datos de logística (POS doc 10) → null y exclusión con motivo', () => {
+    const pos = legacyRow({
+      documentTypeId: 10,
+      channel: 'TIENDA',
       shipping_flow_state: null,
       delivery_mode: null,
       shipping_carrier: null,
+      shipping_guide_number: null,
+      shipping_ose_id: null,
+      shipping_emission_source: null,
+      shipping_emitted_at: null,
+      shipping_dispatch_serial: null,
+      responsibleName: null,
+      responsibleAt: null,
+      shipping_document_url: null,
+      customer_address: null,
+      delivery_address2_raw: null,
+      customer_district: null,
+      customer_province: null,
+      delivery_region: null,
+      delivery_zip: null,
+      delivery_latitude: null,
+      delivery_longitude: null,
+      delivery_branch_found: null,
       quote_bulto: null,
       quote_zona: null,
       quote_tariff_pen: null,
       delivery_courier: null,
-      customer_address: null,
-      customer_district: null,
-      customer_province: null,
+      delivery_choice_source: null,
     });
-    const result = await service.syncOrder('11111111-1111-4111-8111-111111111111');
-
-    expect(result).toEqual({ ok: true, orderAction: 'unchanged', shipmentAction: 'cleared' });
-    expect(state.shipments.size).toBe(0);
-    expect(state.orders.has('SHOPIFY-6190482190')).toBe(true);
-    const orderId = state.orders.get('SHOPIFY-6190482190').id;
-    expect(state.writes).toContain(`shipment.delete:${orderId}`);
+    expect(hasShipmentData(pos)).toBe(false);
+    expect(mapLegacyRowToShipment(pos)).toBeNull();
+    expect(shipmentExclusionReason(pos)).toBe('sin datos de logística (doc 10 mostrador POS)');
   });
 
-  it('POS doc 10 sin logística: orders creado, shipment excluido con motivo', async () => {
-    const { db, state } = makeDb([posLegacyRow()]);
-    const service = new DualWriteOrdersService(db);
-
-    const result = await service.syncOrder('33333333-3333-4333-8333-333333333333');
-
-    expect(result).toEqual({ ok: true, orderAction: 'created', shipmentAction: 'excluded' });
-    expect(state.orders.size).toBe(1);
-    expect(state.shipments.size).toBe(0);
-    expect(shipmentExclusionReason(posLegacyRow())).toContain('doc 10 mostrador POS');
-    expect(mapLegacyRowToShipment(posLegacyRow())).toBeNull();
-    expect(mapLegacyRowToShipment(legacyRow())).not.toBeNull();
+  it('con logística → shipment con escalares, destination (13→1) y quote (7→1)', () => {
+    const shipment = mapLegacyRowToShipment(legacyRow())!;
+    expect(shipment.flowState).toBe('QUOTE_CONFIRMED');
+    expect(shipment.carrier).toBe('olva');
+    expect(shipment.guideNumber).toBe('01439999-26');
+    expect(shipment.dispatchSerial).toBe('DC01');
+    expect(shipment.documentStorageKey).toBe(
+      'shipping-docs/olva/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.pdf',
+    );
+    expect(shipment.documentSha256).toBe(
+      'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa',
+    );
+    expect(shipment.destination).toEqual({
+      address: 'Av. Los Olivos 123',
+      address2Raw: '| -12.05,-77.04',
+      district: 'Independencia',
+      province: 'Lima',
+      region: 'Lima',
+      zip: '15000',
+      coords: { lat: -12.05, lng: -77.04 },
+      branch: { id: null, name: null, address: null, department: null, found: false },
+    });
+    expect(shipment.quote).toEqual({
+      bulto: 'caja_xs',
+      zona: 'lima',
+      tariffPen: 'S/ 12.00',
+      courier: 'olva',
+      carrierHint: null,
+      choiceSource: 'attributes',
+      choiceConflict: false,
+    });
   });
 
-  it('legado inexistente → not-found sin lanzar (fire-and-report)', async () => {
-    const { db } = makeDb([]);
-    const service = new DualWriteOrdersService(db);
-
-    const result = await service.syncOrder('99999999-9999-4999-8999-999999999999');
-
-    expect(result).toEqual({ ok: true, orderAction: 'not-found', shipmentAction: 'not-found' });
-    expect(db.order.upsert).not.toHaveBeenCalled();
-  });
-
-  it('fallo de escritura → ok:false reportado y JAMÁS propaga (el flujo existente no se rompe)', async () => {
-    const { db, state } = makeDb([legacyRow()]);
-    state.failSalesIds.add('SHOPIFY-6190482190');
-    const service = new DualWriteOrdersService(db);
-
-    const result = await service.syncOrder('11111111-1111-4111-8111-111111111111');
-
-    expect(result.ok).toBe(false);
-    expect(result.orderAction).toBe('error');
-    expect(result.error).toContain('boom-upsert');
-    expect(state.orders.size).toBe(0);
-  });
-
-  it('usa el cliente de transacción provisto por el flujo (mismo tx que la escritura legada)', async () => {
-    const rows = [legacyRow()];
-    const { db } = makeDb(rows);
-    const tx = makeDb(rows).db;
-    const service = new DualWriteOrdersService(db);
-
-    const result = await service.syncOrder('11111111-1111-4111-8111-111111111111', tx);
-
-    expect(result.ok).toBe(true);
-    expect(tx.order.upsert).toHaveBeenCalledTimes(1);
-    expect(db.order.upsert).not.toHaveBeenCalled();
-    expect(db.$queryRaw).not.toHaveBeenCalled();
+  it('§2.2 códigos courier agnósticos: Shalom = cvc + pin; Olva = pin 4 dígitos en security', () => {
+    expect(
+      mapCourierCodes(legacyRow({ shipping_carrier: 'shalom', shipping_security_code: 'T9H7', shipping_shalom_clave: '5688' })),
+    ).toEqual({ courierVerificationCode: 'T9H7', pickupPin: '5688' });
+    expect(
+      mapCourierCodes(legacyRow({ shipping_carrier: 'olva', shipping_security_code: '2212', shipping_shalom_clave: null })),
+    ).toEqual({ courierVerificationCode: null, pickupPin: '2212' });
+    expect(
+      mapCourierCodes(legacyRow({ shipping_carrier: 'olva', shipping_security_code: 'AB12', shipping_shalom_clave: null })),
+    ).toEqual({ courierVerificationCode: 'AB12', pickupPin: null });
   });
 });
 
-describe('dual-write — cableado en los casos de uso que crean/actualizan pedidos', () => {
-  it('ingest-paid-order: sincroniza tras crear la fila del journal', async () => {
-    const { useCase, mockRepo, mockObservations } = createIngestHarness();
-    const dualWrite = { syncOrder: jest.fn().mockResolvedValue({ ok: true }) };
-    const uc = new IngestPaidOrderUseCase(
-      mockRepo,
-      mockObservations as any,
-      dualWrite as any,
-    );
-    mockRepo.createOrderWithLines.mockResolvedValue({ id: 'journal-1' });
-
-    const result = await uc.execute(samplePaidOrder);
-
-    expect(result.success).toBe(true);
-    expect(dualWrite.syncOrder).toHaveBeenCalledTimes(1);
-    expect(dualWrite.syncOrder).toHaveBeenCalledWith('journal-1');
+describe('compareLegacyToStored — la paridad campo por campo que exige 0 discrepancias', () => {
+  it('espejo exacto → todo match (escalares y cada clave JSONB)', () => {
+    const row = legacyRow();
+    const order = mapLegacyRowToOrder(row);
+    const shipment = mapLegacyRowToShipment(row)!;
+    const comparisons = compareLegacyToStored(row, order, shipment);
+    expect(comparisons.length).toBeGreaterThan(0);
+    expect(comparisons.filter((c) => c.status !== 'match')).toEqual([]);
   });
 
-  it('ingest-paid-order: sincroniza también cuando re-clasifica la modalidad de una fila existente', async () => {
-    const { useCase, mockRepo, mockObservations } = createIngestHarness();
-    const dualWrite = { syncOrder: jest.fn().mockResolvedValue({ ok: true }) };
-    const uc = new IngestPaidOrderUseCase(
-      mockRepo,
-      mockObservations as any,
-      dualWrite as any,
-    );
-    mockRepo.findByShopifyOrderId.mockResolvedValue({
-      id: 'journal-existing',
-      orderNumber: '#1842',
-      documentTypeId: 50,
-      bsaleDocumentId: null,
-      bsaleSerialNumber: null,
-      state: 'RECEIVED',
-    });
-    mockRepo.reclassifyDeliveryModality.mockResolvedValue(undefined);
+  it('valor alterado en el hogar nuevo → mismatch con campo y ambos valores', () => {
+    const row = legacyRow();
+    const order = mapLegacyRowToOrder(row);
+    const tamperedShipment = {
+      ...mapLegacyRowToShipment(row)!,
+      destination: { ...mapLegacyRowToShipment(row)!.destination, district: 'San Isidro' },
+    };
+    const comparisons = compareLegacyToStored(row, order, tamperedShipment);
+    const district = comparisons.find((c) => c.field === 'order_shipments.destination.district');
+    expect(district?.status).toBe('mismatch');
+    expect(district?.stored).toBe('San Isidro');
+  });
+});
 
-    const result = await uc.execute({ ...samplePaidOrder, deliveryMethodType: 'PICK_UP' });
-
-    expect(result.isDuplicate).toBe(true);
-    expect(mockRepo.reclassifyDeliveryModality).toHaveBeenCalledTimes(1);
-    expect(dualWrite.syncOrder).toHaveBeenCalledTimes(1);
-    expect(dualWrite.syncOrder).toHaveBeenCalledWith('journal-existing');
-    expect(mockRepo.createOrderWithLines).not.toHaveBeenCalled();
+describe('contract — la partición del DROP (44 fuera / 24 se quedan) no se solapa', () => {
+  it('CONTRACT_DROP_COLUMNS y CONTRACT_KEEP_COLUMNS disjuntas y cubren las 68 legadas', () => {
+    const drop = new Set(CONTRACT_DROP_COLUMNS);
+    const keep = new Set(CONTRACT_KEEP_COLUMNS);
+    expect(CONTRACT_DROP_COLUMNS.length).toBe(44);
+    expect(CONTRACT_KEEP_COLUMNS.length).toBe(24);
+    for (const col of drop) expect(keep.has(col)).toBe(false);
   });
 
-  it('ingest-paid-order sin dual-write inyectado sigue funcionando (opcional)', async () => {
-    const { useCase, mockRepo, mockObservations } = createIngestHarness();
-    mockRepo.createOrderWithLines.mockResolvedValue({ id: 'journal-1' });
-
-    const result = await useCase.execute(samplePaidOrder);
-
-    expect(result.success).toBe(true);
-  });
-
-  it('ingest-bsale-document: sincroniza tras crear la fila del journal', async () => {
-    const { mockRepo, mockBsaleErp, mockAudit } = createIngestBsaleHarness();
-    const dualWrite = { syncOrder: jest.fn().mockResolvedValue({ ok: true }) };
-    const uc = new IngestBsaleDocumentUseCase(
-      mockRepo,
-      mockBsaleErp as any,
-      mockAudit as any,
-      dualWrite as any,
-    );
-    mockBsaleErp.readDocumentWithAttributes.mockResolvedValue({
-      document: buildRawBsaleDoc(),
-      rawAttributes: [],
-    });
-    mockRepo.createOrderWithLines.mockResolvedValue({ id: 'journal-9' });
-
-    const result = await uc.execute({ bsaleDocumentId: 95001 });
-
-    expect(result.success).toBe(true);
-    expect(dualWrite.syncOrder).toHaveBeenCalledTimes(1);
-    expect(dualWrite.syncOrder).toHaveBeenCalledWith('journal-9');
-  });
-
-  it('ingest-bsale-document: sincroniza cuando aplica la anulación BSale sobre una fila existente', async () => {
-    const { mockRepo, mockBsaleErp, mockAudit } = createIngestBsaleHarness();
-    const dualWrite = { syncOrder: jest.fn().mockResolvedValue({ ok: true }) };
-    const uc = new IngestBsaleDocumentUseCase(
-      mockRepo,
-      mockBsaleErp as any,
-      mockAudit as any,
-      dualWrite as any,
-    );
-    mockRepo.findByBsaleDocumentId.mockResolvedValue({
-      id: 'journal-1730',
-      orderNumber: '#1730',
-      salesId: 'SHOPIFY-19020707004516',
-      shopifyOrderId: '19020707004516',
-      bsaleDocumentId: 18076,
-      bsaleSerialNumber: 'TK07-1025',
-      documentTypeId: 49,
-      channel: 'WEB',
-      state: 'COMPLETED',
-      errorCode: null,
-    });
-    mockBsaleErp.readDocumentWithAttributes.mockResolvedValue({
-      document: buildRawBsaleDoc({
-        id: 18076,
-        serialNumber: 'TK07-1025',
-        documentType: { id: 49 },
-        state: 1,
-      }),
-      rawAttributes: [],
-    });
-    mockRepo.transitionToBsaleVoided.mockResolvedValue(true);
-
-    const result = await uc.execute({ bsaleDocumentId: 18076 });
-
-    expect(result.isDuplicate).toBe(true);
-    expect(mockRepo.transitionToBsaleVoided).toHaveBeenCalledTimes(1);
-    expect(dualWrite.syncOrder).toHaveBeenCalledTimes(1);
-    expect(dualWrite.syncOrder).toHaveBeenCalledWith('journal-1730');
+  it('customer_phone se conserva (add-only declarado) y shipping_document_url se dropea (DB-02)', () => {
+    expect(CONTRACT_KEEP_COLUMNS).toContain('customer_phone');
+    expect(CONTRACT_DROP_COLUMNS).toContain('shipping_document_url');
+    expect(CONTRACT_DROP_COLUMNS).toContain('seller_name');
+    expect(CONTRACT_DROP_COLUMNS).toContain('quote_tariff_pen');
   });
 });

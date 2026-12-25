@@ -7,10 +7,12 @@ import { PrismaOrderJournalRepository } from './modules/sales/infrastructure/pri
 import { ShipmentMapperService } from './modules/shipping/infrastructure/shipment-mapper.service';
 
 describe('persisted carrier hint regression probes', () => {
-  it('adds the nullable hint column and extracts trimmed/blank AGENCIA values', () => {
-    expect(
-      ADD_ONLY_SCHEMA_DDL[0].match(/ADD COLUMN IF NOT EXISTS customer_carrier_hint TEXT/g),
-    ).toHaveLength(1);
+  it('Fase 4: la columna customer_carrier_hint ya no se añade en runtime (vive en order_shipments.quote §4.2)', () => {
+    // DB-01 cerrado: el ALTER TABLE runtime desapareció de prisma.service.ts.
+    const joined = ADD_ONLY_SCHEMA_DDL.join('\n');
+    expect(joined).not.toContain('customer_carrier_hint');
+    expect(joined).not.toContain('ADD COLUMN');
+    // La extracción del atributo AGENCIA sigue intacta en la ingesta.
     expect(
       extractClientInfo({} as any, [
         { dynamicAttribute: { name: 'AGENCIA' }, value: ' OLVA ' },

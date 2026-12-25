@@ -31,7 +31,6 @@ describe('ShippingController — courier document status (S11)', () => {
       portal?: Record<string, jest.Mock>;
       http?: Record<string, jest.Mock>;
       storage?: DocumentStorageService;
-      dualWrite?: { syncOrder: jest.Mock };
     } = {},
   ) => {
     const prisma = {
@@ -52,7 +51,6 @@ describe('ShippingController — courier document status (S11)', () => {
           portal as any,
           http as any,
           opts.storage as any,
-          opts.dualWrite as any,
         ),
       } as any,
       {} as any,
@@ -257,29 +255,6 @@ describe('ShippingController — courier document status (S11)', () => {
     expect(JSON.stringify(res)).not.toContain('signed-secret-token');
   });
 
-  it('Shalom resuelve el OSE id desde el portal → syncOrder del espejo (dual-write T4)', async () => {
-    const dualWrite = {
-      syncOrder: jest
-        .fn()
-        .mockResolvedValue({ ok: true, orderAction: 'updated', shipmentAction: 'updated' }),
-    };
-    const http = {
-      post: jest.fn().mockResolvedValue({ data: { token: 'signed-secret-token' } }),
-      getBinary: jest.fn(),
-    };
-    const { controller, prisma } = make(
-      { shipping_carrier: 'shalom', shipping_guide_number: '105008301', shipping_ose_id: null },
-      { http, portal: { findOseIdByGuide: jest.fn().mockResolvedValue(778) }, dualWrite },
-    );
-
-    const res: CourierDocumentStatusResponse = await controller.courierDocumentStatus(ORDER);
-
-    expect(res.available).toBe(true);
-    // shipping_ose_id quedó persistido en orders_journal y el espejo lo refleja.
-    expect(prisma.$executeRaw).toHaveBeenCalled();
-    expect(dualWrite.syncOrder).toHaveBeenCalledTimes(1);
-    expect(dualWrite.syncOrder).toHaveBeenCalledWith('order-1');
-  });
 
   it('Shalom without resolvable OSE returns documento_no_disponible and preserves exact 404 on bytes endpoint', async () => {
     const { controller, http } = make({

@@ -12,7 +12,6 @@ import {
 import { reflectToBsale } from './bsale-reflection';
 import { assertNotFraudHeld } from './fraud-hold';
 import { CustomerNotificationService, CustomerNotificationResult } from './customer-notification.service';
-import { DualWriteOrdersService } from '../../sales/application/dual-write-orders.service';
 
 /** Cuerpo de POST /api/sales/orders/:orderId/dispatch (HU-010/HU-011). */
 export interface DispatchInput {
@@ -63,8 +62,6 @@ export class DispatchFlowAction {
     private readonly audit: AuditLogWriter,
     @Optional() @Inject(ERP_PORT) private readonly erp?: IErpPort | null,
     @Optional() private readonly customerNotifications?: CustomerNotificationService,
-    /** Fase 2 (T4) — espejo orders/order_shipments (opcional: tests legados sin él). */
-    @Optional() private readonly dualWrite?: DualWriteOrdersService,
   ) {}
 
   /** Fase 2 (T4): una sola sync por ejecución pública, tras todas las escrituras. */
@@ -74,7 +71,6 @@ export class DispatchFlowAction {
     user?: AuthUser,
   ): Promise<DispatchResult> {
     const result = await this.runExecute(orderId, body, user);
-    await this.dualWrite?.syncOrder(orderId);
     return result;
   }
 
@@ -211,7 +207,6 @@ export class DispatchFlowAction {
     user?: AuthUser,
   ): Promise<RetryDispatchResult> {
     const result = await this.runPendingDispatchRetry(orderId, user);
-    await this.dualWrite?.syncOrder(orderId);
     return result;
   }
 
