@@ -11,6 +11,80 @@ import { sumShippingServiceLines } from '../../../domain/shipping-service-totals
 // resuelve el dominio de envíos; el listado solo lo expone en el DTO.
 import { decideShippingPayment } from '../../../../shipping/domain/free-shipping';
 
+/**
+ * Fase 3 (S2) — inverso de `mapCourierCodes` (dual-write-orders.service.ts):
+ * el modelo tipado consolida `shipping_security_code` + `shipping_shalom_clave`
+ * en `courierVerificationCode`/`pickupPin`. Único caso ambiguo documentado:
+ * cvc null + pin de 4 dígitos + carrier ≠ shalom (clave Shalom con el courier
+ * cambiado) se resuelve como el PIN de Olva; el orden de las ramas del mapa
+ * legado hace el resto de los casos reales determinista.
+ */
+export function inverseCourierCodes(shipment: any): {
+  security: string | null;
+  clave: string | null;
+} {
+  const cvc = shipment?.courierVerificationCode ?? null;
+  const pin = shipment?.pickupPin ?? null;
+  const carrier = shipment?.carrier ?? null;
+  if (cvc !== null) return { security: cvc, clave: pin };
+  if (pin === null) return { security: null, clave: null };
+  if (carrier === 'shalom') return { security: null, clave: pin };
+  if (/^[0-9]{4}$/.test(String(pin))) return { security: pin, clave: null };
+  return { security: null, clave: pin };
+}
+
+/**
+ * Fase 3 — proyecta una fila tipada `orders` (+ `order_shipments`) a la forma
+ * legada del enriquecimiento de flujo (MISMAS claves que el SQL plano que
+ * reemplaza), para que el DTO no cambie ni un byte. Lo que el modelo tipado no
+ * puede reconstruir (par social §2.1, branch.found §4.1) lo aporta la lectura
+ * mínima que permanece en el legado.
+ */
+export function flowRowFromTypedOrder(row: any): Record<string, any> {
+  const shipment = row?.shipment ?? null;
+  const destination = shipment?.destination ?? null;
+  const quote = shipment?.quote ?? null;
+  const meta = row?.fraudHoldMeta ?? null;
+  const branch = destination?.branch ?? null;
+  const codes = inverseCourierCodes(shipment);
+  return {
+    shipping_flow_state: shipment?.flowState ?? null,
+    shipping_carrier: shipment?.carrier ?? null,
+    shipping_guide_number: shipment?.guideNumber ?? null,
+    shipping_dispatch_serial: shipment?.dispatchSerial ?? null,
+    shipping_security_code: codes.security,
+    shipping_shalom_clave: codes.clave,
+    shipping_dispatch_retry: shipment?.dispatchRetry ?? null,
+    quote_bulto: quote?.bulto ?? null,
+    quote_zona: quote?.zona ?? null,
+    quote_tariff_pen: quote?.tariffPen ?? null,
+    responsibleName: shipment?.preparedBy ?? null,
+    responsibleAt: shipment?.preparedAt ?? null,
+    fraud_hold: row?.isFraudHeld === true,
+    fraud_hold_reason: meta?.reason ?? null,
+    customer_address: destination?.address ?? null,
+    customer_carrier_hint: quote?.carrierHint ?? null,
+    customer_phone: row?.customerPhone ?? null,
+    customer_district: destination?.district ?? null,
+    customer_province: destination?.province ?? null,
+    sales_channel: row?.salesChannel ?? null,
+    delivery_mode: shipment?.deliveryMode ?? null,
+    delivery_courier: quote?.courier ?? null,
+    delivery_branch_id: branch?.id ?? null,
+    delivery_branch_name: branch?.name ?? null,
+    delivery_branch_address: branch?.address ?? null,
+    delivery_branch_department: branch?.department ?? null,
+    delivery_choice_source: quote?.choiceSource ?? null,
+    delivery_choice_conflict: quote?.choiceConflict === true,
+    delivery_branch_found: null,
+    delivery_address2_raw: destination?.address2Raw ?? null,
+    delivery_latitude: destination?.coords?.lat ?? null,
+    delivery_longitude: destination?.coords?.lng ?? null,
+    customer_instagram: null,
+    seller_name: null,
+  };
+}
+
 /** Query params crudos de `GET /sales/orders` (mismos nombres que la ruta). */
 export interface SalesOrdersQuery {
   state?: string;
@@ -77,24 +151,18 @@ export class GetSalesOrdersUseCase {
       }
     }
     if (search) {
-      // Columns outside the Prisma model (dispatch guide, phone, address) are
-      // resolved with one parameterized query and merged by id.
+      // Fase 3 (T5/S2): las columnas add-only (guía, serial de despacho,
+      // teléfono y dirección) ya viven en el modelo tipado `orders` +
+      // `order_shipments` (JSONB `destination` con path); se buscan con Prisma
+      // y se cruzan de vuelta al legado por `salesId` → id de `orders_journal`,
+      // la llave del listado. Sin columnas invisibles en el SQL.
       const cleanSearch = search.trim();
-      const term = `%${cleanSearch.replace(/[\\%_]/g, (c) => `\\${c}`)}%`;
       const rawMatches = cleanSearch
-        ? await this.data.$queryRaw<Array<{ id: string }>>`
-            SELECT id FROM orders_journal
-             WHERE shipping_guide_number ILIKE ${term}
-                OR shipping_dispatch_serial ILIKE ${term}
-                OR customer_phone ILIKE ${term}
-                OR customer_address ILIKE ${term}
-                OR customer_district ILIKE ${term}
-             LIMIT 500
-          `
+        ? await this.findLegacyIdsByTypedSearch(cleanSearch)
         : [];
       const numericSearch = /^\d{1,9}$/.test(cleanSearch) ? Number(cleanSearch) : null;
       where.OR = [
-        ...(rawMatches.length > 0 ? [{ id: { in: rawMatches.map((row) => row.id) } }] : []),
+        ...(rawMatches.length > 0 ? [{ id: { in: rawMatches } }] : []),
         ...(numericSearch !== null ? [{ bsaleDocumentId: numericSearch }] : []),
         { shopifyOrderId: { contains: search } },
         { orderNumber: { contains: search, mode: 'insensitive' } },
@@ -156,47 +224,77 @@ export class GetSalesOrdersUseCase {
     const sortedItems = sortOrdersForDisplay(rawItems);
     const items = paginateOrderList(sortedItems, page, limit);
 
-    // Columnas AÑADIDAS con SQL plano (T15): el cliente Prisma no las conoce,
-    // se leen aparte y se fusionan para que el panel operativo muestre el
-    // estado del FLUJO (shipping_flow_state), la guía real, el PIN real
-    // (shipping_security_code) y la cotización.
-    let flowRows: any[] = [];
-    try {
-      flowRows = await this.data.$queryRaw`
-        SELECT id, shipping_flow_state, shipping_carrier, shipping_guide_number, shipping_dispatch_serial,
-               shipping_security_code, shipping_shalom_clave, shipping_dispatch_retry,
-               quote_bulto, quote_zona, quote_tariff_pen,
-               "responsibleName", "responsibleAt",
-               fraud_hold, fraud_hold_reason,
-               customer_address, customer_carrier_hint,
-               customer_phone, customer_address as customer_address_full, customer_district, customer_province,
-               sales_channel, seller_name,
-               delivery_mode, delivery_courier, delivery_branch_id, delivery_branch_name,
-               delivery_branch_address, delivery_branch_department, delivery_choice_source,
-               delivery_choice_conflict, delivery_branch_found, delivery_address2_raw, delivery_latitude, delivery_longitude, customer_instagram
-          FROM orders_journal
-      `;
-    } catch {
-      // Base vieja: las columnas de retención (fraud_hold*) aún no existen.
-      // Se reintenta SIN ellas para conservar el estado de flujo ya disponible
-      // (una sola lectura de orders_journal en el camino normal).
+    // Fase 3 (T5/S2): el enriquecimiento de flujo sale del modelo tipado
+    // `orders` + `order_shipments` (JSONB destination/quote/fraud_hold_meta)
+    // en UNA sola lectura por lote, cruzada por `salesId` → id legado.
+    const flowById = new Map<string, any>();
+    const salesIds: string[] = items
+      .map((o: any) => o.salesId)
+      .filter((salesId: any) => Boolean(salesId));
+    const idBySalesId = new Map<string, string>(
+      items.map((o: any) => [String(o.salesId), o.id]),
+    );
+    const data = this.data as any;
+    if (salesIds.length > 0 && typeof data.order?.findMany === 'function') {
       try {
-        flowRows = await this.data.$queryRaw`
-          SELECT id, shipping_flow_state, shipping_carrier, shipping_guide_number, shipping_dispatch_serial,
-                 shipping_security_code, shipping_shalom_clave, shipping_dispatch_retry,
-                 quote_bulto, quote_zona, quote_tariff_pen,
-                 "responsibleName", "responsibleAt",
-                 customer_address, customer_carrier_hint,
-                 customer_phone, customer_address as customer_address_full, customer_district, customer_province,
-                 sales_channel, seller_name
+        const typedRows = await data.order.findMany({
+          where: { salesId: { in: salesIds } },
+          select: {
+            salesId: true,
+            isFraudHeld: true,
+            fraudHoldMeta: true,
+            customerPhone: true,
+            salesChannel: true,
+            shipment: {
+              select: {
+                flowState: true,
+                deliveryMode: true,
+                carrier: true,
+                guideNumber: true,
+                courierVerificationCode: true,
+                pickupPin: true,
+                dispatchSerial: true,
+                dispatchRetry: true,
+                preparedBy: true,
+                preparedAt: true,
+                destination: true,
+                quote: true,
+              },
+            },
+          },
+        });
+        for (const row of typedRows ?? []) {
+          const legacyId = idBySalesId.get(String(row?.salesId));
+          if (legacyId) flowById.set(legacyId, flowRowFromTypedOrder(row));
+        }
+      } catch {
+        // Sin modelo tipado disponible: los pedidos responden sin datos de flujo.
+      }
+    }
+    // Columnas cuyo par legado NO es invertible desde el modelo tipado:
+    // §2.1 `customer_social_handle` = customer_instagram ?? seller_name (el
+    // par se pierde) y §4.1 `branch.found` (NULL legado → false tipado, y el
+    // front distingue `=== false`). Se siguen leyendo del legado en una
+    // lectura mínima para conservar el DTO byte a byte hasta la Fase 4.
+    let legacyRows: any[] = [];
+    if (typeof data.$queryRaw === 'function') {
+      try {
+        legacyRows = await data.$queryRaw`
+          SELECT id, seller_name, customer_instagram, delivery_branch_found
             FROM orders_journal
         `;
       } catch {
-        // Sin las columnas (base vieja): los pedidos responden sin datos de flujo
-        flowRows = [];
+        legacyRows = [];
       }
     }
-    const flowById = new Map<string, any>(flowRows.map((r) => [r.id, r]));
+    for (const legacy of legacyRows ?? []) {
+      if (!legacy?.id) continue;
+      const f = flowById.get(legacy.id) ?? {};
+      f.seller_name = legacy.seller_name ?? null;
+      f.customer_instagram = legacy.customer_instagram ?? null;
+      f.delivery_branch_found = legacy.delivery_branch_found ?? null;
+      flowById.set(legacy.id, f);
+    }
 
     // Enriquecimiento en lote: nombre, talla, SKU y stock real en BSale Of. 3
     // para que el detalle (/sales/view) muestre disponibilidad sin abrir modales.
@@ -323,5 +421,62 @@ export class GetSalesOrdersUseCase {
       },
       items: itemsWithFlow,
     };
+  }
+
+  /**
+   * Fase 3 — búsqueda de las columnas add-only en el modelo tipado
+   * (`orders.customer_phone`, `order_shipments.guide_number`/`dispatch_serial`
+   * y `destination.address|district` vía JSON path) y puente de vuelta al
+   * legado por `salesId` → id de `orders_journal`: devuelve los mismos ids que
+   * antes traía el SQL plano con `ILIKE`, con el mismo tope de 500.
+   */
+  private async findLegacyIdsByTypedSearch(term: string): Promise<string[]> {
+    const data = this.data as any;
+    if (
+      typeof data.order?.findMany !== 'function' ||
+      typeof data.orderShipment?.findMany !== 'function' ||
+      typeof data.orderJournal?.findMany !== 'function'
+    ) {
+      return [];
+    }
+    try {
+      const insensitive = { contains: term, mode: 'insensitive' };
+      const [shipmentMatches, orderMatches] = await Promise.all([
+        data.orderShipment.findMany({
+          where: {
+            OR: [
+              { guideNumber: insensitive },
+              { dispatchSerial: insensitive },
+              { destination: { path: ['address'], string_contains: term, mode: 'insensitive' } },
+              { destination: { path: ['district'], string_contains: term, mode: 'insensitive' } },
+            ],
+          },
+          take: 500,
+          select: { order: { select: { salesId: true } } },
+        }),
+        data.order.findMany({
+          where: { customerPhone: insensitive },
+          take: 500,
+          select: { salesId: true },
+        }),
+      ]);
+      const salesIds = new Set<string>();
+      for (const row of shipmentMatches ?? []) {
+        const salesId = row?.order?.salesId;
+        if (salesId) salesIds.add(String(salesId));
+      }
+      for (const row of orderMatches ?? []) {
+        if (row?.salesId) salesIds.add(String(row.salesId));
+      }
+      if (salesIds.size === 0) return [];
+      const journals = await data.orderJournal.findMany({
+        where: { salesId: { in: [...salesIds] } },
+        take: 500,
+        select: { id: true },
+      });
+      return (journals ?? []).map((row: any) => row?.id).filter((id: any) => Boolean(id));
+    } catch {
+      return [];
+    }
   }
 }

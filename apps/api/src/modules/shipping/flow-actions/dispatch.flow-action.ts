@@ -241,14 +241,23 @@ export class DispatchFlowAction {
       };
     }
 
-    const serialRows: any[] = await this.prisma.$queryRaw`
-      SELECT shipping_dispatch_serial, shipping_dispatch_retry
-        FROM orders_journal
-       WHERE id = ${orderId}::uuid
-    `;
-    const existingSerial = String(serialRows?.[0]?.shipping_dispatch_serial ?? '').trim() || null;
+    // Fase 3 (T5/S2): serial de despacho y reintento viven en el satélite
+    // tipado `order_shipments` (cruzado por `salesId`); esta lectura corre
+    // ANTES de cualquier escritura del reintento, con el espejo sincronizado.
+    const serialJournal = await this.prisma.orderJournal.findFirst({
+      where: { id: orderId },
+      select: { salesId: true },
+    });
+    const serialTyped = serialJournal
+      ? await this.prisma.order.findUnique({
+          where: { salesId: serialJournal.salesId },
+          select: { shipment: { select: { dispatchSerial: true, dispatchRetry: true } } },
+        })
+      : null;
+    const serialShipment = serialTyped?.shipment ?? null;
+    const existingSerial = String(serialShipment?.dispatchSerial ?? '').trim() || null;
     if (existingSerial) {
-      if (serialRows?.[0]?.shipping_dispatch_retry === true) {
+      if (serialShipment?.dispatchRetry === true) {
         await this.prisma.$executeRaw`
           UPDATE orders_journal
              SET shipping_dispatch_retry = FALSE

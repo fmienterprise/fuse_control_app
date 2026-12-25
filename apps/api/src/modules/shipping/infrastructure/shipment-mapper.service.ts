@@ -94,42 +94,35 @@ export class ShipmentMapperService {
    * de la venta (GET /api/sales/orders/:orderId/history).
    */
   /**
-   * Guías reales ya emitidas (columnas shipping_* añadidas con SQL plano).
-   * El listado muestra lo que la courier devolvió, no el guión calculado.
+   * Fase 3 (T5/S2) — inverso de `mapCourierCodes` (dual-write-orders.service):
+   * el modelo tipado consolida `shipping_security_code` + `shipping_shalom_clave`
+   * en `courierVerificationCode`/`pickupPin` (mismo orden de ramas que allí).
    */
-  private async loadPersistedGuides(): Promise<Map<string, any>> {
-    try {
-      const rows: any[] = await this.prisma.$queryRaw`
-        SELECT id, shipping_carrier, shipping_guide_number, shipping_security_code,
-               shipping_flow_state
-          FROM orders_journal
-         WHERE shipping_guide_number IS NOT NULL
-      `;
-      return new Map(rows.map((r) => [r.id, r]));
-    } catch {
-      return new Map();
-    }
+  private static inverseCourierCodes(shipment: any): {
+    security: string | null;
+    clave: string | null;
+  } {
+    const cvc = shipment?.courierVerificationCode ?? null;
+    const pin = shipment?.pickupPin ?? null;
+    const carrier = shipment?.carrier ?? null;
+    if (cvc !== null) return { security: cvc, clave: pin };
+    if (pin === null) return { security: null, clave: null };
+    if (carrier === 'shalom') return { security: null, clave: pin };
+    if (/^[0-9]{4}$/.test(String(pin))) return { security: pin, clave: null };
+    return { security: null, clave: pin };
   }
 
   /**
-   * Couriers ya elegidos/confirmados en el pedido (confirm-quote o emisión).
-   * Sin esta lectura el listado volvería a adivinar por posición.
+   * Fase 3 (T5/S2) — guías reales, couriers persistidos, contacto/dirección y
+   * retención por contracargo salen del modelo tipado `orders` +
+   * `order_shipments` (JSONB destination/quote) en UNA sola lectura por lote,
+   * cruzada por `salesId` → id legado (el id de `orders` es un uuid nuevo).
+   * Sin SQL contra columnas invisibles.
    */
-  private async loadPersistedCarriers(): Promise<Map<string, string>> {
-    try {
-      const rows: any[] = await this.prisma.$queryRaw`
-        SELECT id, shipping_carrier
-          FROM orders_journal
-         WHERE shipping_carrier IS NOT NULL
-      `;
-      return new Map(rows.map((r) => [r.id, r.shipping_carrier]));
-    } catch {
-      return new Map();
-    }
-  }
-
-  private async loadPersistedContacts(): Promise<
-    Map<
+  private async loadTypedShipmentMaps(orders: any[]): Promise<{
+    guides: Map<string, any>;
+    carriers: Map<string, string>;
+    contacts: Map<
       string,
       {
         address: string | null;
@@ -138,55 +131,85 @@ export class ShipmentMapperService {
         phone: string | null;
         carrierHint: string | null;
       }
-    >
-  > {
+    >;
+    fraudHolds: Map<string, { held: boolean; reason: string | null }>;
+  }> {
+    const empty = {
+      guides: new Map<string, any>(),
+      carriers: new Map<string, string>(),
+      contacts: new Map<string, any>(),
+      fraudHolds: new Map<string, { held: boolean; reason: string | null }>(),
+    };
     try {
-      const rows: any[] = await this.prisma.$queryRaw`
-        SELECT id, customer_address, customer_district, customer_province, customer_phone, customer_carrier_hint
-          FROM orders_journal
-         WHERE customer_address IS NOT NULL
-            OR customer_district IS NOT NULL
-            OR customer_province IS NOT NULL
-            OR customer_phone IS NOT NULL
-            OR customer_carrier_hint IS NOT NULL
-      `;
-      return new Map(
-        rows.map((r) => [
-          r.id,
-          {
-            address: r.customer_address ?? null,
-            district: r.customer_district ?? null,
-            province: r.customer_province ?? null,
-            phone: r.customer_phone ?? null,
-            carrierHint: r.customer_carrier_hint ?? null,
+      const prisma = this.prisma as any;
+      const salesIds: string[] = orders
+        .map((order) => order?.salesId)
+        .filter((salesId) => Boolean(salesId));
+      if (salesIds.length === 0 || typeof prisma.order?.findMany !== 'function') return empty;
+      const rows = await prisma.order.findMany({
+        where: { salesId: { in: salesIds } },
+        select: {
+          salesId: true,
+          isFraudHeld: true,
+          fraudHoldMeta: true,
+          customerPhone: true,
+          shipment: {
+            select: {
+              flowState: true,
+              carrier: true,
+              guideNumber: true,
+              courierVerificationCode: true,
+              pickupPin: true,
+              destination: true,
+              quote: true,
+            },
           },
-        ]),
+        },
+      });
+      const idBySalesId = new Map<string, string>(
+        orders.map((order) => [String(order.salesId), order.id]),
       );
+      for (const row of rows ?? []) {
+        const legacyId = idBySalesId.get(String(row?.salesId));
+        if (!legacyId) continue;
+        const shipment = row.shipment ?? null;
+        const destination = shipment?.destination ?? null;
+        const quote = shipment?.quote ?? null;
+        if (shipment?.guideNumber != null) {
+          const codes = ShipmentMapperService.inverseCourierCodes(shipment);
+          empty.guides.set(legacyId, {
+            shipping_carrier: shipment.carrier ?? null,
+            shipping_guide_number: shipment.guideNumber,
+            shipping_security_code: codes.security,
+            shipping_flow_state: shipment.flowState ?? null,
+          });
+        }
+        if (shipment?.carrier != null) empty.carriers.set(legacyId, shipment.carrier);
+        const contact = {
+          address: destination?.address ?? null,
+          district: destination?.district ?? null,
+          province: destination?.province ?? null,
+          phone: row.customerPhone ?? null,
+          carrierHint: quote?.carrierHint ?? null,
+        };
+        if (
+          contact.address != null ||
+          contact.district != null ||
+          contact.province != null ||
+          contact.phone != null ||
+          contact.carrierHint != null
+        ) {
+          empty.contacts.set(legacyId, contact);
+        }
+        const meta = row.fraudHoldMeta ?? null;
+        empty.fraudHolds.set(legacyId, {
+          held: row.isFraudHeld === true,
+          reason: meta?.reason ?? null,
+        });
+      }
+      return empty;
     } catch {
-      return new Map();
-    }
-  }
-
-  /**
-   * HU-007 CA-5 — retención por contracargo de cada pedido del listado
-   * (columna AÑADIDA con SQL plano; si la base no la tiene → sin retención).
-   */
-  private async loadFraudHolds(): Promise<
-    Map<string, { held: boolean; reason: string | null }>
-  > {
-    try {
-      const rows: any[] = await this.prisma.$queryRaw`
-        SELECT id, fraud_hold, fraud_hold_reason
-          FROM orders_journal
-      `;
-      return new Map(
-        rows.map((r) => [
-          r.id,
-          { held: r.fraud_hold === true, reason: r.fraud_hold_reason ?? null },
-        ]),
-      );
-    } catch {
-      return new Map();
+      return empty;
     }
   }
 
@@ -326,19 +349,23 @@ export class ShipmentMapperService {
       const tb = new Date(b.shopifyCreatedAt || b.paidAt || b.createdAt || 0).getTime();
       return tb - ta;
     });
-    // Guías reales emitidas por la courier (si existen, mandan sobre el cálculo)
-    const realGuides = await this.loadPersistedGuides();
+    // Fase 3 (T5/S2) — guías, couriers, contacto y retención: UNA lectura
+    // tipada por lote (orders + order_shipments) cruzada por salesId.
+    const typedMaps = await this.loadTypedShipmentMaps(dbOrders);
+    const realGuides = typedMaps.guides;
     // Couriers elegidos/confirmados en el pedido (T19b: la resolución es la
     // MISMA que usan emit-guide/register-guide — el listado nunca contradice a
     // las acciones de guía)
-    const persistedCarriers = await this.loadPersistedCarriers();
-    // HU-007 CA-5 — retención por contracargo (columna fraud_hold, SQL plano):
+    const persistedCarriers = typedMaps.carriers;
+    // HU-007 CA-5 — retención por contracargo (modelo tipado isFraudHeld):
     // el listado muestra el estado RETENIDO real, no un estado local de UI.
-    const fraudHolds = await this.loadFraudHolds();
-    // Petición P2/P3 — elección de entrega del cliente (atributos/Address2).
+    const fraudHolds = typedMaps.fraudHolds;
+    // Petición P2/P3 — elección de entrega del cliente (atributos/Address2):
+    // permanece en el legado: §4.1 `branch.found` (NULL → false) no es
+    // invertible desde el tipado y el front distingue `=== false`.
     const deliveryChoices = await this.loadDeliveryChoices();
     // Contacto/dirección real persistida en BD como respaldo ante fallas de Shopify.
-    const persistedContacts = await this.loadPersistedContacts();
+    const persistedContacts = typedMaps.contacts;
     // T28 — eventos de courier REALES (audit_logs): único timeline posible
     const guideEvents = await this.loadRealGuideEvents();
     // T23 — destino REAL de todos los pedidos del listado (dirección de la

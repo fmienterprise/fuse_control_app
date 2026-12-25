@@ -107,11 +107,15 @@ export interface DispatchSyncOrderRow {
 }
 
 export interface DispatchSyncOrderWhere {
-  id?: { in: string[] };
+  id?: { in?: string[]; not?: string };
+  salesId?: { in: string[] };
   documentTypeId?: { in: number[] };
   bsaleDocumentId?: { not: null };
-  state?: { not: string };
-  errorCode?: { not: string };
+  state?: { not?: string; notIn?: string[] };
+  /** `null` = IS NULL (el SQL legado usaba COALESCE(errorCode,'') <> …). */
+  errorCode?: { not: string } | null;
+  OR?: DispatchSyncOrderWhere[];
+  AND?: DispatchSyncOrderWhere[];
 }
 
 export interface DispatchSyncOrderFindUniqueArgs {
@@ -123,12 +127,53 @@ export interface DispatchSyncOrderFindUniqueArgs {
 export interface DispatchSyncOrderFindManyArgs {
   where?: DispatchSyncOrderWhere;
   include?: { lines?: boolean };
-  select?: { id?: boolean; lines?: boolean };
+  /** Fase 3: selección de columnas DECLARADAS (el caso de uso pide las que necesita). */
+  select?: Record<string, boolean>;
+  orderBy?: Record<string, 'asc' | 'desc'>;
 }
 
 export interface DispatchSyncOrderJournalStore {
   findUnique(args: DispatchSyncOrderFindUniqueArgs): Promise<DispatchSyncOrderRow | null>;
   findMany(args?: DispatchSyncOrderFindManyArgs): Promise<DispatchSyncOrderRow[]>;
+}
+
+// ---------------------------------------------------------------------------
+// Fase 3 (T5/S2): modelo tipado `orders` + satélite `order_shipments`
+// ---------------------------------------------------------------------------
+
+/** Satélite logístico tipado que consume la sincronización. */
+export interface DispatchSyncShipmentRow {
+  flowState?: string | null;
+  guideNumber?: string | null;
+  dispatchSerial?: string | null;
+  dispatchRetry?: boolean | null;
+  deliveryMode?: string | null;
+  destination?: unknown;
+}
+
+/** Fila tipada `orders` con su satélite (el cruce con el legado es por salesId). */
+export interface DispatchSyncTypedOrderRow {
+  salesId?: string | null;
+  shipment?: DispatchSyncShipmentRow | null;
+}
+
+export interface DispatchSyncTypedOrderFindManyArgs {
+  where?: {
+    salesId?: { in: string[] };
+    shipment?: { dispatchSerial?: string };
+  };
+  select?: {
+    salesId?: boolean;
+    shipment?: { select?: Record<string, boolean> };
+  };
+}
+
+export interface DispatchSyncTypedOrderStore {
+  findMany(args?: DispatchSyncTypedOrderFindManyArgs): Promise<DispatchSyncTypedOrderRow[]>;
+  findUnique?(args: {
+    where: { salesId: string };
+    select?: { shipment?: { select?: Record<string, boolean> } };
+  }): Promise<DispatchSyncTypedOrderRow | null>;
 }
 
 // ---------------------------------------------------------------------------
@@ -234,6 +279,8 @@ export interface DispatchSyncStore {
   auditLog: DispatchSyncAuditLogStore;
   orderJournal: DispatchSyncOrderJournalStore;
   orderObservation: DispatchSyncOrderObservationStore;
+  /** Fase 3: modelo tipado `orders` + `order_shipments` (lecturas de flujo). */
+  order: DispatchSyncTypedOrderStore;
   /** Ejecuta un query parametrado en forma de etiqueta y devuelve filas. */
   queryRaw(strings: TemplateStringsArray, ...values: unknown[]): Promise<unknown[]>;
   /** Ejecuta un UPDATE/DELETE parametrado y devuelve las filas afectadas. */

@@ -3,20 +3,17 @@ import { OlvaWafBlockedError } from '../../../shared/adapters/olva/olva-shipping
 import {
   makeOlvaSnapshotController,
   makeTrackingControllerWithPrisma,
+  makeTypedPrisma,
 } from './shipping-tracking.harness';
 
 describe('S35-API — Detección WAF Olva + snapshot desde extensión FUSE × Olva', () => {
   it('devuelve reason:bloqueado_por_waf con trackingUrl cuando Olva responde WAF 202 y no hay snapshot en BD', async () => {
-    const prisma = {
-      $queryRaw: jest.fn().mockResolvedValue([
-        {
-          shipping_carrier: 'olva',
-          shipping_guide_number: '3287402',
-          shipping_ose_id: null,
-          shipping_tracking_snapshot: null,
-        },
-      ]),
-    };
+    const prisma = makeTypedPrisma({
+      shipping_carrier: 'olva',
+      shipping_guide_number: '3287402',
+      shipping_ose_id: null,
+      shipping_tracking_snapshot: null,
+    });
     const olvaPort: OlvaTrackingPort = {
       trackShipment: jest.fn().mockRejectedValue(new OlvaWafBlockedError('HTTP 202 sgcaptcha', 202)),
     };
@@ -43,16 +40,12 @@ describe('S35-API — Detección WAF Olva + snapshot desde extensión FUSE × Ol
       source: 'fuse_x_olva_extension',
       syncedAt: '2026-12-06T00:10:00.000Z',
     };
-    const prisma = {
-      $queryRaw: jest.fn().mockResolvedValue([
-        {
-          shipping_carrier: 'olva',
-          shipping_guide_number: '3287402-26',
-          shipping_ose_id: null,
-          shipping_tracking_snapshot: snapshot,
-        },
-      ]),
-    };
+    const prisma = makeTypedPrisma({
+      shipping_carrier: 'olva',
+      shipping_guide_number: '3287402-26',
+      shipping_ose_id: null,
+      shipping_tracking_snapshot: snapshot,
+    });
     const olvaWaf: OlvaTrackingPort = {
       trackShipment: jest.fn().mockRejectedValue(new OlvaWafBlockedError()),
     };
@@ -82,8 +75,13 @@ describe('S35-API — Detección WAF Olva + snapshot desde extensión FUSE × Ol
   it('POST /shipments/:orderNumber/olva-tracking-snapshot normaliza rawPayload real de Olva y persiste shipping_tracking_snapshot en JSONB', async () => {
     const order = { id: 'uuid-1065', orderNumber: 'TK08-1065' };
     const prisma = {
-      orderJournal: { findMany: jest.fn().mockResolvedValue([order]) },
-      $queryRaw: jest.fn().mockResolvedValue([{ shipping_guide_number: '3287402-26', shipping_carrier: 'olva' }]),
+      ...makeTypedPrisma({ shipping_guide_number: '3287402-26', shipping_carrier: 'olva' }),
+      orderJournal: {
+        findMany: jest.fn().mockResolvedValue([order]),
+        findFirst: jest
+          .fn()
+          .mockResolvedValue({ id: order.id, salesId: 'SALES-1065', orderNumber: 'TK08-1065' }),
+      },
       $executeRaw: jest.fn().mockResolvedValue(1),
     };
     const audit = { write: jest.fn().mockResolvedValue(undefined) };

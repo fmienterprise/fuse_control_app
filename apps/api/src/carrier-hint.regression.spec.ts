@@ -57,6 +57,7 @@ describe('persisted carrier hint regression probes', () => {
   it('ignores address2 (plain address line), resolves persisted hint, then variant 454', async () => {
     const order = (id: string, n: number) => ({
       id,
+      salesId: `SALES-${n}`,
       orderNumber: `#${n}`,
       state: 'COMPLETED',
       documentTypeId: 50,
@@ -73,14 +74,43 @@ describe('persisted carrier hint regression probes', () => {
           .fn()
           .mockResolvedValue([order('a', 3), order('b', 2), order('c', 1)]),
       },
-      $queryRaw: jest.fn((strings: any) =>
-        String(strings).includes('customer_carrier_hint')
-          ? Promise.resolve([
-              { id: 'a', customer_carrier_hint: 'OLVA' },
-              { id: 'b', customer_carrier_hint: 'OLVA DELIVERY' },
-            ])
-          : Promise.resolve([]),
-      ),
+      // Fase 3: el hint persistido vive en `order_shipments.quote` (modelo
+      // tipado); misma data que el fixture legado anterior.
+      order: {
+        findMany: jest.fn().mockResolvedValue([
+          {
+            salesId: 'SALES-3',
+            isFraudHeld: false,
+            fraudHoldMeta: null,
+            customerPhone: null,
+            shipment: {
+              flowState: null,
+              carrier: null,
+              guideNumber: null,
+              courierVerificationCode: null,
+              pickupPin: null,
+              destination: null,
+              quote: { carrierHint: 'OLVA' },
+            },
+          },
+          {
+            salesId: 'SALES-2',
+            isFraudHeld: false,
+            fraudHoldMeta: null,
+            customerPhone: null,
+            shipment: {
+              flowState: null,
+              carrier: null,
+              guideNumber: null,
+              courierVerificationCode: null,
+              pickupPin: null,
+              destination: null,
+              quote: { carrierHint: 'OLVA DELIVERY' },
+            },
+          },
+        ]),
+      },
+      $queryRaw: jest.fn().mockResolvedValue([]),
     };
     const destinations = {
       getDestinations: jest.fn().mockResolvedValue({ '#3': { address2: 'SHALOM' } }),

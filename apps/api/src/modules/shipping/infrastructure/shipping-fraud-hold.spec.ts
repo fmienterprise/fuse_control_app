@@ -54,12 +54,22 @@ const makeStatefulPrisma = (order: any | null) => {
   return {
     row,
     updates,
+    // getFraudHold permanece en el legado (lectura post-escritura ANTES del
+    // espejo): el UPDATE escribe la fila y la lectura la devuelve tal cual.
     $queryRaw: jest.fn(async (strings: TemplateStringsArray) => {
       const sql = strings.join('?');
       if (!order) return [];
       if (sql.includes('FROM orders_journal')) return [{ ...row }];
       return [];
     }),
+    // findOrderRef (lectura inicial) sí es tipado (Fase 3).
+    orderJournal: {
+      findFirst: jest.fn().mockResolvedValue(
+        order
+          ? { id: row.id, salesId: 'SALES-FRAUD', orderNumber: row.orderNumber }
+          : null,
+      ),
+    },
     $executeRaw: jest.fn(async (strings: TemplateStringsArray, ...values: any[]) => {
       const sql = strings.join('?');
       updates.push({ sql, values });

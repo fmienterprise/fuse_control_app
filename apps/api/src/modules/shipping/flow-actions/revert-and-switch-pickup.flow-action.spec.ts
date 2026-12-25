@@ -5,6 +5,7 @@ import { SwitchToShippingFlowAction } from './switch-to-shipping.flow-action';
 import { VoidDispatchAndRevertFlowAction } from './void-dispatch-and-revert.flow-action';
 import { DeliverStoreFlowAction } from './deliver-store.flow-action';
 import { DispatchFlowAction } from './dispatch.flow-action';
+import { typedFromFlowOrder } from './sales-flow-actions.harness';
 
 const makeOrder = (overrides: Record<string, any> = {}) => ({
   id: 'f8eb8791-f285-4007-afbb-c9b56a828c9f',
@@ -52,6 +53,32 @@ const makeDeps = (order: any, executeRows = 1, withTransaction = false) => {
       return Promise.resolve(executeRows);
     }),
     deliveryEvidence: { count: jest.fn().mockResolvedValue(1) },
+    // Fase 3 (T5): la carga de flujo (deliver-store/dispatch después del
+    // switch) es tipada — MISMA fixture legada proyectada al par tipado.
+    orderJournal: {
+      findFirst: jest.fn().mockImplementation(() =>
+        Promise.resolve(
+          order
+            ? {
+                id: order.id,
+                orderNumber: order.orderNumber,
+                shopifyOrderId: order.shopifyOrderId ?? null,
+                documentTypeId: order.documentTypeId ?? null,
+                bsaleDocumentId: order.bsaleDocumentId ?? null,
+                salesId: 'SALES-REVERT',
+              }
+            : null,
+        ),
+      ),
+      findMany: jest.fn().mockResolvedValue(order ? [order] : []),
+    },
+    order: {
+      findUnique: jest
+        .fn()
+        .mockImplementation(async () => (order ? typedFromFlowOrder(order) : null)),
+      findMany: jest.fn().mockResolvedValue([]),
+    },
+    orderShipment: { findMany: jest.fn().mockResolvedValue([]) },
   };
   if (withTransaction) {
     prisma.$transaction = jest.fn(async (cb: (tx: any) => Promise<any>) => cb(prisma));

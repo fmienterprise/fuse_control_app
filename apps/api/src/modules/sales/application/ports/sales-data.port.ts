@@ -73,6 +73,29 @@ export interface SalesOrderJournalStore {
   update(args: SalesUpdateArgs): Promise<SalesRow>;
 }
 
+/**
+ * Superficie de lectura de `orders` (Fase 3 del rediseño, S2): el modelo
+ * tipado que reemplaza a las columnas add-only de `orders_journal`.
+ * `salesId` es la llave de puente con el legado (`orders.id` es un uuid
+ * NUEVO distinto de `orders_journal.id`).
+ */
+export interface SalesOrderStore {
+  findMany(args?: SalesFindArgs): Promise<SalesRow[]>;
+  findFirst(args?: SalesFindArgs): Promise<SalesRow | null>;
+  findUnique(args: SalesFindUniqueArgs): Promise<SalesRow | null>;
+}
+
+/**
+ * Superficie de lectura de `order_shipments` (satélite 1:0..1 tipado):
+ * incluye la relación `order` (para cruzar por `salesId`) y los bloques
+ * JSONB `destination` / `quote` / `tracking_snapshot`.
+ */
+export interface SalesOrderShipmentStore {
+  findMany(args?: SalesFindArgs): Promise<SalesRow[]>;
+  findFirst(args?: SalesFindArgs): Promise<SalesRow | null>;
+  findUnique(args: SalesFindUniqueArgs): Promise<SalesRow | null>;
+}
+
 /** Superficie de `order_lines`. */
 export interface SalesOrderLineStore {
   create(args: SalesCreateArgs): Promise<SalesRow>;
@@ -102,6 +125,10 @@ export interface SalesAuditLogStore {
  */
 export interface SalesDataPort {
   orderJournal: SalesOrderJournalStore;
+  /** Fase 3: pedidos en el modelo tipado `orders`. */
+  order: SalesOrderStore;
+  /** Fase 3: satélite logístico tipado `order_shipments`. */
+  orderShipment: SalesOrderShipmentStore;
   orderLine: SalesOrderLineStore;
   orderObservation: SalesOrderObservationStore;
   variantMapping: SalesVariantMappingStore;

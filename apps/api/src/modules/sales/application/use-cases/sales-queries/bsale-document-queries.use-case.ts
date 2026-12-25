@@ -50,13 +50,31 @@ export class BsaleDocumentReadsUseCase {
 
   /** PDF/enlace real del despacho BSale (DC01) relacionado con el pedido. */
   async readDispatchDocument(orderId: string) {
-    const rows: any[] = await this.data.$queryRaw`
-      SELECT shipping_dispatch_serial
-        FROM orders_journal
-       WHERE id = ${orderId}::uuid
-       LIMIT 1
-    `;
-    const serial = String(rows?.[0]?.shipping_dispatch_serial ?? '').trim();
+    // Fase 3 (T5/S2): el serial de despacho vive en el satélite tipado
+    // `order_shipments`; el id que recibe la ruta es el de `orders_journal` y
+    // se cruza por `salesId` (el id de `orders` es un uuid nuevo).
+    let serial = '';
+    const data = this.data as any;
+    if (
+      typeof data.orderJournal?.findFirst === 'function' &&
+      typeof data.order?.findUnique === 'function'
+    ) {
+      try {
+        const journal = await data.orderJournal.findFirst({
+          where: { id: orderId },
+          select: { salesId: true },
+        });
+        if (journal?.salesId) {
+          const typed = await data.order.findUnique({
+            where: { salesId: journal.salesId },
+            select: { shipment: { select: { dispatchSerial: true } } },
+          });
+          serial = String(typed?.shipment?.dispatchSerial ?? '').trim();
+        }
+      } catch {
+        serial = '';
+      }
+    }
     if (!serial) {
       throw new NotFoundException('DISPATCH_NOT_FOUND: el pedido no tiene un despacho BSale relacionado.');
     }

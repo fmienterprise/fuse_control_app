@@ -2,8 +2,6 @@ import { Inject, Injectable, Logger, Optional } from '@nestjs/common';
 import {
   DISPATCH_SYNC_PORT,
   DispatchSyncPort,
-  joinSql,
-  sql,
 } from '../ports/dispatch-sync.port';
 import {
   BsaleShippingReader,
@@ -360,13 +358,34 @@ export class SyncBsaleDispatchesUseCase {
 
   private async loadFlowStates(orderIds: string[]): Promise<Map<string, string | null>> {
     if (orderIds.length === 0) return new Map();
-    const ids = joinSql(orderIds.map((id) => sql`${id}::uuid`));
-    const rows: any[] = await this.store.queryRaw`
-      SELECT id, shipping_flow_state
-        FROM orders_journal
-       WHERE id IN (${ids})
-    `;
-    return new Map(rows.map((row: any) => [String(row.id), row.shipping_flow_state ?? null]));
+    // Fase 3 (T5/S2): el estado de flujo vive en `order_shipments.flowState`
+    // (modelo tipado); el puente con los ids legados es por `salesId`.
+    const journals = await this.store.orderJournal.findMany({
+      where: { id: { in: orderIds } },
+      select: { id: true, salesId: true },
+    });
+    const salesIds = (journals ?? [])
+      .map((row: any) => row?.salesId)
+      .filter((salesId: any) => Boolean(salesId));
+    const typedRows =
+      salesIds.length > 0
+        ? await this.store.order.findMany({
+            where: { salesId: { in: salesIds } },
+            select: { salesId: true, shipment: { select: { flowState: true } } },
+          })
+        : [];
+    const flowBySalesId = new Map<string, string | null>(
+      (typedRows ?? []).map((row: any) => [
+        String(row?.salesId),
+        row?.shipment?.flowState ?? null,
+      ]),
+    );
+    return new Map(
+      (journals ?? []).map((row: any) => [
+        String(row.id),
+        flowBySalesId.get(String(row.salesId)) ?? null,
+      ]),
+    );
   }
 
   private async closeOrder(
@@ -394,17 +413,24 @@ export class SyncBsaleDispatchesUseCase {
           return false;
         }
         let nextFlow = initialFlow;
-        if (order?.delivery_mode === undefined && order?.deliveryMode === undefined && typeof tx.queryRaw === 'function') {
+        if (
+          order?.delivery_mode === undefined &&
+          order?.deliveryMode === undefined &&
+          typeof (tx as any).order?.findUnique === 'function'
+        ) {
           try {
-            const dmRows: any[] = await tx.queryRaw`
-              SELECT delivery_mode FROM orders_journal WHERE id = ${order.id}::uuid
-            `;
-            const dm = dmRows?.[0]?.delivery_mode ?? null;
+            // Fase 3: delivery_mode vive en `order_shipments` (tipado); esta
+            // lectura ocurre ANTES del UPDATE del propio tx (espejo sincronizado).
+            const typed: any = await (tx as any).order.findUnique({
+              where: { salesId: (order as any).salesId },
+              select: { shipment: { select: { deliveryMode: true } } },
+            });
+            const dm = typed?.shipment?.deliveryMode ?? null;
             if (dm) {
               nextFlow = targetFlowFor({ ...order, delivery_mode: dm }) ?? initialFlow;
             }
           } catch {
-            // Fallback to initialFlow if delivery_mode column is not present in lightweight mocks
+            // Fallback a initialFlow si el modelo tipado no está disponible en mocks
           }
         }
         const updated = await tx.executeRaw`

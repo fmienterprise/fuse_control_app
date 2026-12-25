@@ -17,6 +17,20 @@ export const FRAUD_HOLD_CHECK_FAILED_MESSAGE =
 
 interface PrismaLike {
   $queryRaw(...args: any[]): Promise<any[]>;
+  /** Fase 3: superficie tipada `orders_journal` (solo columnas declaradas). */
+  orderJournal?: {
+    findFirst?(args: any): Promise<any | null>;
+    findMany?(args?: any): Promise<any[]>;
+  };
+  /** Fase 3: modelo tipado `orders` + satélite `order_shipments`. */
+  order?: {
+    findUnique?(args: any): Promise<any | null>;
+    findMany?(args?: any): Promise<any[]>;
+  };
+  orderShipment?: {
+    findUnique?(args: any): Promise<any | null>;
+    findMany?(args?: any): Promise<any[]>;
+  };
 }
 
 export interface FraudHoldState {
@@ -25,22 +39,35 @@ export interface FraudHoldState {
 }
 
 /**
- * Estado de retención por contracargo del pedido (lectura directa con SQL
- * plano). Si la fila no existe se responde «sin retención»: el caller ya
- * validó que el pedido existe antes de llegar aquí.
+ * Estado de retención por contracargo del pedido (Fase 3: modelo tipado
+ * `orders.isFraudHeld` + `fraud_hold_meta`, cruzado por `salesId`; se ejecuta
+ * como guard ANTES de cualquier escritura, con el espejo ya sincronizado).
+ * Si la fila no existe se responde «sin retención»: el caller ya validó que
+ * el pedido existe antes de llegar aquí. Sin superficie tipada se propaga el
+ * error (fail-closed, igual que con el SQL plano).
  */
 export async function loadFraudHold(
   prisma: PrismaLike,
   orderId: string,
 ): Promise<FraudHoldState> {
-  const rows: any[] = await prisma.$queryRaw`
-    SELECT fraud_hold, fraud_hold_reason
-      FROM orders_journal
-     WHERE id = ${orderId}::uuid
-  `;
-  const row = rows?.[0];
-  if (!row) return { held: false, reason: null };
-  return { held: row.fraud_hold === true, reason: row.fraud_hold_reason ?? null };
+  if (
+    typeof prisma.orderJournal?.findFirst !== 'function' ||
+    typeof prisma.order?.findUnique !== 'function'
+  ) {
+    throw new Error('modelo tipado orders/order_shipments no disponible');
+  }
+  const journal = await prisma.orderJournal.findFirst({
+    where: { id: orderId },
+    select: { salesId: true },
+  });
+  if (!journal) return { held: false, reason: null };
+  const typed = await prisma.order.findUnique({
+    where: { salesId: journal.salesId },
+    select: { isFraudHeld: true, fraudHoldMeta: true },
+  });
+  if (!typed) return { held: false, reason: null };
+  const meta = typed.fraudHoldMeta ?? null;
+  return { held: typed.isFraudHeld === true, reason: meta?.reason ?? null };
 }
 
 /**

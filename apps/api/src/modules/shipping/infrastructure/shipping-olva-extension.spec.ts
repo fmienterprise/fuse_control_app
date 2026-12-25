@@ -9,6 +9,7 @@ import { OlvaExtensionUseCase } from '../application/olva-extension.use-case';
 import { QuoteOlvaUseCase } from '../application/quote-shipment.use-case';
 import { PrismaShippingDataAdapter } from './prisma-shipping-data.adapter';
 import { DocumentStorageService } from '../../../shared/infrastructure/document-storage.service';
+import { olvaTypedStores } from './shipping-tracking.harness';
 
 const BASE_ORDER = {
   id: '11111111-1111-4111-8111-111111111111',
@@ -32,12 +33,12 @@ function makeController(opts?: {
   olvaRegistry?: { stores?: jest.Mock; quoteViaRegistry?: jest.Mock; ubigeos?: jest.Mock };
 }) {
   const orders = opts?.orders ?? [BASE_ORDER];
+  const queryRawRows = opts?.queryRawRows ?? [];
+  // Fase 3 (T5): fixtures legados (misma data) → par tipado en el harness.
   const prisma = {
-    orderJournal: {
-      findMany: jest.fn().mockResolvedValue(orders),
-    },
+    ...olvaTypedStores({ orders, queryRawRows }),
     $executeRaw: jest.fn().mockResolvedValue(1),
-    $queryRaw: jest.fn().mockResolvedValue(opts?.queryRawRows ?? []),
+    $queryRaw: jest.fn().mockResolvedValue(queryRawRows),
   };
   const audit = opts?.audit ?? { write: jest.fn().mockResolvedValue(null) };
 
@@ -619,7 +620,7 @@ describe('ShippingController — Olva Chrome extension endpoints (S8 / T8a)', ()
     });
 
     it('rutea el rótulo al pedido que corresponde cuando el destinatario no coincide', async () => {
-      const other = { id: '22222222-2222-4222-8222-222222222222', orderNumber: 'TK09-1095' };
+      const other = { id: '22222222-2222-4222-8222-222222222222', orderNumber: 'TK09-1095', customer_phone: '960967892' };
       const { controller, prisma, audit } = makeController({
         orders: [ACTIVE_WITH_PHONE],
         queryRawRows: [other],

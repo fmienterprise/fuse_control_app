@@ -3,10 +3,16 @@ import { NotFoundException } from '@nestjs/common';
 /**
  * Persistencia de las columnas shipping_* de orders_journal.
  *
- * Son columnas AÑADIDAS con SQL plano (ALTER TABLE) — el cliente Prisma no
- * las conoce, por eso la escritura y la lectura de confirmación usan
- * $executeRaw / $queryRaw. Solo se agregan columnas; no se modifica nada
- * existente.
+ * Fase 3 (T5/S2): las LECTURAS de courier/tier salen del modelo tipado
+ * (`order_shipments.carrier` / `quote.bulto`) y se proyectan a la MISMA
+ * forma. Dos lecturas permanecen en el legado a propósito:
+ *  · `loadPersistedGuideState` — conserva `shipping_document_url`, que puede
+ *    guardar `data:`/URL courier irrecoverables (DATA LOSS #1731; el modelo
+ *    tipado solo tiene referencias `shipping-docs/`);
+ *  · `persistGuideRecord` — lectura de vuelta INMEDIATAMENTE después del
+ *    UPDATE en el mismo flujo, ANTES del espejo (mismo motivo que
+ *    prepare/emit-guide). Las escrituras siguen en SQL plano hasta la Fase 4.
+ * Solo se agregan columnas; no se modifica nada existente.
  */
 export interface GuidePersistenceRow {
   shipping_carrier?: string | null;
@@ -41,6 +47,11 @@ interface PrismaLike {
     findMany(args: any): Promise<any[]>;
     findFirst?(args: any): Promise<any | null>;
     findUnique?(args: any): Promise<any | null>;
+  };
+  /** Fase 3: modelo tipado `orders` + satélite `order_shipments`. */
+  order?: {
+    findUnique?(args: any): Promise<any | null>;
+    findMany?(args?: any): Promise<any[]>;
   };
   $executeRaw(...args: any[]): Promise<number>;
   $queryRaw(...args: any[]): Promise<any[]>;
@@ -91,21 +102,26 @@ export async function findOrderInWindow(
 }
 
 /**
- * Courier ya elegido/confirmado del pedido (columna shipping_carrier, la
- * escribe confirm-quote o la emisión). Null cuando nunca se cotizó.
- * Es la fuente de verdad de la resolución T19b de emit-guide/register-guide.
+ * Courier ya elegido/confirmado del pedido (Fase 3: `order_shipments.carrier`
+ * del modelo tipado, cruzado por `salesId`). Es la fuente de verdad de la
+ * resolución T19b de emit-guide/register-guide y se lee ANTES de cualquier
+ * escritura del flujo (el espejo está sincronizado). Sin fila → null.
  */
 export async function loadPersistedCarrier(
   prisma: PrismaLike,
   orderId: string,
 ): Promise<string | null> {
   try {
-    const rows: any[] = await prisma.$queryRaw`
-      SELECT shipping_carrier
-        FROM orders_journal
-       WHERE id = ${orderId}::uuid
-    `;
-    return rows?.[0]?.shipping_carrier ?? null;
+    const journal = await prisma.orderJournal.findFirst({
+      where: { id: orderId },
+      select: { salesId: true },
+    });
+    if (!journal) return null;
+    const typed = await prisma.order?.findUnique({
+      where: { salesId: journal.salesId },
+      select: { shipment: { select: { carrier: true } } },
+    });
+    return typed?.shipment?.carrier ?? null;
   } catch {
     return null;
   }
@@ -149,22 +165,26 @@ export async function loadPersistedGuideState(
 }
 
 /**
- * Tier de bulto COTIZADA del pedido (`quote_bulto`, columna añadida con SQL
- * plano): «Caja XS» / «caja_m» / … Null cuando nunca se cotizó. La emisión
- * usa esa caja (bulto POR ENVÍO, T26); sin tier → el adaptador cae en su
- * constante actual.
+ * Tier de bulto COTIZADA del pedido (Fase 3: `order_shipments.quote.bulto`
+ * del modelo tipado). «Caja XS» / «caja_m» / … Null cuando nunca se cotizó.
+ * La emisión usa esa caja (bulto POR ENVÍO, T26); sin tier → el adaptador
+ * cae en su constante actual. Se lee ANTES de cualquier escritura.
  */
 export async function loadQuoteBulto(
   prisma: PrismaLike,
   orderId: string,
 ): Promise<string | null> {
   try {
-    const rows: any[] = await prisma.$queryRaw`
-      SELECT quote_bulto
-        FROM orders_journal
-       WHERE id = ${orderId}::uuid
-    `;
-    return rows?.[0]?.quote_bulto ?? null;
+    const journal = await prisma.orderJournal.findFirst({
+      where: { id: orderId },
+      select: { salesId: true },
+    });
+    if (!journal) return null;
+    const typed = await prisma.order?.findUnique({
+      where: { salesId: journal.salesId },
+      select: { shipment: { select: { quote: true } } },
+    });
+    return typed?.shipment?.quote?.bulto ?? null;
   } catch {
     return null;
   }

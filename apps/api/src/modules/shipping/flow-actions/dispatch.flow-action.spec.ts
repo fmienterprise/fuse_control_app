@@ -57,6 +57,57 @@ function makePrisma(order: Record<string, any> | null, extra: Record<string, any
       }
       return [];
     }),
+    // Fase 3 (T5): carga de flujo, retención y serial de despacho salen del
+    // modelo tipado reflejando el MISMO estado que la simulación SQL.
+    orderJournal: {
+      findFirst: jest.fn().mockImplementation(() =>
+        Promise.resolve(
+          order
+            ? {
+                id: order.id,
+                orderNumber: order.orderNumber,
+                shopifyOrderId: order.shopifyOrderId ?? null,
+                documentTypeId: order.documentTypeId ?? null,
+                bsaleDocumentId: order.bsaleDocumentId ?? null,
+                salesId: 'SALES-DISPATCH',
+              }
+            : null,
+        ),
+      ),
+      findMany: jest.fn().mockResolvedValue(order ? [order] : []),
+    },
+    order: {
+      findUnique: jest.fn().mockImplementation(async () =>
+        order
+          ? {
+              salesId: 'SALES-DISPATCH',
+              isFraudHeld: false,
+              fraudHoldMeta: null,
+              shipment: {
+                flowState: state.shipping_flow_state,
+                carrier: order.shipping_carrier ?? null,
+                guideNumber: order.shipping_guide_number ?? null,
+                dispatchSerial: state.shipping_dispatch_serial,
+                dispatchRetry: state.shipping_dispatch_retry,
+                preparedBy: order.responsibleName ?? null,
+                preparedAt: order.responsibleAt ?? null,
+                deliveryMode: order.delivery_mode ?? null,
+                destination:
+                  order.customer_address != null
+                    ? { address: order.customer_address, branch: null }
+                    : null,
+                quote: {
+                  bulto: order.quote_bulto ?? null,
+                  zona: order.quote_zona ?? null,
+                  tariffPen: order.quote_tariff_pen ?? null,
+                },
+              },
+            }
+          : null,
+      ),
+      findMany: jest.fn().mockResolvedValue([]),
+    },
+    orderShipment: { findMany: jest.fn().mockResolvedValue([]) },
     $executeRaw: jest.fn(async (strings: TemplateStringsArray, ...args: any[]) => {
       const sql = strings.join('?');
       executedSql.push({ sql, args });

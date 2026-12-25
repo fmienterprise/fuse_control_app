@@ -6,6 +6,8 @@ import {
   SalesOrderJournalStore,
   SalesOrderLineStore,
   SalesOrderObservationStore,
+  SalesOrderShipmentStore,
+  SalesOrderStore,
   SalesVariantMappingStore,
 } from '../application/ports/sales-data.port';
 
@@ -25,6 +27,14 @@ export class PrismaSalesQueriesAdapter implements SalesDataPort {
 
   get orderJournal(): SalesOrderJournalStore {
     return this.prisma.orderJournal as unknown as SalesOrderJournalStore;
+  }
+
+  get order(): SalesOrderStore {
+    return this.prisma.order as unknown as SalesOrderStore;
+  }
+
+  get orderShipment(): SalesOrderShipmentStore {
+    return this.prisma.orderShipment as unknown as SalesOrderShipmentStore;
   }
 
   get orderLine(): SalesOrderLineStore {

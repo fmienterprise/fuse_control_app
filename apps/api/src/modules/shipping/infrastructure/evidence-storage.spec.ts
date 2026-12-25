@@ -141,7 +141,35 @@ describe('ShippingController — evidence upload & download + DeliverStoreFlowAc
         findMany: jest.fn().mockResolvedValue([
           { id: ORDER_ID, orderNumber: ORDER_NUMBER, documentTypeId: 49, bsaleDocumentId: 65930 },
         ]),
+        // Fase 3 (T5): carga de flujo del deliver-store es tipada.
+        findFirst: jest.fn().mockResolvedValue({
+          id: ORDER_ID,
+          orderNumber: ORDER_NUMBER,
+          documentTypeId: 49,
+          bsaleDocumentId: 65930,
+          shopifyOrderId: null,
+          salesId: 'SALES-EVIDENCE',
+        }),
       },
+      order: {
+        findUnique: jest.fn().mockResolvedValue({
+          salesId: 'SALES-EVIDENCE',
+          isFraudHeld: false,
+          fraudHoldMeta: null,
+          shipment: {
+            flowState: 'PREPARED',
+            carrier: 'recojo',
+            guideNumber: null,
+            preparedBy: null,
+            preparedAt: null,
+            deliveryMode: null,
+            destination: null,
+            quote: null,
+          },
+        }),
+        findMany: jest.fn().mockResolvedValue([]),
+      },
+      orderShipment: { findMany: jest.fn().mockResolvedValue([]) },
       deliveryEvidence: {
         count: jest.fn().mockImplementation(async ({ where }: any) => {
           return evidenceRows.filter(

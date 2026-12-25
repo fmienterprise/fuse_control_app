@@ -2,6 +2,7 @@ import { OlvaTrackingPort } from './shipping.controller';
 import {
   makeListShipmentsController,
   makeTrackingControllerWithPrisma,
+  makeTypedPrisma,
 } from './shipping-tracking.harness';
 
 describe('S33 — Órdenes en página 2+ (ej. TK08-1065) en listShipments(?orderNumber=) y trackingForOrder', () => {
@@ -34,11 +35,13 @@ describe('S33 — Órdenes en página 2+ (ej. TK08-1065) en listShipments(?order
   });
 
   it('trackingForOrder encuentra TK08-1065 por orderNumber o bsaleSerialNumber y devuelve eventos Olva', async () => {
-    const prisma = {
-      $queryRaw: jest.fn().mockResolvedValue([
-        { shipping_carrier: 'olva', shipping_guide_number: '3287402-26', shipping_ose_id: null },
-      ]),
-    };
+    // Fase 3: la lectura de tracking es tipada (orders + order_shipments);
+    // el doble expone el par tipado con la MISMA data legada.
+    const prisma = makeTypedPrisma({
+      shipping_carrier: 'olva',
+      shipping_guide_number: '3287402-26',
+      shipping_ose_id: null,
+    });
     const olvaPort: OlvaTrackingPort = {
       trackShipment: jest.fn().mockResolvedValue({
         carrier: 'olva',
@@ -61,8 +64,10 @@ describe('S33 — Órdenes en página 2+ (ej. TK08-1065) en listShipments(?order
 
     const res = await controller.trackingForOrder('TK08-1065');
 
-    const sql = String(prisma.$queryRaw.mock.calls[0][0].join('?'));
-    expect(sql).toContain('bsaleSerialNumber');
+    // Misma garantía que el SQL crudo anterior: la fila se resuelve también
+    // por `bsaleSerialNumber` (no solo por número de pedido).
+    const findFirstArgs = prisma.orderJournal.findFirst.mock.calls[0][0];
+    expect(findFirstArgs.where.OR).toContainEqual({ bsaleSerialNumber: 'TK08-1065' });
     expect(olvaPort.trackShipment).toHaveBeenCalledWith('3287402-26');
     expect(res.available).toBe(true);
     expect(res.guideNumber).toBe('3287402-26');

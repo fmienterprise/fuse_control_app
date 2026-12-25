@@ -5,6 +5,7 @@ import { sumShippingServiceLines } from '../../../domain/shipping-service-totals
 // resuelve el dominio de envíos; el detalle solo lo expone en el DTO.
 import { decideShippingPayment } from '../../../../shipping/domain/free-shipping';
 import { SalesOrderLookupService } from './sales-order-lookup.service';
+import { flowRowFromTypedOrder } from './get-orders.query';
 
 /**
  * `GET /sales/orders/:id` — Detalle individual por UUID o shopifyOrderId,
@@ -25,43 +26,64 @@ export class GetSalesOrderDetailUseCase {
       throw new NotFoundException(`ORDER_NOT_FOUND: no existe la orden ${String(id ?? '').trim()}`);
     }
 
+    // Fase 3 (T5/S2): las columnas add-only salen del modelo tipado
+    // `orders` + `order_shipments` (JSONB destination/quote/fraud_hold_meta),
+    // cruzando por `salesId` (el id de `orders` es un uuid nuevo distinto del
+    // legado). Sin SQL contra columnas invisibles.
     let flowRow: Record<string, any> = {};
-    if (typeof (this.data as any).$queryRaw === 'function') {
+    const data = this.data as any;
+    if (order.salesId && typeof data.order?.findUnique === 'function') {
       try {
-        const rows = await (this.data as any).$queryRaw`
-          SELECT id, shipping_flow_state, shipping_carrier, shipping_guide_number, shipping_dispatch_serial,
-                 shipping_security_code, shipping_shalom_clave, shipping_dispatch_retry,
-                 quote_bulto, quote_zona, quote_tariff_pen,
-                 "responsibleName", "responsibleAt",
-                 fraud_hold, fraud_hold_reason,
-                 customer_address, customer_carrier_hint,
-                 customer_phone, customer_district, customer_province,
-                 sales_channel, seller_name,
-                 delivery_mode, delivery_courier, delivery_branch_id, delivery_branch_name,
-                 delivery_branch_address, delivery_branch_department, delivery_choice_source,
-                 delivery_choice_conflict, delivery_branch_found, delivery_address2_raw, delivery_latitude, delivery_longitude, customer_instagram
+        const typed = await data.order.findUnique({
+          where: { salesId: order.salesId },
+          select: {
+            isFraudHeld: true,
+            fraudHoldMeta: true,
+            customerPhone: true,
+            salesChannel: true,
+            shipment: {
+              select: {
+                flowState: true,
+                deliveryMode: true,
+                carrier: true,
+                guideNumber: true,
+                courierVerificationCode: true,
+                pickupPin: true,
+                dispatchSerial: true,
+                dispatchRetry: true,
+                preparedBy: true,
+                preparedAt: true,
+                destination: true,
+                quote: true,
+              },
+            },
+          },
+        });
+        if (typed) flowRow = flowRowFromTypedOrder(typed);
+      } catch {
+        flowRow = {};
+      }
+    }
+    // §2.1 (par social customer_instagram/seller_name, un solo
+    // customer_social_handle tipado) y §4.1 (branch.found NULL → false) no son
+    // invertibles desde el modelo tipado: esa lectura mínima permanece en el
+    // legado para conservar el DTO byte a byte hasta la Fase 4.
+    if (typeof data.$queryRaw === 'function') {
+      try {
+        const rows = await data.$queryRaw`
+          SELECT seller_name, customer_instagram, delivery_branch_found
             FROM orders_journal
            WHERE id = ${order.id}::uuid
            LIMIT 1
         `;
-        if (Array.isArray(rows) && rows[0]) flowRow = rows[0];
-      } catch {
-        try {
-          const rows = await (this.data as any).$queryRaw`
-            SELECT id, shipping_flow_state, shipping_carrier, shipping_guide_number, shipping_dispatch_serial,
-                   shipping_security_code, shipping_shalom_clave,
-                   quote_bulto, quote_zona, quote_tariff_pen,
-                   "responsibleName", "responsibleAt",
-                   customer_address, customer_carrier_hint,
-                   customer_phone, customer_district, customer_province
-              FROM orders_journal
-             WHERE id = ${order.id}::uuid
-             LIMIT 1
-          `;
-          if (Array.isArray(rows) && rows[0]) flowRow = rows[0];
-        } catch {
-          flowRow = {};
+        const legacy = Array.isArray(rows) ? rows[0] : null;
+        if (legacy) {
+          flowRow.seller_name = legacy.seller_name ?? null;
+          flowRow.customer_instagram = legacy.customer_instagram ?? null;
+          flowRow.delivery_branch_found = legacy.delivery_branch_found ?? null;
         }
+      } catch {
+        // Base sin esas columnas: los campos responden como ausentes (null).
       }
     }
 

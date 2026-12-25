@@ -329,21 +329,13 @@ describe('listShipments — retención por contracargo (fraud_hold, HU-007 CA-5)
     makeBaseOrder(orderNumber, overrides, { shippingServiceVariantId: 453 });
 
   it('el pedido retenido sale RETENIDO con su motivo; el liberado conserva su estado real', async () => {
-    const prisma = {
-      orderJournal: {
-        findMany: jest.fn().mockResolvedValue([makeOrder('#1731'), makeOrder('#1729')]),
-      },
-      $queryRaw: jest.fn((strings: TemplateStringsArray) => {
-        const sql = strings.join(' ');
-        if (sql.includes('fraud_hold')) {
-          return [
-            { id: 'uuid-#1731', fraud_hold: true, fraud_hold_reason: 'Contracargo confirmado' },
-          ];
-        }
-        return [];
-      }),
-      $executeRaw: jest.fn().mockResolvedValue(1),
-    } as any;
+    // Fase 3: la retención sale del modelo tipado (`orders.isFraudHeld` +
+    // `fraud_hold_meta`), con la MISMA data que el fixture legado anterior.
+    const prisma = makePrisma([makeOrder('#1731'), makeOrder('#1729')], {
+      fraudHold: [
+        { id: 'uuid-#1731', fraud_hold: true, fraud_hold_reason: 'Contracargo confirmado' },
+      ],
+    });
     const source = { getDestinations: jest.fn().mockResolvedValue({}) };
     const service = new ShipmentMapperService(prisma, source as any);
 

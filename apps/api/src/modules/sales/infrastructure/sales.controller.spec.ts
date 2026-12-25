@@ -76,15 +76,24 @@ describe('SalesController.getOrders — fusión de columnas de flujo (T15/T17)',
     orderNumber: '#1727',
     state: 'COMPLETED',
     lines: [],
+    salesId: 'SHOPIFY-1727',
   };
 
-  const makePrisma = (flowRows: any[]) => {
+  /**
+   * Fase 3 (T5): doble del modelo tipado `orders` + `order_shipments` con la
+   * MISMA data que el fixture legado anterior, más la lectura mínima del
+   * legado que conserva el par social §2.1 y branch.found §4.1.
+   */
+  const makePrisma = (typedOrders: any[], legacySocialRows: any[] = []) => {
     const prisma: any = {
       orderJournal: {
         findMany: jest.fn().mockResolvedValue([orderRow]),
         count: jest.fn().mockResolvedValue(1),
       },
-      $queryRaw: jest.fn().mockResolvedValue(flowRows),
+      order: {
+        findMany: jest.fn().mockResolvedValue(typedOrders),
+      },
+      $queryRaw: jest.fn().mockResolvedValue(legacySocialRows),
     };
     return prisma;
   };
@@ -93,30 +102,49 @@ describe('SalesController.getOrders — fusión de columnas de flujo (T15/T17)',
     buildController(prisma, {} as any, {} as any, {} as any);
 
   it('fusiona shipping_guide_number y shipping_security_code (guía y PIN reales)', async () => {
-    const prisma = makePrisma([
-      {
-        id: 'uuid-1727',
-        shipping_flow_state: 'DISPATCHED',
-        shipping_carrier: 'olva',
-        shipping_guide_number: '46003610-26',
-        shipping_dispatch_serial: 'DC01-5158',
-        shipping_security_code: '4821',
-        shipping_shalom_clave: '9042',
-        quote_bulto: 'caja_xs',
-        quote_zona: 'lima',
-        quote_tariff_pen: 'S/ 13.00 – 16.00',
-        responsibleName: 'María Quispe',
-        responsibleAt: new Date('2026-11-22T05:00:00Z'),
-        fraud_hold: true,
-        fraud_hold_reason: 'Contracargo confirmado',
-        customer_address: 'Urbanización Manzanilla Block F9, Cercado de Lima, Lima',
-        customer_phone: '987654321',
-        customer_district: 'Cercado de Lima',
-        customer_province: 'Lima',
-        sales_channel: 'WhatsApp',
-        seller_name: 'samir',
-      },
-    ]);
+    const prisma = makePrisma(
+      [
+        {
+          salesId: 'SHOPIFY-1727',
+          isFraudHeld: true,
+          fraudHoldMeta: {
+            reason: 'Contracargo confirmado',
+            heldBy: null,
+            heldAt: null,
+            releasedBy: null,
+            releasedAt: null,
+          },
+          customerPhone: '987654321',
+          salesChannel: 'WhatsApp',
+          shipment: {
+            flowState: 'DISPATCHED',
+            deliveryMode: null,
+            carrier: 'olva',
+            guideNumber: '46003610-26',
+            courierVerificationCode: '4821',
+            pickupPin: '9042',
+            dispatchSerial: 'DC01-5158',
+            dispatchRetry: null,
+            preparedBy: 'María Quispe',
+            preparedAt: new Date('2026-11-22T05:00:00Z'),
+            destination: {
+              address: 'Urbanización Manzanilla Block F9, Cercado de Lima, Lima',
+              district: 'Cercado de Lima',
+              province: 'Lima',
+            },
+            quote: { bulto: 'caja_xs', zona: 'lima', tariffPen: 'S/ 13.00 – 16.00' },
+          },
+        },
+      ],
+      [
+        {
+          id: 'uuid-1727',
+          seller_name: 'samir',
+          customer_instagram: null,
+          delivery_branch_found: null,
+        },
+      ],
+    );
 
     const res = await build(prisma).getOrders();
 
@@ -1875,29 +1903,40 @@ describe('SalesController.getOrders — S8 date range filter (America/Lima)', ()
 
 describe('SalesController.getOrders — extended sales search', () => {
   it('searches dispatch/contact columns and numeric BSale document IDs', async () => {
-    const findMany = jest.fn().mockResolvedValue([]);
-    const queryRaw = jest
-      .fn()
-      .mockResolvedValueOnce([{ id: 'raw-guide-match' }])
-      .mockResolvedValue([]);
+    // Fase 3: la búsqueda sale del modelo tipado y el puente salesId → id
+    // legado usa orderJournal.findMany (por eso el mock despacha por where).
+    const findMany = jest.fn().mockImplementation((args: any) =>
+      Promise.resolve(
+        args?.where?.salesId
+          ? [{ id: 'raw-guide-match', salesId: 'S-RAW' }]
+          : [],
+      ),
+    );
     const prisma: any = {
       orderJournal: {
         findMany,
         count: jest.fn().mockResolvedValue(0),
       },
-      $queryRaw: queryRaw,
+      orderShipment: {
+        findMany: jest.fn().mockResolvedValue([{ order: { salesId: 'S-RAW' } }]),
+      },
+      order: {
+        findMany: jest.fn().mockResolvedValue([]),
+      },
+      $queryRaw: jest.fn().mockResolvedValue([]),
     };
     const controller = buildController(prisma, {} as any, {} as any, {} as any);
+    const mainWhere = () =>
+      findMany.mock.calls.find((call: any[]) => call[0]?.where?.OR)?.[0]?.where;
 
     await controller.getOrders('ALL', 'DC01-5125');
-    const guideWhere = findMany.mock.calls[0][0].where;
+    const guideWhere = mainWhere();
     expect(guideWhere.OR).toContainEqual({ id: { in: ['raw-guide-match'] } });
     expect(guideWhere.OR).toContainEqual({ bsaleSerialNumber: { contains: 'DC01-5125', mode: 'insensitive' } });
 
     findMany.mockClear();
-    queryRaw.mockClear();
     await controller.getOrders('ALL', '18075');
-    const idWhere = findMany.mock.calls[0][0].where;
+    const idWhere = mainWhere();
     expect(idWhere.OR).toContainEqual({ bsaleDocumentId: 18075 });
   });
 
@@ -1935,6 +1974,7 @@ describe('SalesController.getOrderById — T17 detalle individual + shippingShal
     customerDniRuc: '72471355',
     customerName: 'María Fernanda Ríos',
     lines: [],
+    salesId: 'SHOPIFY-6190482199',
   };
 
   it('devuelve el detalle del pedido con shippingShalomClave y shalomClave desde SQL', async () => {
@@ -1942,21 +1982,40 @@ describe('SalesController.getOrderById — T17 detalle individual + shippingShal
       orderJournal: {
         findFirst: jest.fn().mockResolvedValue(orderRow),
       },
+      // Fase 3: mismo dato que el fixture legado anterior, en el modelo tipado.
+      order: {
+        findUnique: jest.fn().mockResolvedValue({
+          salesId: 'SHOPIFY-6190482199',
+          isFraudHeld: false,
+          fraudHoldMeta: null,
+          customerPhone: '987654321',
+          salesChannel: 'Instagram',
+          shipment: {
+            flowState: 'EMITTED_GUIDE',
+            deliveryMode: null,
+            carrier: 'shalom',
+            guideNumber: '106612405',
+            courierVerificationCode: 'PTT7',
+            pickupPin: '4821',
+            dispatchSerial: null,
+            dispatchRetry: null,
+            preparedBy: null,
+            preparedAt: null,
+            destination: {
+              address: 'Av. Los Olivos 123',
+              district: 'Los Olivos',
+              province: 'Lima',
+            },
+            quote: null,
+          },
+        }),
+      },
+      // Par social §2.1 + branch.found §4.1: lectura mínima que sigue en el legado.
       $queryRaw: jest.fn().mockResolvedValue([
         {
-          id: orderRow.id,
-          shipping_flow_state: 'EMITTED_GUIDE',
-          shipping_carrier: 'shalom',
-          shipping_guide_number: '106612405',
-          shipping_dispatch_serial: null,
-          shipping_security_code: 'PTT7',
-          shipping_shalom_clave: '4821',
-          customer_phone: '987654321',
-          customer_address: 'Av. Los Olivos 123',
-          customer_district: 'Los Olivos',
-          customer_province: 'Lima',
-          sales_channel: 'Instagram',
           seller_name: '@samir.fuse',
+          customer_instagram: null,
+          delivery_branch_found: null,
         },
       ]),
     };

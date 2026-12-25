@@ -36,7 +36,7 @@ function matchesWhere(row: any, where: any): boolean {
 }
 
 export function makeOrder(overrides: Record<string, any> = {}): Record<string, any> {
-  return {
+  const order: Record<string, any> = {
     id: 'order-1',
     orderNumber: '#1801',
     documentTypeId: 50,
@@ -58,6 +58,8 @@ export function makeOrder(overrides: Record<string, any> = {}): Record<string, a
     ],
     ...overrides,
   };
+  // Fase 3 (T5): llave de puente orders_journal → modelo tipado.
+  return { ...order, salesId: `SALES-${order.id}` };
 }
 
 export function makeShipping(overrides: Record<string, any> = {}) {
@@ -103,10 +105,89 @@ export function makeHarness({
       String(order.state ?? '').toUpperCase(),
     );
 
+  /** Fase 3: estado tipado `order_shipments` derivado del MISMO estado del doble. */
+  const shipmentState = (order: any) => ({
+    flowState: flows.get(order.id) ?? null,
+    guideNumber: guideNumbers.get(order.id) ?? order.shipping_guide_number ?? null,
+    dispatchSerial: guides.get(order.id) ?? order.shipping_dispatch_serial ?? null,
+    dispatchRetry: retryFlags.has(order.id)
+      ? retryFlags.get(order.id)
+      : order.shipping_dispatch_retry ?? null,
+    deliveryMode: order.delivery_mode ?? null,
+    destination:
+      order.customer_address !== null && order.customer_address !== undefined
+        ? { address: order.customer_address }
+        : null,
+  });
+
+  /** Filtro tipo Prisma sobre `orderJournal.findMany` (fiel al WHERE del SQL). */
+  const matchesJournalWhere = (order: any, where: any): boolean => {
+    if (!where) return true;
+    if (where.AND && !where.AND.every((clause: any) => matchesJournalWhere(order, clause))) {
+      return false;
+    }
+    if (where.OR && !where.OR.some((clause: any) => matchesJournalWhere(order, clause))) {
+      return false;
+    }
+    if (where.id?.in && !where.id.in.includes(order.id)) return false;
+    if (where.id?.not && order.id === where.id.not) return false;
+    if (where.salesId?.in && !where.salesId.in.includes(order.salesId)) return false;
+    if (
+      where.documentTypeId?.in &&
+      !where.documentTypeId.in.includes(Number(order.documentTypeId))
+    ) {
+      return false;
+    }
+    if (where.bsaleDocumentId?.not === null && (order.bsaleDocumentId ?? null) === null) {
+      return false;
+    }
+    if (where.state?.not !== undefined && String(order.state) === where.state.not) return false;
+    if (where.state?.notIn && where.state.notIn.includes(String(order.state))) return false;
+    if (where.errorCode !== undefined) {
+      const filter = where.errorCode;
+      // COALESCE(errorCode,'') <> … (el doble histórico sobre-incluía NULLs).
+      if (filter === null) {
+        if ((order.errorCode ?? null) !== null) return false;
+      } else if (filter?.not !== undefined && (order.errorCode ?? '') === filter.not) {
+        return false;
+      }
+    }
+    return true;
+  };
+
   const store: any = {
     orderJournal: {
       findUnique: jest.fn(({ where }: any) => orders.find((order) => order.id === where.id) ?? null),
-      findMany: jest.fn(() => orders),
+      findMany: jest.fn((args: any) =>
+        (orders as any[]).filter((order) => matchesJournalWhere(order, args?.where)),
+      ),
+    },
+    // Fase 3 (T5): modelo tipado `orders` + `order_shipments` (lecturas de flujo).
+    order: {
+      findMany: jest.fn((args: any) =>
+        (orders as any[])
+          .filter((order: any) => {
+            if (args?.where?.salesId?.in && !args.where.salesId.in.includes(order.salesId)) {
+              return false;
+            }
+            if (args?.where?.shipment?.dispatchSerial !== undefined) {
+              return (
+                shipmentState(order).dispatchSerial === args.where.shipment.dispatchSerial
+              );
+            }
+            return true;
+          })
+          .map((order: any) => ({
+            salesId: order.salesId,
+            shipment: shipmentState(order),
+          })),
+      ),
+      findUnique: jest.fn((args: any) => {
+        if (!args?.where?.salesId) return null;
+        const order = (orders as any[]).find((candidate) => candidate.salesId === args.where.salesId);
+        if (!order) return null;
+        return { salesId: order.salesId, shipment: shipmentState(order) };
+      }),
     },
     auditLog: {
       findMany: jest.fn(({ where }: any) => audits.filter((row) => matchesWhere(row, where))),

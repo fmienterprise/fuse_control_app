@@ -90,6 +90,7 @@ describe('ShipmentMapperService — S4 Olva origin display (OLVA LIMA (Independe
   it('uses persisted BSale AGENCIA hint over shippingServiceVariantId 454', async () => {
     const orders = [{
       id: 'ord-agency-1',
+      salesId: 'SALES-#1729',
       orderNumber: '#1729',
       state: 'COMPLETED',
       documentTypeId: 50,
@@ -102,13 +103,27 @@ describe('ShipmentMapperService — S4 Olva origin display (OLVA LIMA (Independe
     }];
     const prismaMock = {
       orderJournal: { findMany: jest.fn().mockResolvedValue(orders) },
-      $queryRaw: jest.fn((...args: any[]) => {
-        const sql = String(args[0]);
-        if (sql.includes('customer_carrier_hint')) {
-          return [{ id: 'ord-agency-1', customer_carrier_hint: 'OLVA DELIVERY' }];
-        }
-        return [];
-      }),
+      // Fase 3: mismo dato que el fixture legado (hint AGREGADO), en el modelo tipado.
+      order: {
+        findMany: jest.fn().mockResolvedValue([
+          {
+            salesId: 'SALES-#1729',
+            isFraudHeld: false,
+            fraudHoldMeta: null,
+            customerPhone: null,
+            shipment: {
+              flowState: null,
+              carrier: null,
+              guideNumber: null,
+              courierVerificationCode: null,
+              pickupPin: null,
+              destination: null,
+              quote: { carrierHint: 'OLVA DELIVERY' },
+            },
+          },
+        ]),
+      },
+      $queryRaw: jest.fn().mockResolvedValue([]),
     } as any;
 
     const service = new ShipmentMapperService(prismaMock);
@@ -121,6 +136,7 @@ describe('ShipmentMapperService — S4 Olva origin display (OLVA LIMA (Independe
   it('S33: listShipments usa take: 200 por defecto y listShipments(orderNumber) encuentra órdenes fuera de la ventana (ej. TK08-1065)', async () => {
     const page2Order = {
       id: 'ord-tk08-1065',
+      salesId: 'SALES-TK08-1065',
       orderNumber: 'TK08-1065',
       bsaleSerialNumber: 'TK08-1065',
       source: 'BSALE',
@@ -138,21 +154,27 @@ describe('ShipmentMapperService — S4 Olva origin display (OLVA LIMA (Independe
         findMany: jest.fn().mockResolvedValue([]),
         findFirst: jest.fn().mockResolvedValueOnce(page2Order),
       },
-      $queryRaw: jest.fn((...args: any[]) => {
-        const sql = String(args[0]);
-        if (sql.includes('shipping_guide_number')) {
-          return [
-            {
-              id: 'ord-tk08-1065',
-              shipping_carrier: 'olva',
-              shipping_guide_number: '3287402-26',
-              shipping_security_code: null,
-              shipping_flow_state: 'GUIDE_EMITTED',
+      // Fase 3: la guía real sale del modelo tipado (misma data del fixture legado).
+      order: {
+        findMany: jest.fn().mockResolvedValue([
+          {
+            salesId: 'SALES-TK08-1065',
+            isFraudHeld: false,
+            fraudHoldMeta: null,
+            customerPhone: null,
+            shipment: {
+              flowState: 'GUIDE_EMITTED',
+              carrier: 'olva',
+              guideNumber: '3287402-26',
+              courierVerificationCode: null,
+              pickupPin: null,
+              destination: null,
+              quote: null,
             },
-          ];
-        }
-        return [];
-      }),
+          },
+        ]),
+      },
+      $queryRaw: jest.fn().mockResolvedValue([]),
     } as any;
 
     const service = new ShipmentMapperService(prismaMock);
@@ -216,6 +238,7 @@ describe('ShipmentMapperService — S4 Olva origin display (OLVA LIMA (Independe
       const orders = [
         {
           id: 'ord-s34-shalom',
+          salesId: 'SALES-#1810',
           orderNumber: '#1810',
           state: 'COMPLETED',
           documentTypeId: 50,
@@ -228,6 +251,7 @@ describe('ShipmentMapperService — S4 Olva origin display (OLVA LIMA (Independe
         },
         {
           id: 'ord-s34-olva',
+          salesId: 'SALES-#1811',
           orderNumber: '#1811',
           state: 'COMPLETED',
           documentTypeId: 50,
@@ -241,28 +265,50 @@ describe('ShipmentMapperService — S4 Olva origin display (OLVA LIMA (Independe
       ];
       const prismaMock = {
         orderJournal: { findMany: jest.fn().mockResolvedValue(orders) },
-        $queryRaw: jest.fn((...args: any[]) => {
-          const sql = String(args[0]);
-          if (sql.includes('customer_carrier_hint')) {
-            return [
-              {
-                id: 'ord-s34-shalom',
-                customer_address: rawHint,
-                customer_district: 'Wanchaq',
-                customer_phone: '987654321',
-                customer_carrier_hint: rawHint,
+        // Fase 3: contacto/dirección persistido en el modelo tipado (misma data).
+        order: {
+          findMany: jest.fn().mockResolvedValue([
+            {
+              salesId: 'SALES-#1810',
+              isFraudHeld: false,
+              fraudHoldMeta: null,
+              customerPhone: '987654321',
+              shipment: {
+                flowState: null,
+                carrier: null,
+                guideNumber: null,
+                courierVerificationCode: null,
+                pickupPin: null,
+                destination: {
+                  address: rawHint,
+                  district: 'Wanchaq',
+                  province: null,
+                },
+                quote: { carrierHint: rawHint },
               },
-              {
-                id: 'ord-s34-olva',
-                customer_address: 'Av. Petit Thouars 2200 OLVA',
-                customer_district: 'Lince',
-                customer_phone: '912345678',
-                customer_carrier_hint: null,
+            },
+            {
+              salesId: 'SALES-#1811',
+              isFraudHeld: false,
+              fraudHoldMeta: null,
+              customerPhone: '912345678',
+              shipment: {
+                flowState: null,
+                carrier: null,
+                guideNumber: null,
+                courierVerificationCode: null,
+                pickupPin: null,
+                destination: {
+                  address: 'Av. Petit Thouars 2200 OLVA',
+                  district: 'Lince',
+                  province: null,
+                },
+                quote: { carrierHint: null },
               },
-            ];
-          }
-          return [];
-        }),
+            },
+          ]),
+        },
+        $queryRaw: jest.fn().mockResolvedValue([]),
       } as any;
 
       const service = new ShipmentMapperService(prismaMock);
@@ -394,6 +440,7 @@ describe('ShipmentMapperService — S4 Olva origin display (OLVA LIMA (Independe
           findMany: jest.fn().mockResolvedValue([
             {
               id: 'ord-tk05-2009',
+              salesId: 'SALES-TK05-2009',
               orderNumber: 'TK05-2009',
               source: 'BSALE',
               channel: 'REDES',
@@ -408,21 +455,31 @@ describe('ShipmentMapperService — S4 Olva origin display (OLVA LIMA (Independe
             },
           ]),
         },
-        $queryRaw: jest.fn((...args: any[]) => {
-          const sql = String(args[0]);
-          if (sql.includes('customer_carrier_hint')) {
-            return [
-              {
-                id: 'ord-tk05-2009',
-                customer_address: 'Av. Arias Aragüez N.° 836',
-                customer_district: 'Tacna, Tacna',
-                customer_phone: '913318373',
-                customer_carrier_hint: 'SHALOM',
+        $queryRaw: jest.fn().mockResolvedValue([]),
+        // Fase 3: contacto/hint persistido en el modelo tipado (misma data).
+        order: {
+          findMany: jest.fn().mockResolvedValue([
+            {
+              salesId: 'SALES-TK05-2009',
+              isFraudHeld: false,
+              fraudHoldMeta: null,
+              customerPhone: '913318373',
+              shipment: {
+                flowState: null,
+                carrier: null,
+                guideNumber: null,
+                courierVerificationCode: null,
+                pickupPin: null,
+                destination: {
+                  address: 'Av. Arias Aragüez N.° 836',
+                  district: 'Tacna, Tacna',
+                  province: null,
+                },
+                quote: { carrierHint: 'SHALOM' },
               },
-            ];
-          }
-          return [];
-        }),
+            },
+          ]),
+        },
       } as any;
 
       const service = new ShipmentMapperService(prismaMock);
@@ -439,6 +496,7 @@ describe('ShipmentMapperService — S4 Olva origin display (OLVA LIMA (Independe
           findMany: jest.fn().mockResolvedValue([
             {
               id: 'ord-tk08-1083',
+              salesId: 'SALES-#1772',
               orderNumber: '#1772',
               source: 'SHOPIFY',
               channel: 'WEB',
@@ -453,22 +511,31 @@ describe('ShipmentMapperService — S4 Olva origin display (OLVA LIMA (Independe
             },
           ]),
         },
-        $queryRaw: jest.fn((...args: any[]) => {
-          const sql = String(args[0]);
-          if (sql.includes('customer_carrier_hint')) {
-            return [
-              {
-                id: 'ord-tk08-1083',
-                customer_address: 'Real Plaza Santa Clara olva oficina',
-                customer_district: 'Ate',
-                customer_province: 'Lima',
-                customer_phone: '+51949167087',
-                customer_carrier_hint: null,
+        $queryRaw: jest.fn().mockResolvedValue([]),
+        // Fase 3: contacto persistido en FUSE en el modelo tipado (misma data).
+        order: {
+          findMany: jest.fn().mockResolvedValue([
+            {
+              salesId: 'SALES-#1772',
+              isFraudHeld: false,
+              fraudHoldMeta: null,
+              customerPhone: '+51949167087',
+              shipment: {
+                flowState: null,
+                carrier: null,
+                guideNumber: null,
+                courierVerificationCode: null,
+                pickupPin: null,
+                destination: {
+                  address: 'Real Plaza Santa Clara olva oficina',
+                  district: 'Ate',
+                  province: 'Lima',
+                },
+                quote: { carrierHint: null },
               },
-            ];
-          }
-          return [];
-        }),
+            },
+          ]),
+        },
       } as any;
 
       const destinationsProvider = {

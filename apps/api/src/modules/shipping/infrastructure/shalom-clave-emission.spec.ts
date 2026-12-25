@@ -29,7 +29,25 @@ describe('T29 (S25) — Clave Shalom obligatoria de 4 dígitos separada del Cód
   it('EmitGuideFlowAction rechaza Shalom sin shalomClave (nunca deriva del DNI) y persiste shalomClave separado de securityCode', async () => {
     const order = makeOrder();
     const prisma: any = {
-      orderJournal: { findMany: jest.fn().mockResolvedValue([order]) },
+      orderJournal: {
+        findMany: jest.fn().mockResolvedValue([order]),
+        // Fase 3 (T5): puente legacy → tipado para courier/tier/retención.
+        findFirst: jest.fn().mockResolvedValue({
+          id: order.id,
+          salesId: `SALES-${order.id}`,
+          orderNumber: order.orderNumber,
+        }),
+      },
+      order: {
+        findUnique: jest.fn().mockResolvedValue({
+          salesId: `SALES-${order.id}`,
+          isFraudHeld: false,
+          fraudHoldMeta: null,
+          shipment: { carrier: null, guideNumber: null, quote: null, destination: null },
+        }),
+        findMany: jest.fn().mockResolvedValue([]),
+      },
+      orderShipment: { findMany: jest.fn().mockResolvedValue([]) },
       $queryRaw: jest.fn(async (strings: TemplateStringsArray) => {
         const sql = strings.join('?');
         if (sql.includes('fraud_hold')) return [{ fraud_hold: false }];
@@ -93,7 +111,25 @@ describe('T29 (S25) — Clave Shalom obligatoria de 4 dígitos separada del Cód
     const olvaOrder = makeOrder({ id: '00000000-0000-0000-0000-000000001727', orderNumber: '#1727', shippingServiceVariantId: 453 });
     const makeRegPrisma = (order: any) => {
       const prisma: any = {
-        orderJournal: { findMany: jest.fn().mockResolvedValue([order]) },
+        orderJournal: {
+          findMany: jest.fn().mockResolvedValue([order]),
+          // Fase 3 (T5): puente legacy → tipado para courier/tier/retención.
+          findFirst: jest.fn().mockResolvedValue({
+            id: order.id,
+            salesId: `SALES-${order.id}`,
+            orderNumber: order.orderNumber,
+          }),
+        },
+        order: {
+          findUnique: jest.fn().mockResolvedValue({
+            salesId: `SALES-${order.id}`,
+            isFraudHeld: false,
+            fraudHoldMeta: null,
+            shipment: { carrier: null, guideNumber: null, quote: null, destination: null },
+          }),
+          findMany: jest.fn().mockResolvedValue([]),
+        },
+        orderShipment: { findMany: jest.fn().mockResolvedValue([]) },
         $queryRaw: jest.fn(async (strings: TemplateStringsArray) => {
           const sql = strings.join('?');
           if (sql.includes('fraud_hold')) return [{ fraud_hold: false }];

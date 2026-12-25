@@ -8,12 +8,16 @@ import { PrismaSalesQueriesAdapter } from './prisma-sales-queries.adapter';
 describe('PrismaSalesQueriesAdapter — passthrough del puerto de datos', () => {
   const makePrisma = () => {
     const orderJournal = { findMany: jest.fn(), update: jest.fn() };
+    const order = { findMany: jest.fn(), findUnique: jest.fn() };
+    const orderShipment = { findMany: jest.fn(), findFirst: jest.fn() };
     const orderLine = { create: jest.fn(), deleteMany: jest.fn() };
     const orderObservation = { create: jest.fn() };
     const variantMapping = { findMany: jest.fn() };
     const auditLog = { create: jest.fn() };
     const prisma: any = {
       orderJournal,
+      order,
+      orderShipment,
       orderLine,
       orderObservation,
       variantMapping,
@@ -22,15 +26,34 @@ describe('PrismaSalesQueriesAdapter — passthrough del puerto de datos', () => 
       $executeRaw: jest.fn().mockResolvedValue(1),
       $transaction: jest.fn().mockResolvedValue(['done']),
     };
-    return { prisma, orderJournal, orderLine, orderObservation, variantMapping, auditLog };
+    return {
+      prisma,
+      orderJournal,
+      order,
+      orderShipment,
+      orderLine,
+      orderObservation,
+      variantMapping,
+      auditLog,
+    };
   };
 
   it('expone los mismos delegados de Prisma sin envolverlos', () => {
-    const { prisma, orderJournal, orderLine, orderObservation, variantMapping, auditLog } =
-      makePrisma();
+    const {
+      prisma,
+      orderJournal,
+      order,
+      orderShipment,
+      orderLine,
+      orderObservation,
+      variantMapping,
+      auditLog,
+    } = makePrisma();
     const adapter = new PrismaSalesQueriesAdapter(prisma);
 
     expect(adapter.orderJournal).toBe(orderJournal);
+    expect(adapter.order).toBe(order);
+    expect(adapter.orderShipment).toBe(orderShipment);
     expect(adapter.orderLine).toBe(orderLine);
     expect(adapter.orderObservation).toBe(orderObservation);
     expect(adapter.variantMapping).toBe(variantMapping);

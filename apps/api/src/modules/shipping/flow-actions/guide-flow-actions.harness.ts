@@ -27,6 +27,7 @@ export const clearSenderEnv = (): void => {
 
 export const makeOrder = (orderNumber: string, overrides: any = {}) => ({
   id: `uuid-${orderNumber}`,
+  salesId: `SALES-${orderNumber}`,
   orderNumber,
   state: 'COMPLETED',
   documentTypeId: 50,
@@ -46,9 +47,64 @@ export const buildOrders = () => [
   makeOrder('#1727'),
 ];
 
+/**
+ * Mapa §4.2 (mismo criterio que dual-write-orders.service) para el par
+ * tipado courierVerificationCode/pickupPin.
+ */
+const forwardCodes = (security: any, clave: any, carrier: any) => {
+  const s = security === null || security === undefined || security === '' ? null : String(security);
+  const c = clave === null || clave === undefined || clave === '' ? null : String(clave);
+  if (s === null) return { courierVerificationCode: null, pickupPin: c };
+  if (carrier === 'shalom' || c !== null) return { courierVerificationCode: s, pickupPin: c };
+  if (/^[0-9]{4}$/.test(s)) return { courierVerificationCode: null, pickupPin: s };
+  return { courierVerificationCode: s, pickupPin: null };
+};
+
 export const makePrisma = (orders: any[]) => {
   const prisma: any = {
-    orderJournal: { findMany: jest.fn().mockResolvedValue(orders) },
+    orderJournal: {
+      findMany: jest.fn().mockResolvedValue(orders),
+      // Fase 3 (T5): puente legacy → tipado para las lecturas de flujo
+      // (courier/tier/retención), con el MISMO estado que la simulación SQL.
+      // El fallback de findOrderInWindow sigue resolviendo por orderNumber /
+      // bsaleSerialNumber contra la ventana (y #9999 → null → NotFound).
+      findFirst: jest.fn().mockImplementation((args: any) => {
+        const where = args?.where ?? {};
+        const match = orders.find(
+          (order: any) =>
+            (where.id !== undefined && order?.id === where.id) ||
+            (where.orderNumber !== undefined && order?.orderNumber === where.orderNumber) ||
+            (where.bsaleSerialNumber !== undefined &&
+              order?.bsaleSerialNumber === where.bsaleSerialNumber),
+        );
+        return Promise.resolve(
+          match ? { ...match, salesId: match.salesId ?? `SALES-${match.orderNumber}` } : null,
+        );
+      }),
+    },
+    order: {
+      findUnique: jest.fn().mockImplementation(async () => {
+        const upd = prisma.$executeRaw.mock.calls[prisma.$executeRaw.mock.calls.length - 1];
+        if (!upd) return null;
+        const carrier = upd[1] ?? null;
+        const codes = forwardCodes(upd[3] ?? null, upd[4] ?? null, carrier);
+        return {
+          salesId: 'SALES-ECHO',
+          isFraudHeld: false,
+          fraudHoldMeta: null,
+          shipment: {
+            flowState: null,
+            carrier,
+            guideNumber: upd[2] ?? null,
+            ...codes,
+            quote: null,
+            destination: null,
+          },
+        };
+      }),
+      findMany: jest.fn().mockResolvedValue([]),
+    },
+    orderShipment: { findMany: jest.fn().mockResolvedValue([]) },
     $executeRaw: jest.fn().mockResolvedValue(1),
     $queryRaw: jest.fn(),
   };
@@ -90,7 +146,40 @@ export const makeStatefulPrisma = (orders: any[], initial: Record<string, unknow
     ...initial,
   };
   const prisma: any = {
-    orderJournal: { findMany: jest.fn().mockResolvedValue(orders) },
+    orderJournal: {
+      findMany: jest.fn().mockResolvedValue(orders),
+      findFirst: jest.fn().mockImplementation(() =>
+        Promise.resolve({ id: 'uuid-stateful', salesId: 'SALES-STATE', orderNumber: '#state' }),
+      ),
+    },
+    order: {
+      // Fase 3: la lectura tipada refleja el MISMO estado que el $queryRaw
+      // anterior (la fila que el UPDATE persistió).
+      findUnique: jest.fn().mockImplementation(async () => {
+        const codes = forwardCodes(
+          row.shipping_security_code,
+          row.shipping_shalom_clave,
+          row.shipping_carrier,
+        );
+        return {
+          salesId: 'SALES-STATE',
+          isFraudHeld: false,
+          fraudHoldMeta: null,
+          shipment: {
+            flowState: null,
+            carrier: row.shipping_carrier,
+            guideNumber: row.shipping_guide_number,
+            ...codes,
+            quote: null,
+            destination: null,
+            courierOseId: row.shipping_ose_id ?? null,
+            emittedAt: row.shipping_emitted_at ?? null,
+          },
+        };
+      }),
+      findMany: jest.fn().mockResolvedValue([]),
+    },
+    orderShipment: { findMany: jest.fn().mockResolvedValue([]) },
     // persistGuideRecord → [carrier, guide, security, shalomClave, document, source, oseId, orderId]
     $executeRaw: jest.fn(async (_tpl: unknown, ...values: any[]) => {
       [

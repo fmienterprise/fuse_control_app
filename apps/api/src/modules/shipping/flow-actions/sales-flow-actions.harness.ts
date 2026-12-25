@@ -58,16 +58,85 @@ export const makeOrder = (overrides: FlowOrderOverrides = {}) => ({
 });
 
 /**
+ * Fase 3 (T5): convierte la fixture legada de flujo (MISMA data) al par
+ * tipado `orders` + `order_shipments` que las lecturas del flujo hacen ahora
+ * (`loadSalesFlowOrder`, `loadFraudHold`, `loadPersistedCarrier`,
+ * `loadQuoteBulto`), cruzado por `salesId`.
+ */
+export const typedFromFlowOrder = (order: any) => ({
+  salesId: 'SALES-FLOW',
+  customerPhone: order?.customer_phone ?? null,
+  isFraudHeld: order?.fraud_hold === true,
+  fraudHoldMeta: order?.fraud_hold_reason ? { reason: order.fraud_hold_reason } : null,
+  shipment: {
+    flowState: order?.shipping_flow_state ?? null,
+    carrier: order?.shipping_carrier ?? null,
+    guideNumber: order?.shipping_guide_number ?? null,
+    courierVerificationCode: null,
+    pickupPin: null,
+    dispatchSerial: order?.shipping_dispatch_serial ?? null,
+    dispatchRetry: order?.shipping_dispatch_retry ?? null,
+    preparedBy: order?.responsibleName ?? null,
+    preparedAt: order?.responsibleAt ?? null,
+    deliveryMode: order?.delivery_mode ?? null,
+    destination:
+      order?.customer_address != null || order?.customer_district != null
+        ? {
+            address: order?.customer_address ?? null,
+            district: order?.customer_district ?? null,
+            province: order?.customer_province ?? null,
+            branch: null,
+          }
+        : null,
+    quote: {
+      bulto: order?.quote_bulto ?? null,
+      zona: order?.quote_zona ?? null,
+      tariffPen: order?.quote_tariff_pen ?? null,
+    },
+    emittedAt: null,
+    courierOseId: null,
+    trackingSnapshot: null,
+  },
+});
+
+/**
  * Prisma simulado con la misma forma que guide-flow-actions.spec:
  *  - $queryRaw con SELECT … FROM orders_journal WHERE id → carga del pedido
  *  - $executeRaw  → UPDATE (se registra la sentencia para aserciones)
  *  - $queryRaw con SELECT de lectura → devuelve lo que el UPDATE persistió
+ *
+ * Fase 3: las lecturas de flujo/retención son tipadas (orders +
+ * order_shipments) y se alimentan de la MISMA fixture legada.
  */
 export const makePrisma = (order: ReturnType<typeof makeOrder> | null) => {
   const prisma: any = {
     $executeRaw: jest.fn().mockResolvedValue(1),
     $queryRaw: jest.fn(),
-    orderJournal: { findUnique: jest.fn(), findMany: jest.fn() },
+    orderJournal: {
+      findUnique: jest.fn(),
+      findMany: jest.fn(),
+      findFirst: jest.fn().mockImplementation((args: any) =>
+        Promise.resolve(
+          order
+            ? {
+                id: order.id,
+                orderNumber: order.orderNumber,
+                shopifyOrderId: order.shopifyOrderId ?? null,
+                documentTypeId: order.documentTypeId ?? null,
+                bsaleDocumentId: order.bsaleDocumentId ?? null,
+                salesId: 'SALES-FLOW',
+              }
+            : null,
+        ),
+      ),
+    },
+    order: {
+      findUnique: jest
+        .fn()
+        .mockImplementation(async () => (order ? typedFromFlowOrder(order) : null)),
+      findMany: jest.fn().mockResolvedValue([]),
+    },
+    orderShipment: { findMany: jest.fn().mockResolvedValue([]) },
     orderObservation: { findMany: jest.fn().mockResolvedValue([]) },
     auditLog: { findMany: jest.fn().mockResolvedValue([]) },
   };

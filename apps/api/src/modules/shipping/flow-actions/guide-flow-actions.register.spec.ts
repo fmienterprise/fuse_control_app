@@ -75,9 +75,12 @@ describe('RegisterGuideFlowAction — registro manual de guía emitida en el por
       { guideNumber: '103149077', securityCode: 'HC7N', shalomClave: '4827' },
       user,
     );
-    // T19b: 1 lectura del courier persistido + 1 confirmación de persistencia
-    // + 1 lectura del guard antifraude (fraud_hold, HU-007 CA-5) — 3 en total
-    expect(prisma.$queryRaw).toHaveBeenCalledTimes(3);
+    // T19b: 1 lectura de guía/documento (legada, conservada por
+    // shipping_document_url) + 1 confirmación de persistencia (legada) = 2
+    // lecturas SQL crudas; el guard antifraude y el courier persistido ya
+    // salen del modelo tipado (Fase 3).
+    expect(prisma.$queryRaw).toHaveBeenCalledTimes(2);
+    expect(prisma.order.findUnique).toHaveBeenCalled();
     expect(result.guideNumber).toBe('103149077'); // valor leído de la BD, no del eco del request
     expect(result.securityCode).toBe('HC7N');
     expect(result.shalomClave).toBe('4827');
@@ -276,12 +279,26 @@ describe('Retención por contracargo — bloqueo de guía (HU-007 CA-5 / RF-006)
 
   const heldPrisma = (orders: any[], held: boolean) =>
     ({
-      orderJournal: { findMany: jest.fn().mockResolvedValue(orders) },
+      orderJournal: {
+        findMany: jest.fn().mockResolvedValue(orders),
+        findFirst: jest.fn().mockImplementation(() =>
+          Promise.resolve({ id: 'uuid-held', salesId: 'SALES-HELD', orderNumber: '#held' }),
+        ),
+      },
+      // Fase 3: la retención se lee del modelo tipado (isFraudHeld +
+      // fraud_hold_meta) con la MISMA data del fixture legado.
+      order: {
+        findUnique: jest.fn().mockResolvedValue({
+          salesId: 'SALES-HELD',
+          isFraudHeld: held,
+          fraudHoldMeta: held ? { reason: 'Contracargo confirmado' } : null,
+          shipment: null,
+        }),
+        findMany: jest.fn().mockResolvedValue([]),
+      },
+      orderShipment: { findMany: jest.fn().mockResolvedValue([]) },
       $executeRaw: jest.fn().mockResolvedValue(1),
-      $queryRaw: jest.fn(async (strings: TemplateStringsArray) =>
-        strings.join('?').includes('fraud_hold')
-          ? [{ fraud_hold: held, fraud_hold_reason: held ? 'Contracargo confirmado' : null }]
-          : []),
+      $queryRaw: jest.fn(),
     }) as any;
 
   it('emit-guide en pedido retenido → 400 con el mensaje de negocio y CERO llamadas externas', async () => {

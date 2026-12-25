@@ -6,6 +6,7 @@ import {
 import {
   makeTrackingController,
   makeTrackingControllerWithPrisma,
+  makeTypedPrisma,
 } from './shipping-tracking.harness';
 
 /**
@@ -274,15 +275,11 @@ describe('ShippingController — seguimiento real del envío (T19)', () => {
 
 describe('ShippingController — tracking Shalom autenticado vía /rastrea/estados (T26 / S22)', () => {
   it('usa shipping_ose_id y fetchRastreaEstados cuando la guía no aparece en tránsito ni en historial', async () => {
-    const prisma = {
-      $queryRaw: jest.fn().mockResolvedValue([
-        {
-          shipping_carrier: 'shalom',
-          shipping_guide_number: '106612405',
-          shipping_ose_id: '108614515',
-        },
-      ]),
-    };
+    const prisma = makeTypedPrisma({
+      shipping_carrier: 'shalom',
+      shipping_guide_number: '106612405',
+      shipping_ose_id: '108614515',
+    });
     const shalomPortal = {
       fetchInTransitTracking: jest.fn().mockResolvedValue({ success: true, data: { items: [] } }),
       fetchShipmentsHistory: jest.fn().mockResolvedValue({ success: true, data: { items: [] } }),

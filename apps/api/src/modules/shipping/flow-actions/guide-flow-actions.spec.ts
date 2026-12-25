@@ -208,6 +208,21 @@ describe('EmitGuideFlowAction — emisión real de guía por courier', () => {
         },
       ];
     });
+    // Fase 3: la tier cotizada se lee del modelo tipado (quote JSONB).
+    prisma.order.findUnique = jest.fn().mockResolvedValue({
+      salesId: 'SALES-ECHO',
+      isFraudHeld: false,
+      fraudHoldMeta: null,
+      shipment: {
+        flowState: null,
+        carrier: null,
+        guideNumber: null,
+        courierVerificationCode: null,
+        pickupPin: null,
+        quote: { bulto: 'Caja M' },
+        destination: null,
+      },
+    });
 
     await action.execute('#1731', { id: 'u1', email: 'a@b.c', fullName: 'X', role: 'ADMIN' } as any, undefined, {
       shalomClave: '4827',
@@ -547,7 +562,24 @@ describe('S36-PHONE — EmitGuideFlowAction prioriza orders_journal.customer_pho
       shippingServiceVariantId: 454,
     });
     const prisma: any = {
-      orderJournal: { findMany: jest.fn().mockResolvedValue([order1741]) },
+      orderJournal: {
+        findMany: jest.fn().mockResolvedValue([order1741]),
+        findFirst: jest.fn().mockResolvedValue({
+          id: order1741.id,
+          salesId: 'SALES-1741',
+          orderNumber: '#1741',
+        }),
+      },
+      order: {
+        findUnique: jest.fn().mockResolvedValue({
+          salesId: 'SALES-1741',
+          isFraudHeld: false,
+          fraudHoldMeta: null,
+          shipment: { carrier: null, guideNumber: null, quote: null, destination: null },
+        }),
+        findMany: jest.fn().mockResolvedValue([]),
+      },
+      orderShipment: { findMany: jest.fn().mockResolvedValue([]) },
       $executeRaw: jest.fn().mockResolvedValue(1),
       $queryRaw: jest.fn(async (strings: TemplateStringsArray) => {
         const sql = strings.join('?');
@@ -616,7 +648,24 @@ describe('S36-PHONE — EmitGuideFlowAction prioriza orders_journal.customer_pho
       shippingServiceVariantId: 454,
     });
     const prisma: any = {
-      orderJournal: { findMany: jest.fn().mockResolvedValue([order1741]) },
+      orderJournal: {
+        findMany: jest.fn().mockResolvedValue([order1741]),
+        findFirst: jest.fn().mockResolvedValue({
+          id: order1741.id,
+          salesId: 'SALES-1741',
+          orderNumber: '#1741',
+        }),
+      },
+      order: {
+        findUnique: jest.fn().mockResolvedValue({
+          salesId: 'SALES-1741',
+          isFraudHeld: false,
+          fraudHoldMeta: null,
+          shipment: { carrier: null, guideNumber: null, quote: null, destination: null },
+        }),
+        findMany: jest.fn().mockResolvedValue([]),
+      },
+      orderShipment: { findMany: jest.fn().mockResolvedValue([]) },
       $executeRaw: jest.fn().mockResolvedValue(1),
       $queryRaw: jest.fn(async (strings: TemplateStringsArray) => {
         const sql = strings.join('?');

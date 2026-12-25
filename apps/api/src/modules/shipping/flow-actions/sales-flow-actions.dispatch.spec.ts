@@ -8,6 +8,7 @@ import {
   makeOrder,
   makePrisma,
   sqlOf,
+  typedFromFlowOrder,
   user,
 } from './sales-flow-actions.harness';
 
@@ -167,15 +168,44 @@ describe('DispatchFlowAction — retención por contracargo (HU-007 CA-5)', () =
     const prisma: any = {
       $executeRaw: jest.fn().mockResolvedValue(1),
       $queryRaw: jest.fn(),
-      orderJournal: { findUnique: jest.fn(), findMany: jest.fn() },
+      orderJournal: {
+        findUnique: jest.fn(),
+        findMany: jest.fn(),
+        findFirst: jest.fn().mockImplementation(() =>
+          Promise.resolve(
+            order
+              ? {
+                  id: order.id,
+                  orderNumber: order.orderNumber,
+                  shopifyOrderId: order.shopifyOrderId ?? null,
+                  documentTypeId: order.documentTypeId ?? null,
+                  bsaleDocumentId: order.bsaleDocumentId ?? null,
+                  salesId: 'SALES-HELD',
+                }
+              : null,
+          ),
+        ),
+      },
+      // Fase 3: carga del pedido y retención salen del modelo tipado con la
+      // MISMA fixture legada (y el estado `held` del test).
+      order: {
+        findUnique: jest.fn().mockImplementation(async () =>
+          order
+            ? {
+                ...typedFromFlowOrder(order),
+                isFraudHeld: held,
+                fraudHoldMeta: held ? { reason: 'Contracargo confirmado' } : null,
+              }
+            : null,
+        ),
+        findMany: jest.fn().mockResolvedValue([]),
+      },
+      orderShipment: { findMany: jest.fn().mockResolvedValue([]) },
       orderObservation: { findMany: jest.fn().mockResolvedValue([]) },
       auditLog: { findMany: jest.fn().mockResolvedValue([]) },
     };
     prisma.$queryRaw.mockImplementation(async (strings: TemplateStringsArray) => {
       const sql = strings.join('?');
-      if (sql.includes('fraud_hold')) {
-        return [{ fraud_hold: held, fraud_hold_reason: held ? 'Contracargo confirmado' : null }];
-      }
       if (sql.includes('SELECT id')) return order ? [{ ...order }] : [];
       if (sql.includes('responsibleAt')) {
         return [{ ...order, responsibleAt: new Date('2026-11-24T15:00:00.000Z') }];

@@ -49,15 +49,29 @@ const shalomPort = {
   getAgencyRestrictions: jest.fn().mockResolvedValue(restrictions),
 };
 
-const makePrisma = (tiers: Record<string, string | null>) => ({
-  $queryRaw: jest.fn().mockImplementation(async (strings: TemplateStringsArray) => {
-    const sql = strings.join('?');
-    if (sql.includes('quote_bulto')) {
-      return Object.entries(tiers).map(([id, quote_bulto]) => ({ id, quote_bulto }));
-    }
-    return [];
-  }),
-});
+const makePrisma = (tiers: Record<string, string | null>) => {
+  // Fase 3 (T5): `quote_bulto` sale de `order_shipments.quote` (tipado);
+  // se devuelve por id LEGADO, como lo consume el listado.
+  const entries = Object.entries(tiers);
+  return {
+    orderJournal: {
+      findMany: jest
+        .fn()
+        .mockResolvedValue(entries.map(([id]) => ({ id, salesId: `SALES-${id}` }))),
+    },
+    order: {
+      findMany: jest
+        .fn()
+        .mockResolvedValue(
+          entries.map(([id, quote_bulto]) => ({
+            salesId: `SALES-${id}`,
+            shipment: { quote: { bulto: quote_bulto } },
+          })),
+        ),
+    },
+    $queryRaw: jest.fn().mockResolvedValue([]),
+  };
+};
 
 const makeController = (items: any[], tiers: Record<string, string | null> = {}) => {
   const mapper = { listShipments: jest.fn().mockResolvedValue({ total: items.length, items }) };

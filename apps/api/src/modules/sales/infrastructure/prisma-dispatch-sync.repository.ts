@@ -15,6 +15,8 @@ import {
   DispatchSyncPort,
   DispatchSyncStore,
   DispatchSyncTransactionOptions,
+  DispatchSyncTypedOrderFindManyArgs,
+  DispatchSyncTypedOrderStore,
   isSqlFragment,
 } from '../application/ports/dispatch-sync.port';
 
@@ -66,6 +68,18 @@ export class PrismaDispatchSyncRepository implements DispatchSyncPort {
         this.prisma.orderObservation.create({
           data: args.data as Prisma.OrderObservationUncheckedCreateInput,
         }),
+    };
+  }
+
+  /** Fase 3: modelo tipado `orders` + `order_shipments` (lecturas de flujo). */
+  get order(): DispatchSyncTypedOrderStore {
+    return {
+      findMany: (args?: DispatchSyncTypedOrderFindManyArgs) =>
+        this.prisma.order.findMany(args as Prisma.OrderFindManyArgs),
+      findUnique: (args: {
+        where: { salesId: string };
+        select?: { shipment?: { select?: Record<string, boolean> } };
+      }) => this.prisma.order.findUnique(args as Prisma.OrderFindUniqueArgs),
     };
   }
 

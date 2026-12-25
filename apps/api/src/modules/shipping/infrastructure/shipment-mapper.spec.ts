@@ -130,6 +130,7 @@ describe('4 métodos de envío Shopify — tarifas y coordenadas reales', () => 
 describe('S3 — BSale delivery address from persisted DIRECCION + CIUDAD', () => {
   const makeOrder = (source: 'BSALE' | 'SHOPIFY') => ({
     id: `uuid-s3-${source}`,
+    salesId: `SALES-s3-${source}`,
     orderNumber: source === 'BSALE' ? '#95008' : '#1751',
     state: 'COMPLETED',
     source,
@@ -144,23 +145,32 @@ describe('S3 — BSale delivery address from persisted DIRECCION + CIUDAD', () =
 
   const makePrisma = (order: any) => ({
     orderJournal: { findMany: jest.fn().mockResolvedValue([order]) },
-    $queryRaw: jest.fn((strings: TemplateStringsArray) => {
-      const sql = strings.join(' ');
-      if (sql.includes('shipping_carrier IS NOT NULL')) {
-        return [{ id: order.id, shipping_carrier: 'olva' }];
-      }
-      if (sql.includes('customer_address')) {
-        return [
-          {
-            id: order.id,
-            customer_address: 'Lima - Cercado de Lima',
-            customer_district: 'urbanización manzanilla BLOCK F9',
-            customer_phone: null,
+    // Fase 3: carrier + contacto persistido en el modelo tipado (misma data
+    // que el fixture legado anterior).
+    order: {
+      findMany: jest.fn().mockResolvedValue([
+        {
+          salesId: order.salesId,
+          isFraudHeld: false,
+          fraudHoldMeta: null,
+          customerPhone: null,
+          shipment: {
+            flowState: null,
+            carrier: 'olva',
+            guideNumber: null,
+            courierVerificationCode: null,
+            pickupPin: null,
+            destination: {
+              address: 'Lima - Cercado de Lima',
+              district: 'urbanización manzanilla BLOCK F9',
+              province: null,
+            },
+            quote: { carrierHint: null },
           },
-        ];
-      }
-      return [];
-    }),
+        },
+      ]),
+    },
+    $queryRaw: jest.fn().mockResolvedValue([]),
   });
 
   const source = { getDestinations: jest.fn().mockResolvedValue({}) };

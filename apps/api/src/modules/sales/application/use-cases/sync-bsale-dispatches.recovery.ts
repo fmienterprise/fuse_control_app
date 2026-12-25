@@ -50,30 +50,79 @@ export class DispatchRecoverySync {
    * (caso #1744: despachado en FUSE, guía courier persistida, pero BSale dispatch falló).
    */
   async backfillGuidesForFinalOrders(shippings: BsaleShippingRecord[]): Promise<number> {
-    // 1) Orders sin guía ni dispatch_serial (caso original)
-    const ordersNoGuide: any[] = await this.store.queryRaw`
-      SELECT id, "customerName", "customerDniRuc", "grossTotalPen", "bsaleDocumentId",
-             COALESCE("shopifyCreatedAt", "paidAt") AS "saleAt"
-        FROM orders_journal
-       WHERE shipping_flow_state = 'DISPATCHED'
-         AND (shipping_guide_number IS NULL OR shipping_guide_number = '')
-         AND "bsaleDocumentId" IS NOT NULL
-         AND COALESCE("errorCode", '') <> 'BSALE_VOIDED'
-         AND state::text NOT IN ('FAILED', 'ANULADO', 'CANCELED', 'CANCELLED', 'CANCELLED_NO_STOCK')
-    `;
-    // 2) T21: Orders CON guía pero SIN dispatch_serial (despacho BSale falló)
-    const ordersHasGuideNoSerial: any[] = await this.store.queryRaw`
-      SELECT id, "customerName", "customerDniRuc", "grossTotalPen", "bsaleDocumentId",
-             COALESCE("shopifyCreatedAt", "paidAt") AS "saleAt"
-        FROM orders_journal
-       WHERE shipping_flow_state = 'DISPATCHED'
-         AND shipping_guide_number IS NOT NULL
-         AND shipping_guide_number <> ''
-         AND (shipping_dispatch_serial IS NULL OR shipping_dispatch_serial = '')
-         AND "bsaleDocumentId" IS NOT NULL
-         AND COALESCE("errorCode", '') <> 'BSALE_VOIDED'
-         AND state::text NOT IN ('FAILED', 'ANULADO', 'CANCELED', 'CANCELLED', 'CANCELLED_NO_STOCK')
-    `;
+    // Fase 3 (T5/S2): predicados de flujo sobre `order_shipments` (tipado)
+    // y columnas declaradas filtradas en Prisma — MISMO WHERE que el SQL
+    // plano anterior (incluida la lógica COALESCE(errorCode,'') <> …).
+    let ordersNoGuide: any[] = [];
+    let ordersHasGuideNoSerial: any[] = [];
+    try {
+      const journals: any[] = await this.store.orderJournal.findMany({
+        where: {
+          bsaleDocumentId: { not: null },
+          OR: [{ errorCode: null }, { errorCode: { not: 'BSALE_VOIDED' } }],
+          state: {
+            notIn: ['FAILED', 'ANULADO', 'CANCELED', 'CANCELLED', 'CANCELLED_NO_STOCK'],
+          },
+        },
+        select: {
+          id: true,
+          salesId: true,
+          customerName: true,
+          customerDniRuc: true,
+          grossTotalPen: true,
+          bsaleDocumentId: true,
+          shopifyCreatedAt: true,
+          paidAt: true,
+        },
+      });
+      const salesIds = (journals ?? [])
+        .map((row: any) => row?.salesId)
+        .filter((salesId: any) => Boolean(salesId));
+      const typedRows =
+        salesIds.length > 0
+          ? await this.store.order.findMany({
+              where: { salesId: { in: salesIds } },
+              select: {
+                salesId: true,
+                shipment: { select: { flowState: true, guideNumber: true, dispatchSerial: true } },
+              },
+            })
+          : [];
+      const shipmentBySalesId = new Map<string, any>(
+        (typedRows ?? []).map((row: any) => [String(row?.salesId), row?.shipment ?? null]),
+      );
+      const toRow = (journal: any) => ({
+        id: journal.id,
+        customerName: journal.customerName,
+        customerDniRuc: journal.customerDniRuc,
+        grossTotalPen: journal.grossTotalPen,
+        bsaleDocumentId: journal.bsaleDocumentId,
+        saleAt: journal.shopifyCreatedAt ?? journal.paidAt,
+      });
+      const isDispatched = (journal: any) =>
+        shipmentBySalesId.get(String(journal.salesId))?.flowState === 'DISPATCHED';
+      const guideOf = (journal: any) =>
+        shipmentBySalesId.get(String(journal.salesId))?.guideNumber ?? null;
+      const serialOf = (journal: any) =>
+        shipmentBySalesId.get(String(journal.salesId))?.dispatchSerial ?? null;
+      // 1) Orders sin guía ni dispatch_serial (caso original)
+      ordersNoGuide = (journals ?? [])
+        .filter((journal) => isDispatched(journal) && (guideOf(journal) ?? '') === '')
+        .map(toRow);
+      // 2) T21: Orders CON guía pero SIN dispatch_serial (despacho BSale falló)
+      ordersHasGuideNoSerial = (journals ?? [])
+        .filter(
+          (journal) =>
+            isDispatched(journal) &&
+            (guideOf(journal) ?? '') !== '' &&
+            (serialOf(journal) ?? '') === '',
+        )
+        .map(toRow);
+    } catch {
+      // Misma degradación que el SQL plano: sin lectura no hay backfill.
+      ordersNoGuide = [];
+      ordersHasGuideNoSerial = [];
+    }
     const usable = shippings.filter(
       (shipping) => shipping.state === 0 && shipping.officeId === OFFICE_ID && shipping.guideSerial,
     );
@@ -202,17 +251,60 @@ export class DispatchRecoverySync {
   ): Promise<void> {
     let rows: any[] = [];
     try {
-      rows = await this.store.queryRaw`
-        SELECT id, "orderNumber", "documentTypeId", "bsaleDocumentId", "customerName"
-          FROM orders_journal
-         WHERE shipping_flow_state IN ('DISPATCHED', 'DELIVERED_STORE')
-           AND shipping_dispatch_retry = FALSE
-           AND (shipping_dispatch_serial IS NULL OR shipping_dispatch_serial = '')
-           AND "bsaleDocumentId" IS NOT NULL
-           AND "documentTypeId" IN (45, 49, 50, 51)
-           AND COALESCE("errorCode", '') <> 'BSALE_VOIDED'
-           AND state::text NOT IN ('FAILED', 'ANULADO', 'CANCELED', 'CANCELLED', 'CANCELLED_NO_STOCK')
-      `;
+      // Fase 3 (T5/S2): predicados de flujo sobre `order_shipments` (tipado);
+      // columnas declaradas filtradas en Prisma con el MISMO WHERE.
+      const journals: any[] = await this.store.orderJournal.findMany({
+        where: {
+          bsaleDocumentId: { not: null },
+          documentTypeId: { in: [45, 49, 50, 51] },
+          OR: [{ errorCode: null }, { errorCode: { not: 'BSALE_VOIDED' } }],
+          state: {
+            notIn: ['FAILED', 'ANULADO', 'CANCELED', 'CANCELLED', 'CANCELLED_NO_STOCK'],
+          },
+        },
+        select: {
+          id: true,
+          salesId: true,
+          orderNumber: true,
+          documentTypeId: true,
+          bsaleDocumentId: true,
+          customerName: true,
+        },
+      });
+      const salesIds = (journals ?? [])
+        .map((row: any) => row?.salesId)
+        .filter((salesId: any) => Boolean(salesId));
+      const typedRows =
+        salesIds.length > 0
+          ? await this.store.order.findMany({
+              where: { salesId: { in: salesIds } },
+              select: {
+                salesId: true,
+                shipment: { select: { flowState: true, dispatchRetry: true, dispatchSerial: true } },
+              },
+            })
+          : [];
+      const shipmentBySalesId = new Map<string, any>(
+        (typedRows ?? []).map((row: any) => [String(row?.salesId), row?.shipment ?? null]),
+      );
+      rows = (journals ?? [])
+        .filter((journal) => {
+          const shipment = shipmentBySalesId.get(String(journal.salesId)) ?? null;
+          if (!shipment) return false;
+          if (shipment.flowState !== 'DISPATCHED' && shipment.flowState !== 'DELIVERED_STORE') {
+            return false;
+          }
+          // Legado: `shipping_dispatch_retry = FALSE` (columna NOT NULL).
+          if ((shipment.dispatchRetry ?? false) === true) return false;
+          return (shipment.dispatchSerial ?? '') === '';
+        })
+        .map((journal) => ({
+          id: journal.id,
+          orderNumber: journal.orderNumber,
+          documentTypeId: journal.documentTypeId,
+          bsaleDocumentId: journal.bsaleDocumentId,
+          customerName: journal.customerName,
+        }));
     } catch {
       result.errors += 1;
       return;
@@ -326,13 +418,21 @@ export class DispatchRecoverySync {
   }
 
   private async serialBelongsToAnotherOrder(orderId: string, serial: string): Promise<boolean> {
-    const rows = await this.store.queryRaw`
-      SELECT id FROM orders_journal
-       WHERE shipping_dispatch_serial = ${serial}
-         AND id <> ${orderId}::uuid
-       LIMIT 1
-    `;
-    return Array.isArray(rows) && rows.length > 0;
+    // Fase 3 (T5/S2): el serial vive en `order_shipments.dispatchSerial`
+    // (tipado); se busca el espejo y se cruza al legado por `salesId`.
+    const typedMatches = await this.store.order.findMany({
+      where: { shipment: { dispatchSerial: serial } },
+      select: { salesId: true },
+    });
+    const salesIds = (typedMatches ?? [])
+      .map((row: any) => row?.salesId)
+      .filter((salesId: any) => Boolean(salesId));
+    if (salesIds.length === 0) return false;
+    const journals = await this.store.orderJournal.findMany({
+      where: { id: { not: orderId }, salesId: { in: salesIds } },
+      select: { id: true },
+    });
+    return Array.isArray(journals) && journals.length > 0;
   }
 
   /**
@@ -345,18 +445,71 @@ export class DispatchRecoverySync {
 
     let pending: any[] = [];
     try {
-      pending = await this.store.queryRaw`
-        SELECT id, "orderNumber", "documentTypeId", "bsaleDocumentId",
-               shipping_guide_number, customer_address, "customerName"
-          FROM orders_journal
-         WHERE shipping_dispatch_retry = TRUE
-           AND shipping_flow_state = 'DISPATCHED'
-           AND (shipping_dispatch_serial IS NULL OR shipping_dispatch_serial = '')
-           AND "bsaleDocumentId" IS NOT NULL
-           AND "documentTypeId" IN (45, 50)
-           AND COALESCE("errorCode", '') <> 'BSALE_VOIDED'
-           AND state::text NOT IN ('FAILED', 'ANULADO', 'CANCELED', 'CANCELLED', 'CANCELLED_NO_STOCK')
-      `;
+      // Fase 3 (T5/S2): reintento/flujo/guía/dirección salen del modelo tipado
+      // (`order_shipments` + JSONB destination); mismos predicados que el SQL.
+      const journals: any[] = await this.store.orderJournal.findMany({
+        where: {
+          bsaleDocumentId: { not: null },
+          documentTypeId: { in: [45, 50] },
+          OR: [{ errorCode: null }, { errorCode: { not: 'BSALE_VOIDED' } }],
+          state: {
+            notIn: ['FAILED', 'ANULADO', 'CANCELED', 'CANCELLED', 'CANCELLED_NO_STOCK'],
+          },
+        },
+        select: {
+          id: true,
+          salesId: true,
+          orderNumber: true,
+          documentTypeId: true,
+          bsaleDocumentId: true,
+          customerName: true,
+        },
+      });
+      const salesIds = (journals ?? [])
+        .map((row: any) => row?.salesId)
+        .filter((salesId: any) => Boolean(salesId));
+      const typedRows =
+        salesIds.length > 0
+          ? await this.store.order.findMany({
+              where: { salesId: { in: salesIds } },
+              select: {
+                salesId: true,
+                shipment: {
+                  select: {
+                    flowState: true,
+                    dispatchRetry: true,
+                    dispatchSerial: true,
+                    guideNumber: true,
+                    destination: true,
+                  },
+                },
+              },
+            })
+          : [];
+      const shipmentBySalesId = new Map<string, any>(
+        (typedRows ?? []).map((row: any) => [String(row?.salesId), row?.shipment ?? null]),
+      );
+      pending = (journals ?? [])
+        .filter((journal) => {
+          const shipment = shipmentBySalesId.get(String(journal.salesId)) ?? null;
+          if (!shipment) return false;
+          if (shipment.dispatchRetry !== true) return false;
+          if (shipment.flowState !== 'DISPATCHED') return false;
+          return (shipment.dispatchSerial ?? '') === '';
+        })
+        .map((journal) => {
+          const shipment = shipmentBySalesId.get(String(journal.salesId)) ?? null;
+          const destination = shipment?.destination ?? null;
+          return {
+            id: journal.id,
+            orderNumber: journal.orderNumber,
+            documentTypeId: journal.documentTypeId,
+            bsaleDocumentId: journal.bsaleDocumentId,
+            shipping_guide_number: shipment?.guideNumber ?? null,
+            customer_address: destination?.address ?? null,
+            customerName: journal.customerName,
+          };
+        });
     } catch {
       result.errors += 1;
       return;

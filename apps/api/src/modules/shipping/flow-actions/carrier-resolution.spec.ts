@@ -59,7 +59,28 @@ const makeWindow = (orders: any[]) => orders;
  */
 const makePrisma = (orders: any[], persistedCarrier: string | null) => {
   const prisma: any = {
-    orderJournal: { findMany: jest.fn().mockResolvedValue(makeWindow(orders)) },
+    orderJournal: {
+      findMany: jest.fn().mockResolvedValue(makeWindow(orders)),
+      // Fase 3 (T5): puente legacy → tipado para courier/tier/retención.
+      findFirst: jest.fn().mockImplementation(() =>
+        Promise.resolve({ id: 'uuid-carrier', salesId: 'SALES-CARRIER', orderNumber: '#carrier' }),
+      ),
+    },
+    order: {
+      findUnique: jest.fn().mockResolvedValue({
+        salesId: 'SALES-CARRIER',
+        isFraudHeld: false,
+        fraudHoldMeta: null,
+        shipment: {
+          carrier: persistedCarrier,
+          guideNumber: null,
+          quote: null,
+          destination: null,
+        },
+      }),
+      findMany: jest.fn().mockResolvedValue([]),
+    },
+    orderShipment: { findMany: jest.fn().mockResolvedValue([]) },
     $executeRaw: jest.fn().mockResolvedValue(1),
     $queryRaw: jest.fn(),
   };
