@@ -13,7 +13,8 @@
     "test:cov": "jest --coverage",
     "prisma:generate": "prisma generate --schema=../../prisma/schema.prisma",
     "prisma:migrate": "prisma migrate dev --schema=../../prisma/schema.prisma",
-    "prisma:seed": "ts-node ../../prisma/seed.ts"
+    "prisma:seed": "ts-node ../../prisma/seed.ts",
+    "test:integration": "bash ../../scripts/run-pg-integration-tests.sh"
   },
   "dependencies": {
     "@fuse/shared-types": "workspace:*",
@@ -70,6 +71,9 @@
       "**/*.(t|j)s"
     ],
     "coverageDirectory": "../coverage",
-    "testEnvironment": "node"
+    "testEnvironment": "node",
+    "testPathIgnorePatterns": [
+      "\\.pg-int\\.spec\\.ts$"
+    ]
   }
 }

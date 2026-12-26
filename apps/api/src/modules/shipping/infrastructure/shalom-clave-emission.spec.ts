@@ -134,6 +134,8 @@ describe('T29 (S25) — Clave Shalom obligatoria de 4 dígitos separada del Cód
           const sql = strings.join('?');
           if (sql.includes('fraud_hold')) return [{ fraud_hold: false }];
           if (sql.includes('SELECT shipping_carrier, shipping_guide_number, shipping_document_url')) return [];
+          // Fase 3+: loadPersistedGuideState ahora selecciona también delivery_mode.
+          if (sql.includes('delivery_mode') && sql.includes('shipping_carrier')) return [];
           const upd = prisma.$executeRaw.mock.calls[prisma.$executeRaw.mock.calls.length - 1];
           return upd
             ? [
@@ -180,5 +182,160 @@ describe('T29 (S25) — Clave Shalom obligatoria de 4 dígitos separada del Cód
     const args = olvaPrisma.$executeRaw.mock.calls[0].slice(1);
     expect(args[2]).toBeNull(); // shipping_security_code
     expect(args[3]).toBeNull(); // shipping_shalom_clave
+  });
+});
+
+describe('main 91033bf portado — delivery_mode efectivo y PIN Olva courier_branch', () => {
+  const makeOrder = (overrides: Record<string, unknown> = {}) => ({
+    id: '00000000-0000-0000-0000-000000001850',
+    orderNumber: '#1850',
+    state: 'COMPLETED',
+    documentTypeId: 49,
+    shippingServiceVariantId: null,
+    customerName: 'Cliente Override',
+    customerDniRuc: '72471355',
+    customer_address: 'Av. Los Olivos 123',
+    customer_district: 'Independencia',
+    customer_province: 'Lima',
+    grossTotalPen: { toString: () => '150.00' },
+    createdAt: new Date('2026-12-01T10:00:00Z'),
+    ...overrides,
+  });
+
+  const makePrisma = (order: any, shipment: any) => {
+    let persisted: any = null;
+    const prisma: any = {
+      orderJournal: {
+        findMany: jest.fn().mockResolvedValue([order]),
+        findFirst: jest.fn().mockResolvedValue({
+          id: order.id,
+          salesId: `SALES-${order.id}`,
+          orderNumber: order.orderNumber,
+        }),
+      },
+      order: {
+        findUnique: jest.fn().mockResolvedValue({
+          salesId: `SALES-${order.id}`,
+          isFraudHeld: false,
+          fraudHoldMeta: null,
+          shipment,
+        }),
+        findMany: jest.fn().mockResolvedValue([]),
+      },
+      orderShipment: { findMany: jest.fn().mockResolvedValue([]) },
+      $queryRaw: jest.fn(async (strings: TemplateStringsArray) => {
+        const sql = strings.join('?');
+        if (sql.includes('fraud_hold')) return [{ fraud_hold: false }];
+        // loadPersistedGuideState (lectura de estado ANTES de escribir):
+        // refleja la guía/modalidad persistida del pedido. Sin UPDATE aún,
+        // devuelve la modalidad del shipment del fixture (o vacío).
+        const upd = prisma.$executeRaw.mock.calls[prisma.$executeRaw.mock.calls.length - 1];
+        if (sql.includes('shipping_document_url') && !upd) {
+          return shipment
+            ? [{ shipping_carrier: shipment.carrier ?? null, shipping_guide_number: shipment.guideNumber ?? null, shipping_document_url: null, delivery_mode: shipment.deliveryMode ?? null }]
+            : [];
+        }
+        if (!upd) return [];
+        persisted = {
+          shipping_carrier: upd[1],
+          shipping_guide_number: upd[2],
+          shipping_security_code: upd[3],
+          shipping_shalom_clave: upd[4],
+          shipping_document_url: upd[5],
+          shipping_emission_source: upd[6],
+          shipping_ose_id: upd[7],
+        };
+        return [persisted];
+      }),
+      $executeRaw: jest.fn().mockResolvedValue(1),
+    };
+    return prisma;
+  };
+
+  it('RegisterGuideFlowAction persiste el PIN de 4 dígitos de Olva cuando es Tienda/Agente (courier_branch) y lo devuelve', async () => {
+    const order = makeOrder({ documentTypeId: 50, shippingServiceVariantId: 453 });
+    const prisma = makePrisma(order, {
+      carrier: 'olva',
+      guideNumber: null,
+      quote: null,
+      destination: null,
+      deliveryMode: 'courier_branch',
+    });
+    const audit = { write: jest.fn().mockResolvedValue(undefined) };
+    const action = new RegisterGuideFlowAction(prisma, audit as any);
+
+    const res = await action.execute('#1850', {
+      guideNumber: '46003610-26',
+      securityCode: '2212',
+    });
+
+    expect(res.carrier).toBe('olva');
+    expect(res.securityCode).toBe('2212');
+    const args = prisma.$executeRaw.mock.calls[0].slice(1);
+    expect(args[2]).toBe('2212'); // shipping_security_code persistido
+  });
+
+  it('RegisterGuideFlowAction ignora el PIN de Olva Domicilio (siempre null)', async () => {
+    const order = makeOrder({ documentTypeId: 50, shippingServiceVariantId: 453 });
+    const prisma = makePrisma(order, {
+      carrier: 'olva',
+      guideNumber: null,
+      quote: null,
+      destination: null,
+      deliveryMode: 'home_delivery',
+    });
+    const audit = { write: jest.fn().mockResolvedValue(undefined) };
+    const action = new RegisterGuideFlowAction(prisma, audit as any);
+
+    const res = await action.execute('#1850', {
+      guideNumber: '46003610-26',
+      securityCode: '2212',
+    });
+
+    expect(res.securityCode).toBeUndefined();
+    const args = prisma.$executeRaw.mock.calls[0].slice(1);
+    expect(args[2]).toBeNull();
+  });
+
+  it('EmitGuideFlowAction usa el delivery_mode persistido (shipping_override): un RT 49 con título RECOJO emite courier, no recojo', async () => {
+    const order = makeOrder({ shippingTitle: 'RECOJO EN TIENDA' });
+    const prisma = makePrisma(order, {
+      carrier: null,
+      guideNumber: null,
+      quote: null,
+      destination: null,
+      deliveryMode: 'shipping_override',
+    });
+    const shalom = {
+      createShipment: jest.fn().mockResolvedValue({
+        success: true,
+        trackingNumber: '106612499',
+        guideNumber: '106612499',
+        costPen: 12,
+        securityCode: 'PTT7',
+        oseId: 108614599,
+      }),
+    };
+    const detailsProvider = {
+      getDetails: jest.fn().mockResolvedValue({
+        street: 'Av. Prueba 123',
+        city: 'Chiclayo',
+        province: 'Lambayeque',
+        receiverPhone: '987654321',
+      }),
+    };
+    const audit = { write: jest.fn().mockResolvedValue(undefined) };
+    Object.assign(process.env, {
+      FUSE_SENDER_NAME: 'EMPRESA PRUEBA',
+      FUSE_SENDER_DOCUMENT: '00000000000',
+      FUSE_SENDER_PHONE: '000000000',
+    });
+    const action = new EmitGuideFlowAction(prisma, {} as any, shalom, detailsProvider as any, audit as any);
+
+    // Sin el delivery_mode efectivo, un RT 49 con título RECOJO clasificaría
+    // como recojo y rechazaría con 400. Con shipping_override persistido, emite.
+    const res = await action.execute('#1850', undefined, 'shalom', { shalomClave: '4827' });
+    expect(res.success).toBe(true);
+    expect(shalom.createShipment).toHaveBeenCalledTimes(1);
   });
 });

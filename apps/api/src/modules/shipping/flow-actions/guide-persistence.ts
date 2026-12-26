@@ -141,6 +141,8 @@ export interface PersistedGuideState {
   carrier: string | null;
   guideNumber: string | null;
   documentUrl: string | null;
+  /** Modalidad operativa persistida (shipping_override/courier_branch/…). */
+  deliveryMode?: string | null;
 }
 
 export async function loadPersistedGuideState(
@@ -149,7 +151,7 @@ export async function loadPersistedGuideState(
 ): Promise<PersistedGuideState> {
   try {
     const rows: any[] = await prisma.$queryRaw`
-      SELECT shipping_carrier, shipping_guide_number, shipping_document_url
+      SELECT shipping_carrier, shipping_guide_number, shipping_document_url, delivery_mode
         FROM orders_journal
        WHERE id = ${orderId}::uuid
     `;
@@ -158,9 +160,37 @@ export async function loadPersistedGuideState(
       carrier: row?.shipping_carrier ?? null,
       guideNumber: row?.shipping_guide_number ?? null,
       documentUrl: row?.shipping_document_url ?? null,
+      deliveryMode: row?.delivery_mode ?? null,
     };
   } catch {
-    return { carrier: null, guideNumber: null, documentUrl: null };
+    return { carrier: null, guideNumber: null, documentUrl: null, deliveryMode: null };
+  }
+}
+
+/**
+ * Modalidad operativa persistida del pedido (delivery_mode). Fuente de verdad
+ * para assignCarrier cuando el request no la trae: un RT (49/51) cambiado
+ * operativamente a envío (shipping_override) ya no clasifica como recojo.
+ * (Portado de main 91033bf; lectura TIPADA Fase 3 — order_shipments.deliveryMode
+ * vía salesId, sin SQL crudo. Sin fila → null.)
+ */
+export async function loadPersistedDeliveryMode(
+  prisma: PrismaLike,
+  orderId: string,
+): Promise<string | null> {
+  try {
+    const journal = await prisma.orderJournal.findFirst({
+      where: { id: orderId },
+      select: { salesId: true },
+    });
+    if (!journal) return null;
+    const typed = await prisma.order?.findUnique({
+      where: { salesId: journal.salesId },
+      select: { shipment: { select: { deliveryMode: true } } },
+    });
+    return typed?.shipment?.deliveryMode ?? null;
+  } catch {
+    return null;
   }
 }
 

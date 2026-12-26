@@ -15,7 +15,8 @@
     "db:migrate": "pnpm --filter @fuse/api prisma:migrate",
     "db:init": "pnpm --filter @fuse/api exec prisma db push --skip-generate --schema=../../prisma/schema.prisma",
     "db:deploy": "pnpm --filter @fuse/api exec prisma migrate deploy --schema=../../prisma/schema.prisma",
-    "db:seed": "pnpm --filter @fuse/api prisma:seed"
+    "db:seed": "pnpm --filter @fuse/api prisma:seed",
+    "test:integration": "bash scripts/run-pg-integration-tests.sh"
   },
   "devDependencies": {
     "@prisma/client": "^6.4.0",
