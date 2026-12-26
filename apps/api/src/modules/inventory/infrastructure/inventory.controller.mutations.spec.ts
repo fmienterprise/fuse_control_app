@@ -15,7 +15,7 @@ describe('POST /api/inventory/adjustments & POST /api/inventory/publish (Unidad 
   let mockErpPort: jest.Mocked<IErpPort>;
   let mockShopifyPort: jest.Mocked<IShopifyPort>;
   let mockAuditCreate: jest.Mock;
-  let mockExecuteRaw: jest.Mock;
+  let mockSnapshotUpdateMany: jest.Mock;
   let mockSnapshotUpsert: jest.Mock;
 
   const actor = {
@@ -33,7 +33,7 @@ describe('POST /api/inventory/adjustments & POST /api/inventory/publish (Unidad 
     mockShopifyPort = h.mockShopifyPort;
     applyMutationMocks(h);
     mockAuditCreate = h.mockAuditCreate as jest.Mock;
-    mockExecuteRaw = h.mockExecuteRaw as jest.Mock;
+    mockSnapshotUpdateMany = h.mockSnapshotUpdateMany as jest.Mock;
     mockSnapshotUpsert = h.mockSnapshotUpsert as jest.Mock;
   });
 
@@ -89,7 +89,18 @@ describe('POST /api/inventory/adjustments & POST /api/inventory/publish (Unidad 
       'Ajuste registrado en FUSE; la escritura en la tienda está deshabilitada',
     );
     expect(mockShopifyPort.setInventoryQuantities).not.toHaveBeenCalled();
-    expect(mockExecuteRaw).toHaveBeenCalled();
+    // Escritura TIPADA (sin SQL crudo): mismos valores que el UPDATE anterior.
+    expect(mockSnapshotUpdateMany).toHaveBeenCalledTimes(1);
+    expect(mockSnapshotUpdateMany).toHaveBeenCalledWith({
+      where: { shopifyVariantId: '454102233' },
+      data: {
+        fuseAdjustedQty: 2,
+        fusePreviousQty: -2,
+        fuseAdjustmentReason: 'Conteo físico de almacén — diferencia detectada 24/11',
+        fuseAdjustedBy: 'Samir (Dirección FUSE)',
+        fuseAdjustedAt: expect.any(Date),
+      },
+    });
     expect(mockAuditCreate).toHaveBeenCalledWith(
       expect.objectContaining({
         data: expect.objectContaining({

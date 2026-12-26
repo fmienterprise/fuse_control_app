@@ -8,61 +8,42 @@ import {
 
 /**
  * Adaptador Prisma del puerto de escritura en `inventory_snapshots` (G-04):
- * conserva el SQL exacto (UPDATE de columnas fuse_adjusted_* y fuse_publish_*)
- * y el guard ADD-ONLY best-effort de columnas que ejecutaba el controlador.
+ * las columnas fuse_adjusted_* y fuse_publish_* están declaradas con su @map
+ * exacto en `prisma/schema.prisma`, así que las escrituras son TIPADAS
+ * (`inventorySnapshot.updateMany`) y el adaptador no contiene SQL crudo ni DDL
+ * en runtime (DB-01/DB-08: el guard ADD-ONLY que creaba las columnas fuse_*
+ * en tiempo de ejecución era redundante con el esquema y fue retirado).
+ *
+ * `updateMany` (y no `update`) conserva la semántica byte a byte del antiguo
+ * `UPDATE inventory_snapshots SET … WHERE "shopifyVariantId" = …`: si no hay
+ * fila que coincida actualiza 0 filas sin lanzar P2025.
  */
 @Injectable()
 export class PrismaInventorySnapshotWriter implements InventorySnapshotWritePort {
-  private fuseColumnsEnsured = false;
-
   constructor(private readonly prisma: PrismaService) {}
 
-  async ensureFuseColumns(): Promise<void> {
-    if (this.fuseColumnsEnsured) return;
-    this.fuseColumnsEnsured = true;
-    const rawUnsafe = (this.prisma as any)?.$executeRawUnsafe;
-    if (typeof rawUnsafe !== 'function') return;
-    try {
-      await rawUnsafe.call(
-        this.prisma,
-        `ALTER TABLE inventory_snapshots ` +
-          `ADD COLUMN IF NOT EXISTS fuse_adjusted_qty INTEGER, ` +
-          `ADD COLUMN IF NOT EXISTS fuse_previous_qty INTEGER, ` +
-          `ADD COLUMN IF NOT EXISTS fuse_adjustment_reason TEXT, ` +
-          `ADD COLUMN IF NOT EXISTS fuse_adjusted_by TEXT, ` +
-          `ADD COLUMN IF NOT EXISTS fuse_adjusted_at TIMESTAMP(3), ` +
-          `ADD COLUMN IF NOT EXISTS fuse_publish_action TEXT, ` +
-          `ADD COLUMN IF NOT EXISTS fuse_publish_target_qty INTEGER, ` +
-          `ADD COLUMN IF NOT EXISTS fuse_published_by TEXT, ` +
-          `ADD COLUMN IF NOT EXISTS fuse_published_at TIMESTAMP(3)`,
-      );
-    } catch {
-      // Best-effort ADD-ONLY column guard
-    }
-  }
-
   async recordAdjustment(input: AdjustmentRecordInput): Promise<void> {
-    if (typeof (this.prisma as any).$executeRaw !== 'function') return;
-    await (this.prisma as any).$executeRaw`
-        UPDATE inventory_snapshots
-           SET fuse_adjusted_qty = ${input.quantity},
-               fuse_previous_qty = ${input.previousQuantity},
-               fuse_adjustment_reason = ${input.reason},
-               fuse_adjusted_by = ${input.by},
-               fuse_adjusted_at = ${input.at}
-         WHERE "shopifyVariantId" = ${input.shopifyVariantId}
-      `;
+    await this.prisma.inventorySnapshot.updateMany({
+      where: { shopifyVariantId: input.shopifyVariantId },
+      data: {
+        fuseAdjustedQty: input.quantity,
+        fusePreviousQty: input.previousQuantity,
+        fuseAdjustmentReason: input.reason,
+        fuseAdjustedBy: input.by,
+        fuseAdjustedAt: input.at,
+      },
+    });
   }
 
   async recordPublish(input: PublishRecordInput): Promise<void> {
-    if (typeof (this.prisma as any).$executeRaw !== 'function') return;
-    await (this.prisma as any).$executeRaw`
-        UPDATE inventory_snapshots
-           SET fuse_publish_action = ${input.action},
-               fuse_publish_target_qty = ${input.targetQuantity},
-               fuse_published_by = ${input.by},
-               fuse_published_at = ${input.at}
-         WHERE "shopifyVariantId" = ${input.shopifyVariantId}
-      `;
+    await this.prisma.inventorySnapshot.updateMany({
+      where: { shopifyVariantId: input.shopifyVariantId },
+      data: {
+        fusePublishAction: input.action,
+        fusePublishTargetQty: input.targetQuantity,
+        fusePublishedBy: input.by,
+        fusePublishedAt: input.at,
+      },
+    });
   }
 }

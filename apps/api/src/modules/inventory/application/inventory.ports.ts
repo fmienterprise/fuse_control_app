@@ -81,8 +81,6 @@ export interface PublishRecordInput {
 }
 
 export interface InventorySnapshotWritePort {
-  /** ALTER TABLE ADD-ONLY best-effort de las columnas fuse_* (una vez). */
-  ensureFuseColumns(): Promise<void>;
   recordAdjustment(input: AdjustmentRecordInput): Promise<void>;
   recordPublish(input: PublishRecordInput): Promise<void>;
 }

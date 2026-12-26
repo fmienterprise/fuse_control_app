@@ -67,6 +67,10 @@ model AuditLog {
 
   user        User?    @relation(fields: [userId], references: [id], onDelete: SetNull)
 
+  // Remediación (guardian-remediation-v1) — DB-09: FK index aditivo
+  // (migración `*_fk_indexes_create` lo crea con CREATE INDEX IF NOT EXISTS;
+  // db push lo crea desde aquí).
+  @@index([userId])
   @@index([actionCode])
   @@index([createdAt])
   @@map("audit_logs")
@@ -112,6 +116,10 @@ model VariantMapping {
   @@index([bsaleVariantId])
   @@index([bsaleSku])
   @@index([shopifySku])
+  // Remediación (guardian-remediation-v1) — DB-09: FK index aditivo
+  // (migración `*_fk_indexes_create` lo crea con CREATE INDEX IF NOT EXISTS;
+  // db push lo crea desde aquí).
+  @@index([sharedGroupId])
   @@map("variant_mappings")
 }
 
@@ -280,6 +288,11 @@ model CampaignItem {
   campaign              Campaign       @relation(fields: [campaignId], references: [id], onDelete: Cascade)
   variantMapping        VariantMapping @relation(fields: [variantMappingId], references: [id], onDelete: Cascade)
 
+  // Remediación (guardian-remediation-v1) — DB-09: FK indexes aditivos
+  // (migración `*_fk_indexes_create` los crea con CREATE INDEX IF NOT EXISTS;
+  // db push los crea desde aquí).
+  @@index([campaignId])
+  @@index([variantMappingId])
   @@map("campaign_items")
 }
 

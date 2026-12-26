@@ -70,8 +70,8 @@ export interface InventoryHarness {
   mockErpPort: jest.Mocked<IErpPort>;
   mockShopifyPort: jest.Mocked<IShopifyPort>;
   mockAuditCreate?: jest.Mock;
-  mockExecuteRaw?: jest.Mock;
   mockSnapshotUpsert?: jest.Mock;
+  mockSnapshotUpdateMany?: jest.Mock;
   mappingPort: InventoryMappingReadPort;
   snapshotWritePort: InventorySnapshotWritePort;
   shopWritePort: ShopInventoryWritePort;
@@ -151,19 +151,19 @@ export function createInventoryHarness(): InventoryHarness {
 }
 
 /**
- * Mocks de la suite «Ajustes end-to-end» (Unidad 3b): auditoría, SQL crudo,
- * columnas fuse_* y fixture de mappings con snapshot (idx 2 = -2/0/0/3/0).
+ * Mocks de la suite «Ajustes end-to-end» (Unidad 3b): auditoría, escritura
+ * tipada de columnas fuse_* (`inventorySnapshot.updateMany`) y fixture de
+ * mappings con snapshot (idx 2 = -2/0/0/3/0).
  */
 export function applyMutationMocks(h: InventoryHarness): void {
   h.mockAuditCreate = jest.fn().mockResolvedValue({ id: 'audit-1' });
-  h.mockExecuteRaw = jest.fn().mockResolvedValue(1);
   h.mockSnapshotUpsert = jest.fn().mockResolvedValue({});
+  h.mockSnapshotUpdateMany = jest.fn().mockResolvedValue({ count: 1 });
 
   (h.mockPrisma as any).auditLog = { create: h.mockAuditCreate };
-  (h.mockPrisma as any).$executeRaw = h.mockExecuteRaw;
-  (h.mockPrisma as any).$executeRawUnsafe = jest.fn().mockResolvedValue(0);
   (h.mockPrisma as any).inventorySnapshot = {
     upsert: h.mockSnapshotUpsert,
+    updateMany: h.mockSnapshotUpdateMany,
   };
 
   h.mockPrisma.variantMapping.findMany.mockResolvedValue(

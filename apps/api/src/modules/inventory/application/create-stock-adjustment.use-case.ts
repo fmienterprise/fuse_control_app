@@ -114,7 +114,6 @@ export class CreateStockAdjustmentUseCase {
         : 0;
     const { actorName, actorRole, whenDate, whenIso } = buildMutationActor(user);
 
-    await this.snapshotWrites.ensureFuseColumns();
     await this.snapshotWrites.recordAdjustment({
       shopifyVariantId: resolvedVariantId,
       quantity: parsedQty,

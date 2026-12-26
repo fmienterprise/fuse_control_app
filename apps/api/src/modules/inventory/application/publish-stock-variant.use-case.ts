@@ -138,7 +138,6 @@ export class PublishStockVariantUseCase {
 
     const { actorName, actorRole, whenDate, whenIso } = buildMutationActor(user);
 
-    await this.snapshotWrites.ensureFuseColumns();
     await this.snapshotWrites.recordPublish({
       shopifyVariantId: resolvedVariantId,
       action,

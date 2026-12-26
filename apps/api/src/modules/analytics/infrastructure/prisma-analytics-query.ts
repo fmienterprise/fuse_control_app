@@ -20,6 +20,12 @@ import {
  * Fase 3 (T5/S2): `findDeliveryModeSales` lee `delivery_mode` del satélite
  * tipado `order_shipments` (sin SQL contra columnas invisibles); las demás
  * consultas usan columnas declaradas y permanecen idénticas.
+ *
+ * Remediación (guardian-remediation-v1, hallazgo 3): `findTopModels` y
+ * `findDeadStock` salen de `$queryRaw` (JOINs crudos sobre variant_mappings /
+ * inventory_snapshots / order_lines) a consultas TIPADAS con agregación en JS
+ * que replica la semántica SQL exacta (ver cada método). Ninguna consulta
+ * nueva en SQL crudo.
  */
 @Injectable()
 export class PrismaAnalyticsQuery implements AnalyticsQueryPort {
@@ -160,35 +166,132 @@ export class PrismaAnalyticsQuery implements AnalyticsQueryPort {
   }
 
   async findTopModels(): Promise<TopModelSalesRow[]> {
-    const rows: TopModelSalesRow[] = await this.prisma.$queryRaw`
-      SELECT 
-        vm."productName" as name,
-        MAX(vm."imageUrl") as "imageUrl",
-        SUM(ol.quantity)::int as "qtySold",
-        ROUND(SUM(CAST(ol."shopifyUnitPricePen" AS numeric) * ol.quantity), 2)::float as revenue,
-        MAX(vm."bsaleSku") as "bsaleSku",
-        COALESCE(SUM(snp."bsaleOfficeAvailable"), 0)::int as "stockBsale"
-      FROM order_lines ol
-      JOIN variant_mappings vm ON ol."shopifyVariantId" = vm."shopifyVariantId"
-      LEFT JOIN inventory_snapshots snp ON vm."shopifyVariantId" = snp."shopifyVariantId"
-      WHERE ol."isShippingService" = false
-      GROUP BY vm."productName"
-      ORDER BY "qtySold" DESC
-      LIMIT 5;
-    `;
-    return rows;
+    // Remediación (hallazgo 3): la agregación SQL se replica en JS sobre filas
+    // tipadas con la MISMA semántica:
+    //  · INNER JOIN variant_mappings → sólo líneas con mapping homologado;
+    //  · LEFT JOIN inventory_snapshots → SUM ignora NULL (COALESCE → 0);
+    //  · MAX(text) → máximo lexicográfico de los no nulos (mismo resultado
+    //    cuando el grupo tiene un solo valor, caso habitual);
+    //  · ROUND(SUM(precio × cantidad), 2) → exacto vía céntimos enteros
+    //    (columna Decimal(12,2): sin deriva de flotantes);
+    //  · ORDER BY qtySold DESC con desempate ESTABLE por primera aparición
+    //    (en SQL el desempate era arbitrario) y LIMIT 5.
+    const [lines, mappings] = await Promise.all([
+      this.prisma.orderLine.findMany({
+        where: { isShippingService: false },
+        select: { shopifyVariantId: true, quantity: true, shopifyUnitPricePen: true },
+      }),
+      this.prisma.variantMapping.findMany({
+        select: {
+          shopifyVariantId: true,
+          productName: true,
+          imageUrl: true,
+          bsaleSku: true,
+          snapshot: { select: { bsaleOfficeAvailable: true } },
+        },
+      }),
+    ]);
+
+    const mappingById = new Map<
+      string,
+      {
+        productName: string;
+        imageUrl: string | null;
+        bsaleSku: string | null;
+        stock: number | null;
+      }
+    >(
+      (mappings ?? []).map((m: any) => [
+        m.shopifyVariantId,
+        {
+          productName: m.productName,
+          imageUrl: m.imageUrl ?? null,
+          bsaleSku: m.bsaleSku ?? null,
+          stock: m.snapshot?.bsaleOfficeAvailable ?? null,
+        },
+      ]),
+    );
+
+    const groups = new Map<
+      string,
+      {
+        qtySold: number;
+        revenueCents: number;
+        imageUrl: string | null;
+        bsaleSku: string | null;
+        stockBsale: number;
+      }
+    >();
+    for (const line of lines ?? []) {
+      const mapping =
+        line.shopifyVariantId != null ? mappingById.get(line.shopifyVariantId) : undefined;
+      if (!mapping) continue; // INNER JOIN variant_mappings
+      const group = groups.get(mapping.productName) ?? {
+        qtySold: 0,
+        revenueCents: 0,
+        imageUrl: null,
+        bsaleSku: null,
+        stockBsale: 0,
+      };
+      const qty = Number(line.quantity ?? 0);
+      group.qtySold += qty;
+      group.revenueCents += Math.round(Number(line.shopifyUnitPricePen ?? 0) * 100) * qty;
+      if (mapping.imageUrl !== null && (group.imageUrl === null || mapping.imageUrl > group.imageUrl)) {
+        group.imageUrl = mapping.imageUrl;
+      }
+      if (mapping.bsaleSku !== null && (group.bsaleSku === null || mapping.bsaleSku > group.bsaleSku)) {
+        group.bsaleSku = mapping.bsaleSku;
+      }
+      if (mapping.stock !== null) group.stockBsale += mapping.stock;
+      groups.set(mapping.productName, group);
+    }
+
+    const rows: TopModelSalesRow[] = [...groups.entries()].map(([name, group]) => ({
+      name,
+      imageUrl: group.imageUrl,
+      qtySold: group.qtySold,
+      revenue: group.revenueCents / 100,
+      bsaleSku: group.bsaleSku,
+      stockBsale: group.stockBsale,
+    }));
+    rows.sort((a, b) => b.qtySold - a.qtySold); // estable: desempate por aparición
+    return rows.slice(0, 5); // LIMIT 5
   }
 
   async findDeadStock(): Promise<DeadStockRow | undefined> {
-    const rows: DeadStockRow[] = await this.prisma.$queryRaw`
-      SELECT 
-        count(DISTINCT vm."productName")::int as "deadStockCount",
-        COALESCE(SUM(snp."bsaleOfficeAvailable"), 0)::int as "deadStockUnits"
-      FROM variant_mappings vm
-      JOIN inventory_snapshots snp ON vm."shopifyVariantId" = snp."shopifyVariantId"
-      LEFT JOIN order_lines ol ON vm."shopifyVariantId" = ol."shopifyVariantId"
-      WHERE ol."id" IS NULL AND snp."bsaleOfficeAvailable" > 5;
-    `;
-    return rows[0];
+    // Remediación (hallazgo 3): los JOINs crudos se replican con filas tipadas
+    // y la MISMA semántica:
+    //  · INNER JOIN inventory_snapshots → sólo snapshots con mapping;
+    //  · LEFT JOIN order_lines WHERE ol.id IS NULL → mappings SIN ninguna
+    //    línea de pedido (cualquier valor de isShippingService);
+    //  · snp."bsaleOfficeAvailable" > 5 → en el `where` tipado (NULL excluido);
+    //  · count(DISTINCT productName) → Set; SUM + COALESCE → 0.
+    // El SQL devolvía SIEMPRE una fila: acá también.
+    const [snapshots, lines] = await Promise.all([
+      this.prisma.inventorySnapshot.findMany({
+        where: { bsaleOfficeAvailable: { gt: 5 } },
+        select: {
+          bsaleOfficeAvailable: true,
+          variantMapping: { select: { productName: true, shopifyVariantId: true } },
+        },
+      }),
+      this.prisma.orderLine.findMany({ select: { shopifyVariantId: true } }),
+    ]);
+
+    const variantIdsWithLines = new Set(
+      (lines ?? [])
+        .map((line: any) => line.shopifyVariantId)
+        .filter((id: any) => id != null), // NULL nunca iguala un id
+    );
+    const productNames = new Set<string>();
+    let deadStockUnits = 0;
+    for (const row of snapshots ?? []) {
+      const mapping = row.variantMapping; // INNER JOIN: sólo filas con mapping
+      if (!mapping) continue;
+      if (variantIdsWithLines.has(mapping.shopifyVariantId)) continue; // ol.id IS NULL
+      productNames.add(mapping.productName);
+      deadStockUnits += row.bsaleOfficeAvailable ?? 0; // SUM ignora NULL
+    }
+    return { deadStockCount: productNames.size, deadStockUnits };
   }
 }

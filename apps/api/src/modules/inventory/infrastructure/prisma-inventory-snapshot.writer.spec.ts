@@ -1,18 +1,22 @@
+import * as fs from 'fs';
+import * as path from 'path';
 import { PrismaInventorySnapshotWriter } from './prisma-inventory-snapshot.writer';
 
 function makePrisma() {
   return {
-    $executeRaw: jest.fn().mockResolvedValue(1),
-    $executeRawUnsafe: jest.fn().mockResolvedValue(0),
+    inventorySnapshot: {
+      updateMany: jest.fn().mockResolvedValue({ count: 1 }),
+    },
   } as any;
 }
 
 /**
- * Escrituras crudas en `inventory_snapshots` (fuse_adjusted_* y fuse_publish_*)
- * que antes ejecutaba el controlador: este adaptador debe conservar el SQL
- * exacto y el guard ADD-ONLY de columnas.
+ * Escrituras TIPADAS en `inventory_snapshots` (fuse_adjusted_* y fuse_publish_*)
+ * que antes ejecutaba el controlador como SQL crudo: el adaptador delega en
+ * `prisma.inventorySnapshot.updateMany` sobre las columnas declaradas en
+ * `prisma/schema.prisma`. Sin DDL ni SQL crudo en runtime (DB-01/DB-08).
  */
-describe('PrismaInventorySnapshotWriter — SQL de ajuste y publicación (contrato)', () => {
+describe('PrismaInventorySnapshotWriter — escrituras tipadas de ajuste y publicación (contrato)', () => {
   it('recordAdjustment escribe fuse_adjusted_* y fuse_previous_qty para la variante exacta', async () => {
     const prisma = makePrisma();
     const writer = new PrismaInventorySnapshotWriter(prisma);
@@ -26,24 +30,17 @@ describe('PrismaInventorySnapshotWriter — SQL de ajuste y publicación (contra
       at: new Date('2026-11-24T10:00:00.000Z'),
     });
 
-    expect(prisma.$executeRaw).toHaveBeenCalledTimes(1);
-    const [strings, ...values] = prisma.$executeRaw.mock.calls[0];
-    const sql = strings.join(' ');
-    expect(sql).toContain('UPDATE inventory_snapshots');
-    expect(sql).toContain('fuse_adjusted_qty');
-    expect(sql).toContain('fuse_previous_qty');
-    expect(sql).toContain('fuse_adjustment_reason');
-    expect(sql).toContain('fuse_adjusted_by');
-    expect(sql).toContain('fuse_adjusted_at');
-    expect(sql).toContain('WHERE "shopifyVariantId" =');
-    expect(values).toEqual([
-      2,
-      -2,
-      'Conteo físico',
-      'Samir (Dirección FUSE)',
-      new Date('2026-11-24T10:00:00.000Z'),
-      '454102233',
-    ]);
+    expect(prisma.inventorySnapshot.updateMany).toHaveBeenCalledTimes(1);
+    expect(prisma.inventorySnapshot.updateMany).toHaveBeenCalledWith({
+      where: { shopifyVariantId: '454102233' },
+      data: {
+        fuseAdjustedQty: 2,
+        fusePreviousQty: -2,
+        fuseAdjustmentReason: 'Conteo físico',
+        fuseAdjustedBy: 'Samir (Dirección FUSE)',
+        fuseAdjustedAt: new Date('2026-11-24T10:00:00.000Z'),
+      },
+    });
   });
 
   it('recordPublish escribe fuse_publish_* con la acción y el objetivo exactos', async () => {
@@ -58,37 +55,44 @@ describe('PrismaInventorySnapshotWriter — SQL de ajuste y publicación (contra
       at: new Date('2026-11-24T11:00:00.000Z'),
     });
 
-    const [strings, ...values] = prisma.$executeRaw.mock.calls[0];
-    const sql = strings.join(' ');
-    expect(sql).toContain('fuse_publish_action');
-    expect(sql).toContain('fuse_publish_target_qty');
-    expect(sql).toContain('fuse_published_by');
-    expect(sql).toContain('fuse_published_at');
-    expect(values).toEqual([
-      'publish',
-      3,
-      'Samir (Dirección FUSE)',
-      new Date('2026-11-24T11:00:00.000Z'),
-      '454102231',
-    ]);
+    expect(prisma.inventorySnapshot.updateMany).toHaveBeenCalledTimes(1);
+    expect(prisma.inventorySnapshot.updateMany).toHaveBeenCalledWith({
+      where: { shopifyVariantId: '454102231' },
+      data: {
+        fusePublishAction: 'publish',
+        fusePublishTargetQty: 3,
+        fusePublishedBy: 'Samir (Dirección FUSE)',
+        fusePublishedAt: new Date('2026-11-24T11:00:00.000Z'),
+      },
+    });
   });
 
-  it('ensureFuseColumns ejecuta el ALTER ADD-ONLY una sola vez por instancia', async () => {
+  it('el mecanismo ensureFuseColumns fue retirado por completo — ni puerto, adaptador ni call sites (DB-01)', async () => {
+    const writer = new PrismaInventorySnapshotWriter(makePrisma());
+
+    expect((writer as any).ensureFuseColumns).toBeUndefined();
+
+    const read = (relative: string) =>
+      fs.readFileSync(path.join(__dirname, relative), 'utf8');
+
+    const writerSource = read('prisma-inventory-snapshot.writer.ts');
+    expect(writerSource).not.toContain('ALTER TABLE');
+    expect(writerSource).not.toContain('ADD COLUMN');
+    expect(writerSource).not.toContain('$executeRaw');
+    expect(writerSource).not.toContain('$queryRaw');
+    expect(writerSource).not.toContain('ensureFuseColumns');
+
+    expect(read('../application/inventory.ports.ts')).not.toContain('ensureFuseColumns');
+    expect(read('../application/create-stock-adjustment.use-case.ts')).not.toContain(
+      'ensureFuseColumns',
+    );
+    expect(read('../application/publish-stock-variant.use-case.ts')).not.toContain(
+      'ensureFuseColumns',
+    );
+  });
+
+  it('funciona sin $executeRaw/$executeRawUnsafe — ninguna escritura depende de SQL crudo', async () => {
     const prisma = makePrisma();
-    const writer = new PrismaInventorySnapshotWriter(prisma);
-
-    await writer.ensureFuseColumns();
-    await writer.ensureFuseColumns();
-
-    expect(prisma.$executeRawUnsafe).toHaveBeenCalledTimes(1);
-    const ddl = prisma.$executeRawUnsafe.mock.calls[0][0] as string;
-    expect(ddl).toContain('ALTER TABLE inventory_snapshots');
-    expect(ddl).toContain('ADD COLUMN IF NOT EXISTS fuse_adjusted_qty INTEGER');
-    expect(ddl).toContain('ADD COLUMN IF NOT EXISTS fuse_published_at TIMESTAMP(3)');
-  });
-
-  it('no lanza ni escribe nada cuando Prisma no expone $executeRaw (guard best-effort)', async () => {
-    const prisma = { $executeRawUnsafe: jest.fn().mockResolvedValue(0) } as any;
     const writer = new PrismaInventorySnapshotWriter(prisma);
 
     await expect(
@@ -97,6 +101,15 @@ describe('PrismaInventorySnapshotWriter — SQL de ajuste y publicación (contra
         quantity: 1,
         previousQuantity: 0,
         reason: 'x',
+        by: 'y',
+        at: new Date(),
+      }),
+    ).resolves.toBeUndefined();
+    await expect(
+      writer.recordPublish({
+        shopifyVariantId: '4541',
+        action: 'unpublish',
+        targetQuantity: 0,
         by: 'y',
         at: new Date(),
       }),
