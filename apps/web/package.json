@@ -7,7 +7,8 @@
     "dev": "next dev -p 3020",
     "build": "next build",
     "start": "next start -p 3020",
-    "lint": "next lint"
+    "lint": "next lint",
+    "test": "node --test 'src/**/*.test.ts'"
   },
   "dependencies": {
     "@fuse/shared-types": "workspace:*",
