@@ -10,6 +10,7 @@ import {
 import { ERP_PORT, IErpPort } from '../../../../shared/ports/erp.port';
 
 import { DispatchRecoverySync } from './sync-bsale-dispatches.recovery';
+import { writeTypedState, TypedWriteDb } from '../dual-write-orders.service';
 import {
   BSALE_DISPATCH_SYNC_COMPLETED,
   BSALE_DISPATCH_SYNC_REVIEW,
@@ -442,6 +443,12 @@ export class SyncBsaleDispatchesUseCase {
              AND (${expectedDocumentId}::int IS NULL OR "bsaleDocumentId" = ${expectedDocumentId})
         `;
         if (updated !== 1) return false;
+
+        // Fase 4: el MISMO cierre en el modelo tipado (espejo §4.2), dentro
+        // del MISMO tx y solo cuando el CAS del legado aplicó.
+        await writeTypedState(tx as unknown as TypedWriteDb, order.id, {
+          groups: ['flowState', 'guide', 'dispatch'],
+        });
 
         await tx.auditLog.create({
           data: {

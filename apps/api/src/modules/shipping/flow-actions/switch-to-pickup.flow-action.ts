@@ -12,6 +12,7 @@ import {
   loadFullFlowOrder,
   runWithTransactionalAudit,
 } from './flow-audit-snapshot';
+import { writeTypedState } from '../../sales/application/dual-write-orders.service';
 
 export interface SwitchToPickupInput {
   reason?: string;
@@ -151,6 +152,13 @@ export class SwitchToPickupFlowAction {
           );
         }
 
+        // Fase 4: el MISMO cambio en el modelo tipado, dentro del tx.
+        await writeTypedState(tx, orderId, {
+          groups: [
+            'deliveryMode', 'carrier', 'flowState', 'guide', 'codes', 'document',
+            'emission', 'tracking', 'quote', 'prepared', 'destination',
+          ],
+        });
       },
     );
 

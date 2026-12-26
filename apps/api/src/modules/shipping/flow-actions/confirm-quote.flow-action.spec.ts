@@ -53,6 +53,23 @@ describe('ConfirmQuoteFlowAction — tarifa derivada en el servidor (F5 hallazgo
     expect(argsOf(prisma.$executeRaw)).toEqual(
       expect.arrayContaining(['S/ 13.00 – 16.00']),
     );
+    // Fase 4: el espejo tipado recibe los MISMOS hechos de la cotización.
+    expect(prisma.orderShipment.upsert).toHaveBeenCalledWith(
+      expect.objectContaining({
+        create: expect.objectContaining({
+          flowState: 'QUOTE_CONFIRMED',
+          carrier: 'olva',
+          quote: expect.objectContaining({
+            bulto: 'caja_xs',
+            zona: 'lima',
+            tariffPen: 'S/ 13.00 – 16.00',
+          }),
+          destination: expect.objectContaining({
+            address: 'Av. Los Olivos 123, Lima',
+          }),
+        }),
+      }),
+    );
     expect(audit.write).toHaveBeenCalledWith(
       expect.objectContaining({
         payloadDiff: expect.objectContaining({ tariffPen: 'S/ 13.00 – 16.00' }),
@@ -188,6 +205,43 @@ describe('ConfirmQuoteFlowAction — tarifa derivada en el servidor (F5 hallazgo
     expect(result.quote.tariffPen).toBe('S/ 18.00 – 22.00');
     expect(argsOf(prisma.$executeRaw)).toEqual(
       expect.arrayContaining(['S/ 18.00 – 22.00']),
+    );
+  });
+
+  it('espejo tipado: la sucursal Olva (courier_branch) llega a destination.branch con la MISMA oficina', async () => {
+    const result = await action.execute(
+      'uuid-#1727',
+      {
+        courier: 'olva',
+        bulto: 'caja_xs',
+        zona: 'lima',
+        deliveryAddress: 'Av. Los Olivos 123',
+        olvaDeliveryType: 'O',
+        olvaOfficeId: '161',
+        olvaOfficeName: 'CHANCAY',
+        olvaOfficeAddress: 'PROL SAN MARTIN 403',
+      },
+      user,
+    );
+
+    expect(result.success).toBe(true);
+    expect(prisma.orderShipment.upsert).toHaveBeenCalledWith(
+      expect.objectContaining({
+        create: expect.objectContaining({
+          deliveryMode: 'courier_branch',
+          carrier: 'olva',
+          quote: expect.objectContaining({ courier: 'olva', bulto: 'caja_xs' }),
+          destination: expect.objectContaining({
+            address: 'Av. Los Olivos 123',
+            branch: expect.objectContaining({
+              id: '161',
+              name: 'CHANCAY',
+              address: 'PROL SAN MARTIN 403',
+              found: false,
+            }),
+          }),
+        }),
+      }),
     );
   });
 });

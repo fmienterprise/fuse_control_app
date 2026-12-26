@@ -4,14 +4,17 @@ import { randomUUID } from 'node:crypto';
  * MAPA §4.2 compartido de `orders_journal` (legado) → `orders` +
  * `order_shipments`. Fase 2 (T4) creó aquí el dual-write (espejo por
  * `syncOrder`); la Fase 4 (T6, Contract) RETIRÓ el espejo y su cableado
- * (0 call sites): el modelo tipado ya es la fuente de lectura y el legado
- * solo lo escriben sus propias rutas. Este módulo conserva el ÚNICO mapa
- * que comparten hoy:
+ * (0 call sites): el modelo tipado ya es la fuente de lectura. Este módulo
+ * conserva el ÚNICO mapa que comparten hoy:
  *  · `scripts/backfill-orders-shipments.ts` (backfill idempotente),
- *  · `scripts/verify-orders-parity.ts` (paridad campo por campo), y
+ *  · `scripts/verify-orders-parity.ts` (paridad campo por campo),
  *  · las guardias del DO block de la migración Fase 4
- *    (`generateContractGuardSql` + `scripts/contract-guard.spec.ts`),
- * para que backfill, paridad y DROP no puedan divergir jamás.
+ *    (`generateContractGuardSql` + `scripts/contract-guard.spec.ts`), y
+ *  · `writeTypedState` (Fase 4 — las rutas escriben el modelo tipado con
+ *    este mismo mapa, para que sus escrituras no puedan divergir del
+ *    backfill ni de la paridad),
+ * para que backfill, paridad, escritura de rutas y DROP no puedan divergir
+ * jamás.
  */
 
 /** Subconjunto de PrismaClient que usan los scripts (legado + tablas nuevas). */
@@ -140,7 +143,7 @@ export interface ShipmentUpsertData {
   trackingSnapshot: unknown; createdAt: Date; updatedAt: Date;
 }
 
-const SHIPPING_DOCS_PREFIX = 'shipping-docs/';
+export const SHIPPING_DOCS_PREFIX = 'shipping-docs/';
 
 export const emptyToNull = (value: unknown): string | null => {
   if (value === null || value === undefined) return null;
@@ -331,216 +334,167 @@ export function mapLegacyRowToShipment(row: LegacyOrderRow): ShipmentUpsertData 
 
 export const newUuid = (): string => randomUUID();
 
-// --- Comparación campo por campo (paridad + decisión de skip del backfill) ---
+// --- Fase 4 (T6) — escritura tipada de las rutas (el legado solo como
+// espejo documentado para las lecturas kept-on-legacy). ---
 
-export type ComparisonStatus = 'match' | 'mismatch' | 'missing' | 'excluded';
+/** Grupos §4.2 que una ruta acaba de escribir en el legado y que
+ * `writeTypedState` sincroniza al tipado. El valor tipado sale SIEMPRE de la
+ * fila legada YA escrita: los COALESCE/CASE del SQL se resuelven en el
+ * origen y tipado/legado no divergen (paridad y guardias del DROP). */
+export type TypedSyncGroup =
+  | 'flowState' | 'carrier' | 'guide' | 'codes' | 'document' | 'emission'
+  | 'dispatch' | 'prepared' | 'tracking' | 'deliveryMode'
+  | 'quote' | 'destination' | 'fraud' | 'social';
 
-export interface FieldComparison {
-  /** orders.<column> | order_shipments.<column> | <block>.<clave JSONB> */
-  field: string;
-  status: ComparisonStatus;
-  legacy: unknown;
-  stored: unknown;
-  reason?: string;
-}
-
-const ORDER_FIELDS: ReadonlyArray<readonly [keyof OrderUpsertData, string]> = [
-  ['salesId', 'sales_id'], ['shopifyOrderId', 'shopify_order_id'], ['orderNumber', 'order_number'],
-  ['source', 'source'], ['channel', 'channel'], ['documentTypeId', 'document_type_id'],
-  ['bsaleDocumentId', 'bsale_document_id'], ['bsaleSerialNumber', 'bsale_serial_number'],
-  ['sellerId', 'seller_id'], ['state', 'state'], ['grossTotalPen', 'gross_total_pen'],
-  ['shippingServiceVariantId', 'shipping_service_variant_id'], ['customerName', 'customer_name'],
-  ['customerDocType', 'customer_doc_type'], ['customerDocNumber', 'customer_doc_number'],
-  ['customerPhone', 'customer_phone'], ['salesChannel', 'sales_channel'],
-  ['customerSocialHandle', 'customer_social_handle'], ['isFraudHeld', 'is_fraud_held'],
-  ['errorCode', 'error_code'], ['paidAt', 'paid_at'], ['sourceCreatedAt', 'source_created_at'],
-  ['createdAt', 'created_at'], ['updatedAt', 'updated_at'],
-];
-
-const SHIPMENT_FIELDS: ReadonlyArray<readonly [keyof ShipmentUpsertData, string]> = [
-  ['flowState', 'flow_state'], ['deliveryMode', 'delivery_mode'], ['carrier', 'carrier'],
-  ['guideNumber', 'guide_number'], ['courierVerificationCode', 'courier_verification_code'],
-  ['pickupPin', 'pickup_pin'], ['courierOseId', 'courier_ose_id'],
-  ['emissionSource', 'emission_source'], ['emittedAt', 'emitted_at'],
-  ['documentStorageKey', 'document_storage_key'], ['documentSha256', 'document_sha256'],
-  ['dispatchSerial', 'dispatch_serial'], ['dispatchRetry', 'dispatch_retry'],
-  ['preparedBy', 'prepared_by'], ['preparedAt', 'prepared_at'],
-  ['createdAt', 'created_at'], ['updatedAt', 'updated_at'],
-];
-
-/** Claves JSONB comparadas una por una (cero pérdida también dentro del bloque). */
-const FRAUD_META_KEYS = ['reason', 'heldBy', 'heldAt', 'releasedBy', 'releasedAt'] as const;
-const DESTINATION_KEYS = [
-  'address', 'address2Raw', 'district', 'province', 'region', 'zip',
-  'coords.lat', 'coords.lng', 'branch.id', 'branch.name', 'branch.address',
-  'branch.department', 'branch.found',
-] as const;
-const QUOTE_KEYS = ['bulto', 'zona', 'tariffPen', 'courier', 'carrierHint', 'choiceSource',
-  'choiceConflict'] as const;
-
-const jsonLeaf = (value: any, path: string): unknown =>
-  path.split('.').reduce((acc: any, key) => (acc === null || acc === undefined ? null : acc[key]), value) ?? null;
-
-function deepEqual(a: any, b: any): boolean {
-  if (a === b) return true;
-  if (a === null || b === null || typeof a !== 'object' || typeof b !== 'object') {
-    return String(a) === String(b);
-  }
-  if (a instanceof Date || b instanceof Date) return new Date(a).getTime() === new Date(b).getTime();
-  const keysA = Object.keys(a);
-  if (keysA.length !== Object.keys(b).length) return false;
-  return keysA.every(
-    (key) => Object.prototype.hasOwnProperty.call(b, key) && deepEqual(a[key], b[key]),
-  );
-}
-
-function equal(expected: unknown, stored: unknown): boolean {
-  const a = expected === undefined ? null : expected;
-  const b = stored === undefined ? null : stored;
-  if (a === null || b === null) return a === b;
-  if (a instanceof Date || b instanceof Date) {
-    return new Date(a as any).getTime() === new Date(b as any).getTime();
-  }
-  if (typeof a === 'object' && typeof b === 'object') return deepEqual(a, b);
-  if (typeof a === 'object' || typeof b === 'object') return String(a) === String(b);
-  if (typeof a === 'number' || typeof b === 'number') return Number(a) === Number(b);
-  return String(a) === String(b);
-}
-
-const isDocumentColumn = (field: string): boolean =>
-  field === 'order_shipments.document_storage_key' || field === 'order_shipments.document_sha256';
-
-const documentExclusionReason = (row: LegacyOrderRow): string | null => {
-  const value = emptyToNull(row.shipping_document_url);
-  if (!value || value.startsWith(SHIPPING_DOCS_PREFIX)) return null;
-  const kind = value.startsWith('data:') ? 'data: URI' : 'URL courier';
-  return `shipping_document_url aún en legacy (${kind}) — sin referencia shipping-docs`;
+/** Campos planos de `order_shipments` por grupo (los bloques JSONB y los
+ * grupos de `orders` se tratan aparte). */
+const GROUP_FIELDS: Partial<Record<TypedSyncGroup, readonly (keyof ShipmentUpsertData)[]>> = {
+  flowState: ['flowState'], carrier: ['carrier'], guide: ['guideNumber'],
+  codes: ['courierVerificationCode', 'pickupPin'],
+  document: ['documentStorageKey', 'documentSha256'],
+  emission: ['courierOseId', 'emissionSource', 'emittedAt'],
+  dispatch: ['dispatchSerial', 'dispatchRetry'],
+  prepared: ['preparedBy', 'preparedAt'],
+  tracking: ['trackingSnapshot'], deliveryMode: ['deliveryMode'],
 };
 
-function pushField(
-  out: FieldComparison[],
-  field: string,
-  expected: unknown,
-  stored: unknown,
-  excludedReason?: string | null,
-): void {
-  if (excludedReason) {
-    out.push({ field, status: 'excluded', legacy: expected, stored, reason: excludedReason });
-    return;
-  }
-  out.push({ field, status: equal(expected, stored) ? 'match' : 'mismatch', legacy: expected, stored });
+export interface TypedWriteRequest {
+  /** Grupos legado-autoritativos a sincronizar (post-write). */
+  groups?: readonly TypedSyncGroup[];
 }
 
-/**
- * Compara la fila legada (ya mapeada con §4.2) contra lo almacenado en
- * `orders`/`order_shipments`, campo por campo y clave JSONB por clave JSONB.
- * `missing` = falta la fila nueva; `excluded` = no aplica (con motivo), jamás
- * cuenta como discrepancia.
- */
-export function compareLegacyToStored(
+/** Superficie Prisma mínima del escritor tipado (runtime + dobles). */
+export interface TypedWriteDb {
+  order: {
+    findUnique?(args: any): Promise<any | null>;
+    update?(args: any): Promise<any>;
+    upsert?(args: any): Promise<any>;
+  };
+  orderShipment: {
+    findUnique?(args: any): Promise<any | null>;
+    update?(args: any): Promise<any>;
+    upsert?(args: any): Promise<any>;
+  };
+  $queryRaw?(...args: any[]): Promise<any[]>;
+  queryRaw?(...args: any[]): Promise<any[]>;
+}
+
+async function loadRowForWrite(db: TypedWriteDb, legacyId: string): Promise<LegacyOrderRow | null> {
+  const runner: DualWriteDb = typeof db.$queryRaw === 'function'
+    ? (db as unknown as DualWriteDb)
+    : ({ $queryRaw: (s: TemplateStringsArray, ...v: unknown[]) => db.queryRaw!(s, ...v) } as unknown as DualWriteDb);
+  return loadLegacyOrderRow(runner, legacyId);
+}
+
+/** quote §4.1: el bloque legado manda; `choiceSource` (solo tipado) se
+ * conserva cuando el legado ya no lo trae. */
+function quoteBlockFromLegacy(mapped: any, existing: any, row: LegacyOrderRow): unknown {
+  if (mapped) return { ...mapped, choiceSource: mapped.choiceSource ?? existing?.choiceSource ?? null };
+  // Legado sin cotización: limpia los campos duales, conserva el solo-tipado.
+  if (existing) return { choiceSource: existing.choiceSource ?? null, choiceConflict: row.delivery_choice_conflict === true };
+  return null;
+}
+
+/** destination §4.1: ídem con `address2Raw` (solo tipado en Fase 4). */
+function destinationBlockFromLegacy(mapped: any, existing: any): unknown {
+  if (mapped) return { ...mapped, address2Raw: mapped.address2Raw ?? existing?.address2Raw ?? null };
+  if (existing) return { address2Raw: existing.address2Raw ?? null };
+  return null;
+}
+
+function shipmentGroupData(
+  mapped: ShipmentUpsertData | null,
+  existing: any,
   row: LegacyOrderRow,
-  storedOrder: any,
-  storedShipment: any,
-): FieldComparison[] {
-  const out: FieldComparison[] = [];
-  const expectedOrder = mapLegacyRowToOrder(row);
-
-  for (const [key, column] of ORDER_FIELDS) {
-    const field = `orders.${column}`;
-    if (!storedOrder) {
-      out.push({ field, status: 'missing', legacy: expectedOrder[key], stored: null });
-      continue;
-    }
-    pushField(out, field, expectedOrder[key], storedOrder[key]);
+  groups: readonly TypedSyncGroup[],
+): Record<string, unknown> {
+  const out: Record<string, unknown> = {};
+  for (const group of groups) {
+    const fields = GROUP_FIELDS[group];
+    if (fields) for (const field of fields) out[field] = mapped?.[field] ?? null;
   }
-  // JSONB de orders: fraud_hold_meta (5 claves) + review_context (opaco).
-  for (const key of FRAUD_META_KEYS) {
-    const field = `orders.fraud_hold_meta.${key}`;
-    const expected = jsonLeaf(expectedOrder.fraudHoldMeta, key);
-    if (!storedOrder) {
-      out.push({ field, status: 'missing', legacy: expected, stored: null });
-      continue;
-    }
-    pushField(out, field, expected, jsonLeaf(storedOrder.fraudHoldMeta, key));
-  }
-  if (!storedOrder) {
-    out.push({ field: 'orders.review_context', status: 'missing',
-      legacy: expectedOrder.reviewContext, stored: null });
-  } else {
-    pushField(out, 'orders.review_context', expectedOrder.reviewContext, storedOrder.reviewContext);
-  }
-
-  const expectedShipment = mapLegacyRowToShipment(row);
-  const exclusionReason = shipmentExclusionReason(row);
-  const documentReason = documentExclusionReason(row);
-
-  if (!expectedShipment) {
-    // Legado sin logística: el espejo debe estar vacío (o vacío de datos).
-    const pairs: Array<[string, unknown, string]> = SHIPMENT_FIELDS.map(([key, column]) => [
-      `order_shipments.${column}`,
-      storedShipment ? storedShipment[key] : null,
-      column,
-    ]);
-    pairs.push(
-      ['order_shipments.destination', storedShipment?.destination ?? null, 'destination'],
-      ['order_shipments.quote', storedShipment?.quote ?? null, 'quote'],
-      ['order_shipments.tracking_snapshot', storedShipment?.trackingSnapshot ?? null, 'tracking_snapshot'],
-    );
-    for (const [field, storedValue, label] of pairs) {
-      if (!storedShipment) {
-        out.push({ field, status: 'excluded', legacy: null, stored: null, reason: exclusionReason ?? undefined });
-      } else if (storedValue !== null && storedValue !== undefined) {
-        out.push({ field, status: 'mismatch', legacy: null, stored: storedValue,
-          reason: `${exclusionReason ?? 'sin datos de logística'}: el espejo aún conserva ${label}` });
-      } else {
-        out.push({ field, status: 'match', legacy: null, stored: null });
-      }
-    }
-    return out;
-  }
-
-  for (const [key, column] of SHIPMENT_FIELDS) {
-    const field = `order_shipments.${column}`;
-    if (!storedShipment) {
-      out.push({ field, status: 'missing', legacy: expectedShipment[key], stored: null });
-      continue;
-    }
-    const storedNil =
-      storedShipment[key] === null || storedShipment[key] === undefined;
-    const reason = isDocumentColumn(field) ? documentReason : null;
-    if (reason && storedNil) {
-      // Documento aún en legado (data:/URL courier): exclusión documentada.
-      out.push({ field, status: 'excluded', legacy: expectedShipment[key], stored: null, reason });
-      continue;
-    }
-    pushField(out, field, expectedShipment[key], storedShipment[key]);
-  }
-
-  const jsonBlocks: ReadonlyArray<[string, unknown, unknown, readonly string[]]> = [
-    ['order_shipments.destination', expectedShipment.destination, storedShipment?.destination, DESTINATION_KEYS],
-    ['order_shipments.quote', expectedShipment.quote, storedShipment?.quote, QUOTE_KEYS],
-    ['order_shipments.tracking_snapshot', expectedShipment.trackingSnapshot, storedShipment?.trackingSnapshot, []],
-  ];
-  for (const [block, expected, stored, keys] of jsonBlocks) {
-    if (keys.length === 0) {
-      if (!storedShipment) {
-        out.push({ field: block, status: 'missing', legacy: expected, stored: null });
-      } else {
-        pushField(out, block, expected, stored);
-      }
-      continue;
-    }
-    for (const key of keys) {
-      const field = `${block}.${key}`;
-      if (!storedShipment) {
-        out.push({ field, status: 'missing', legacy: jsonLeaf(expected, key), stored: null });
-        continue;
-      }
-      pushField(out, field, jsonLeaf(expected, key), jsonLeaf(stored, key));
-    }
+  if (groups.includes('quote')) out.quote = quoteBlockFromLegacy(mapped?.quote ?? null, existing?.quote ?? null, row);
+  if (groups.includes('destination')) {
+    out.destination = destinationBlockFromLegacy(mapped?.destination ?? null, existing?.destination ?? null);
   }
   return out;
 }
+
+/**
+ * Escribe el estado de `legacyId` en `orders`/`order_shipments` con el mapa
+ * §4.2: crea la fila tipada si no existe (semántica idempotente del
+ * backfill) y actualiza SOLO los grupos pedidos. Los valores salen de la fila
+ * legada YA escrita → tipado y legado quedan idénticos (paridad y guardias
+ * del DROP siguen satisfacibles). Invocar DESPUÉS del UPDATE legado y dentro
+ * del mismo `$transaction` cuando la ruta lo tenga. Si la fila legada no
+ * tiene datos de logística no se crea satélite (guardia de conteo §4.2).
+ */
+export async function writeTypedState(
+  db: TypedWriteDb,
+  legacyId: string,
+  req: TypedWriteRequest,
+): Promise<void> {
+  // Doble sin superficie tipada (specs legacy fuera de esta migración):
+  // degrada como degradaban sus lecturas, sin romper el contrato del doble.
+  const surface =
+    db?.order && db.orderShipment &&
+    typeof db.order.findUnique === 'function' &&
+    typeof db.order.update === 'function' &&
+    typeof db.order.upsert === 'function' &&
+    typeof db.orderShipment.findUnique === 'function' &&
+    typeof db.orderShipment.update === 'function' &&
+    typeof db.orderShipment.upsert === 'function' &&
+    (typeof db.$queryRaw === 'function' || typeof db.queryRaw === 'function');
+  if (!surface) return;
+  const row = await loadRowForWrite(db, legacyId);
+  if (!row?.salesId) return;
+  const mappedOrder = mapLegacyRowToOrder(row);
+  const mappedShipment = mapLegacyRowToShipment(row);
+  const groups = req.groups ?? [];
+  const shipmentGroups = groups.some((g) => GROUP_FIELDS[g] || g === 'quote' || g === 'destination');
+  const wantsShipment = shipmentGroups && mappedShipment != null;
+
+  const existingOrder = await db.order.findUnique!({ where: { salesId: row.salesId } });
+  const orderData: Record<string, unknown> = {};
+  if (groups.includes('social')) {
+    orderData.salesChannel = mappedOrder.salesChannel;
+    orderData.customerSocialHandle = mappedOrder.customerSocialHandle;
+  }
+  if (groups.includes('fraud')) {
+    orderData.isFraudHeld = mappedOrder.isFraudHeld;
+    orderData.fraudHoldMeta = mappedOrder.fraudHoldMeta;
+  }
+
+  let orderId: string | null = existingOrder?.id ?? null;
+  if (!existingOrder) {
+    const created = await db.order.upsert!({
+      where: { salesId: row.salesId },
+      create: { ...mappedOrder, ...orderData },
+      update: { ...mappedOrder, ...orderData },
+    });
+    orderId = created?.id ?? null;
+  } else if (Object.keys(orderData).length > 0) {
+    await db.order.update!({ where: { salesId: row.salesId }, data: orderData });
+  }
+  if (!wantsShipment || !orderId) return;
+
+  const existingShip = await db.orderShipment.findUnique!({ where: { orderId } });
+  const data = shipmentGroupData(mappedShipment, existingShip, row, groups);
+  if (existingShip) {
+    if (Object.keys(data).length > 0) await db.orderShipment.update!({ where: { orderId }, data });
+    return;
+  }
+  const createData: Record<string, unknown> = {
+    ...(mappedShipment ?? {}),
+    createdAt: mappedShipment?.createdAt ?? asDate(row.createdAt) ?? new Date(0),
+    updatedAt: mappedShipment?.updatedAt ?? asDate(row.updatedAt) ?? new Date(0),
+    dispatchRetry: mappedShipment?.dispatchRetry ?? row.shipping_dispatch_retry ?? null,
+    ...data,
+    orderId,
+  };
+  await db.orderShipment.upsert!({ where: { orderId }, create: createData, update: data });
+}
+
 
 async function loadLegacyOrderRows(db: DualWriteDb): Promise<LegacyOrderRow[]> {
   const sql = `SELECT ${LEGACY_ORDER_COLUMNS} FROM orders_journal ORDER BY "createdAt", id`;
@@ -566,4 +520,9 @@ export {
   ContractGuard,
   buildContractGuards,
   generateContractGuardSql,
+} from './orders-journal-contract';
+export {
+  ComparisonStatus,
+  FieldComparison,
+  compareLegacyToStored,
 } from './orders-journal-contract';

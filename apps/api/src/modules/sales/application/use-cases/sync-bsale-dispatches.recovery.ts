@@ -8,6 +8,7 @@
  */
 import { Logger, Optional } from '@nestjs/common';
 import { DispatchSyncPort, emptySql, sql } from '../ports/dispatch-sync.port';
+import { writeTypedState, TypedWriteDb } from '../dual-write-orders.service';
 import {
   BsaleShippingReader,
   BsaleShippingRecord,
@@ -194,6 +195,11 @@ export class DispatchRecoverySync {
             AND shipping_flow_state = 'DISPATCHED'
         `;
         if (updated !== 1) return false;
+        // Fase 4: el MISMO backfill en el modelo tipado (espejo §4.2), dentro
+        // del MISMO tx y solo cuando el CAS del legado aplicó.
+        await writeTypedState(tx as unknown as TypedWriteDb, order.id, {
+          groups: ['guide', 'dispatch'],
+        });
         await tx.auditLog.create({
           data: {
             userId: null,
@@ -561,6 +567,9 @@ export class DispatchRecoverySync {
                WHERE id = ${order.id}::uuid
                  AND shipping_flow_state = 'DISPATCHED'
             `;
+            await writeTypedState(tx as unknown as TypedWriteDb, order.id, {
+              groups: ['dispatch'],
+            });
             await this.ensureObservation(
               tx,
               order.id,
@@ -624,6 +633,9 @@ export class DispatchRecoverySync {
          WHERE id = ${orderId}::uuid
            AND shipping_flow_state IN ('DISPATCHED', 'DELIVERED_STORE')
       `;
+      await writeTypedState(tx as unknown as TypedWriteDb, orderId, {
+        groups: ['dispatch'],
+      });
       await this.ensureObservation(tx, orderId, observation);
     });
   }

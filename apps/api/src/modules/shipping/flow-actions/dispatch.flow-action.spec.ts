@@ -39,6 +39,21 @@ function makePrisma(order: Record<string, any> | null, extra: Record<string, any
   const prisma: any = {
     $queryRaw: jest.fn(async (strings: TemplateStringsArray) => {
       const sql = strings.join('?');
+      // Carga genérica por id (incluye el relleno §4.2 del espejo tipado):
+      // va PRIMERO para que las ramas específicas no secuestren esa lectura.
+      if (sql.includes('SELECT id')) {
+        return order
+          ? [
+              {
+                ...order,
+                salesId: 'SALES-DISPATCH',
+                shipping_flow_state: state.shipping_flow_state,
+                shipping_dispatch_serial: state.shipping_dispatch_serial,
+                shipping_dispatch_retry: state.shipping_dispatch_retry,
+              },
+            ]
+          : [];
+      }
       if (sql.includes('fraud_hold')) {
         return [{ fraud_hold: false, fraud_hold_reason: null }];
       }
@@ -51,9 +66,6 @@ function makePrisma(order: Record<string, any> | null, extra: Record<string, any
               },
             ]
           : [];
-      }
-      if (sql.includes('SELECT id')) {
-        return order ? [{ ...order, shipping_flow_state: state.shipping_flow_state }] : [];
       }
       return [];
     }),
@@ -80,6 +92,7 @@ function makePrisma(order: Record<string, any> | null, extra: Record<string, any
       findUnique: jest.fn().mockImplementation(async () =>
         order
           ? {
+              id: 'typed-dispatch',
               salesId: 'SALES-DISPATCH',
               isFraudHeld: false,
               fraudHoldMeta: null,
@@ -106,8 +119,15 @@ function makePrisma(order: Record<string, any> | null, extra: Record<string, any
           : null,
       ),
       findMany: jest.fn().mockResolvedValue([]),
+      update: jest.fn().mockResolvedValue({}),
+      upsert: jest.fn().mockImplementation(async (args: any) => ({ id: 'typed-dispatch', ...args?.create })),
     },
-    orderShipment: { findMany: jest.fn().mockResolvedValue([]) },
+    orderShipment: {
+      findMany: jest.fn().mockResolvedValue([]),
+      findUnique: jest.fn().mockResolvedValue(null),
+      update: jest.fn().mockResolvedValue({}),
+      upsert: jest.fn().mockImplementation(async (args: any) => ({ ...args?.create })),
+    },
     $executeRaw: jest.fn(async (strings: TemplateStringsArray, ...args: any[]) => {
       const sql = strings.join('?');
       executedSql.push({ sql, args });
@@ -171,6 +191,14 @@ describe('DispatchFlowAction — T22 failure surfacing and retry', () => {
     );
     expect(observations).toHaveLength(1);
     expect(observations[0].text).toContain('DC01');
+    // Fase 4: espejo tipado con los MISMOS hechos persistidos en el legado.
+    const creates = prisma.orderShipment.upsert.mock.calls.map((c: any) => c[0].create);
+    expect(creates).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ flowState: 'DISPATCHED', preparedBy: 'Fernando' }),
+        expect.objectContaining({ dispatchRetry: true }),
+      ]),
+    );
   });
 
   it('retries a pending failed BSale dispatch via retryPendingDispatch, persists DC01, and clears shipping_dispatch_retry', async () => {
@@ -197,6 +225,14 @@ describe('DispatchFlowAction — T22 failure surfacing and retry', () => {
     });
     expect(state.shipping_dispatch_serial).toBe('DC01-5163');
     expect(state.shipping_dispatch_retry).toBe(false);
+    // Fase 4: el reintento replica serial + limpieza de reintento al tipado.
+    const creates = prisma.orderShipment.upsert.mock.calls.map((c: any) => c[0].create);
+    expect(creates).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ dispatchRetry: false }),
+        expect.objectContaining({ dispatchSerial: 'DC01-5163', dispatchRetry: false }),
+      ]),
+    );
     expect(audit.write).toHaveBeenCalledWith(
       expect.objectContaining({
         actionCode: 'BSALE_SHIPPING_CREATED',
@@ -232,6 +268,11 @@ describe('DispatchFlowAction — T22 failure surfacing and retry', () => {
     });
     expect(state.shipping_dispatch_serial).toBeNull();
     expect(state.shipping_dispatch_retry).toBe(true);
+    expect(prisma.orderShipment.upsert).toHaveBeenCalledWith(
+      expect.objectContaining({
+        create: expect.objectContaining({ dispatchRetry: true }),
+      }),
+    );
     expect(audit.write).toHaveBeenCalledWith(
       expect.objectContaining({
         actionCode: 'BSALE_SHIPPING_FAILED',
@@ -255,5 +296,6 @@ describe('DispatchFlowAction — T22 failure surfacing and retry', () => {
       BadRequestException,
     );
     expect(erp.createDocumentShipping).not.toHaveBeenCalled();
+    expect(prisma.orderShipment.upsert).not.toHaveBeenCalled();
   });
 });

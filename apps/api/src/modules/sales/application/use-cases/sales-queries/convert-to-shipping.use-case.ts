@@ -17,6 +17,7 @@ import { shippingConversionRejection } from '../../../domain/order-conversion.ru
 import { addShippingToGross } from '../../../domain/shipping-service-totals';
 import { SalesOrderLookupService } from './sales-order-lookup.service';
 import { BsaleVoidGuardService } from './bsale-void-guard.service';
+import { writeTypedState, TypedWriteDb } from '../../dual-write-orders.service';
 
 export interface ConvertToShippingBody {
   reason?: string;
@@ -205,6 +206,11 @@ export class ConvertSalesOrderToShippingUseCase {
                  shipping_carrier = COALESCE(${shippingCarrier}, shipping_carrier)
            WHERE id = ${order.id}::uuid
         `;
+        // Fase 4: los MISMOS datos de envío (resueltos por el COALESCE del
+        // legado) en destination/carrier del modelo tipado (§4.2).
+        await writeTypedState(this.data as unknown as TypedWriteDb, order.id, {
+          groups: ['destination', 'carrier'],
+        });
       }
     } catch {
       // Columnas de envío opcionales

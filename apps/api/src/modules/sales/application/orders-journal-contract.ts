@@ -1,10 +1,16 @@
 import {
   LEGACY_ORDER_COLUMNS,
   LegacyOrderRow,
+  OrderUpsertData,
   SHIPMENT_SOURCE_COLUMNS,
+  SHIPPING_DOCS_PREFIX,
+  ShipmentUpsertData,
   emptyToNull,
   hasShipmentData,
   mapCourierCodes,
+  mapLegacyRowToOrder,
+  mapLegacyRowToShipment,
+  shipmentExclusionReason,
 } from './dual-write-orders.service';
 
 /**
@@ -358,4 +364,215 @@ export function generateContractGuardSql(): string {
   }
   lines.push('END', '$contract_guard$;');
   return lines.join('\n');
+}
+
+// --- Comparación campo por campo (paridad + decisión de skip del backfill) ---
+
+export type ComparisonStatus = 'match' | 'mismatch' | 'missing' | 'excluded';
+
+export interface FieldComparison {
+  /** orders.<column> | order_shipments.<column> | <block>.<clave JSONB> */
+  field: string;
+  status: ComparisonStatus;
+  legacy: unknown;
+  stored: unknown;
+  reason?: string;
+}
+
+const ORDER_FIELDS: ReadonlyArray<readonly [keyof OrderUpsertData, string]> = [
+  ['salesId', 'sales_id'], ['shopifyOrderId', 'shopify_order_id'], ['orderNumber', 'order_number'],
+  ['source', 'source'], ['channel', 'channel'], ['documentTypeId', 'document_type_id'],
+  ['bsaleDocumentId', 'bsale_document_id'], ['bsaleSerialNumber', 'bsale_serial_number'],
+  ['sellerId', 'seller_id'], ['state', 'state'], ['grossTotalPen', 'gross_total_pen'],
+  ['shippingServiceVariantId', 'shipping_service_variant_id'], ['customerName', 'customer_name'],
+  ['customerDocType', 'customer_doc_type'], ['customerDocNumber', 'customer_doc_number'],
+  ['customerPhone', 'customer_phone'], ['salesChannel', 'sales_channel'],
+  ['customerSocialHandle', 'customer_social_handle'], ['isFraudHeld', 'is_fraud_held'],
+  ['errorCode', 'error_code'], ['paidAt', 'paid_at'], ['sourceCreatedAt', 'source_created_at'],
+  ['createdAt', 'created_at'], ['updatedAt', 'updated_at'],
+];
+
+const SHIPMENT_FIELDS: ReadonlyArray<readonly [keyof ShipmentUpsertData, string]> = [
+  ['flowState', 'flow_state'], ['deliveryMode', 'delivery_mode'], ['carrier', 'carrier'],
+  ['guideNumber', 'guide_number'], ['courierVerificationCode', 'courier_verification_code'],
+  ['pickupPin', 'pickup_pin'], ['courierOseId', 'courier_ose_id'],
+  ['emissionSource', 'emission_source'], ['emittedAt', 'emitted_at'],
+  ['documentStorageKey', 'document_storage_key'], ['documentSha256', 'document_sha256'],
+  ['dispatchSerial', 'dispatch_serial'], ['dispatchRetry', 'dispatch_retry'],
+  ['preparedBy', 'prepared_by'], ['preparedAt', 'prepared_at'],
+  ['createdAt', 'created_at'], ['updatedAt', 'updated_at'],
+];
+
+/** Claves JSONB comparadas una por una (cero pérdida también dentro del bloque). */
+const FRAUD_META_KEYS = ['reason', 'heldBy', 'heldAt', 'releasedBy', 'releasedAt'] as const;
+const DESTINATION_KEYS = [
+  'address', 'address2Raw', 'district', 'province', 'region', 'zip',
+  'coords.lat', 'coords.lng', 'branch.id', 'branch.name', 'branch.address',
+  'branch.department', 'branch.found',
+] as const;
+const QUOTE_KEYS = ['bulto', 'zona', 'tariffPen', 'courier', 'carrierHint', 'choiceSource',
+  'choiceConflict'] as const;
+
+const jsonLeaf = (value: any, path: string): unknown =>
+  path.split('.').reduce((acc: any, key) => (acc === null || acc === undefined ? null : acc[key]), value) ?? null;
+
+function deepEqual(a: any, b: any): boolean {
+  if (a === b) return true;
+  if (a === null || b === null || typeof a !== 'object' || typeof b !== 'object') {
+    return String(a) === String(b);
+  }
+  if (a instanceof Date || b instanceof Date) return new Date(a).getTime() === new Date(b).getTime();
+  const keysA = Object.keys(a);
+  if (keysA.length !== Object.keys(b).length) return false;
+  return keysA.every(
+    (key) => Object.prototype.hasOwnProperty.call(b, key) && deepEqual(a[key], b[key]),
+  );
+}
+
+function equal(expected: unknown, stored: unknown): boolean {
+  const a = expected === undefined ? null : expected;
+  const b = stored === undefined ? null : stored;
+  if (a === null || b === null) return a === b;
+  if (a instanceof Date || b instanceof Date) {
+    return new Date(a as any).getTime() === new Date(b as any).getTime();
+  }
+  if (typeof a === 'object' && typeof b === 'object') return deepEqual(a, b);
+  if (typeof a === 'object' || typeof b === 'object') return String(a) === String(b);
+  if (typeof a === 'number' || typeof b === 'number') return Number(a) === Number(b);
+  return String(a) === String(b);
+}
+
+const isDocumentColumn = (field: string): boolean =>
+  field === 'order_shipments.document_storage_key' || field === 'order_shipments.document_sha256';
+
+const documentExclusionReason = (row: LegacyOrderRow): string | null => {
+  const value = emptyToNull(row.shipping_document_url);
+  if (!value || value.startsWith(SHIPPING_DOCS_PREFIX)) return null;
+  const kind = value.startsWith('data:') ? 'data: URI' : 'URL courier';
+  return `shipping_document_url aún en legacy (${kind}) — sin referencia shipping-docs`;
+};
+
+function pushField(
+  out: FieldComparison[],
+  field: string,
+  expected: unknown,
+  stored: unknown,
+  excludedReason?: string | null,
+): void {
+  if (excludedReason) {
+    out.push({ field, status: 'excluded', legacy: expected, stored, reason: excludedReason });
+    return;
+  }
+  out.push({ field, status: equal(expected, stored) ? 'match' : 'mismatch', legacy: expected, stored });
+}
+
+/**
+ * Compara la fila legada (ya mapeada con §4.2) contra lo almacenado en
+ * `orders`/`order_shipments`, campo por campo y clave JSONB por clave JSONB.
+ * `missing` = falta la fila nueva; `excluded` = no aplica (con motivo), jamás
+ * cuenta como discrepancia.
+ */
+export function compareLegacyToStored(
+  row: LegacyOrderRow,
+  storedOrder: any,
+  storedShipment: any,
+): FieldComparison[] {
+  const out: FieldComparison[] = [];
+  const expectedOrder = mapLegacyRowToOrder(row);
+
+  for (const [key, column] of ORDER_FIELDS) {
+    const field = `orders.${column}`;
+    if (!storedOrder) {
+      out.push({ field, status: 'missing', legacy: expectedOrder[key], stored: null });
+      continue;
+    }
+    pushField(out, field, expectedOrder[key], storedOrder[key]);
+  }
+  // JSONB de orders: fraud_hold_meta (5 claves) + review_context (opaco).
+  for (const key of FRAUD_META_KEYS) {
+    const field = `orders.fraud_hold_meta.${key}`;
+    const expected = jsonLeaf(expectedOrder.fraudHoldMeta, key);
+    if (!storedOrder) {
+      out.push({ field, status: 'missing', legacy: expected, stored: null });
+      continue;
+    }
+    pushField(out, field, expected, jsonLeaf(storedOrder.fraudHoldMeta, key));
+  }
+  if (!storedOrder) {
+    out.push({ field: 'orders.review_context', status: 'missing',
+      legacy: expectedOrder.reviewContext, stored: null });
+  } else {
+    pushField(out, 'orders.review_context', expectedOrder.reviewContext, storedOrder.reviewContext);
+  }
+
+  const expectedShipment = mapLegacyRowToShipment(row);
+  const exclusionReason = shipmentExclusionReason(row);
+  const documentReason = documentExclusionReason(row);
+
+  if (!expectedShipment) {
+    // Legado sin logística: el espejo debe estar vacío (o vacío de datos).
+    const pairs: Array<[string, unknown, string]> = SHIPMENT_FIELDS.map(([key, column]) => [
+      `order_shipments.${column}`,
+      storedShipment ? storedShipment[key] : null,
+      column,
+    ]);
+    pairs.push(
+      ['order_shipments.destination', storedShipment?.destination ?? null, 'destination'],
+      ['order_shipments.quote', storedShipment?.quote ?? null, 'quote'],
+      ['order_shipments.tracking_snapshot', storedShipment?.trackingSnapshot ?? null, 'tracking_snapshot'],
+    );
+    for (const [field, storedValue, label] of pairs) {
+      if (!storedShipment) {
+        out.push({ field, status: 'excluded', legacy: null, stored: null, reason: exclusionReason ?? undefined });
+      } else if (storedValue !== null && storedValue !== undefined) {
+        out.push({ field, status: 'mismatch', legacy: null, stored: storedValue,
+          reason: `${exclusionReason ?? 'sin datos de logística'}: el espejo aún conserva ${label}` });
+      } else {
+        out.push({ field, status: 'match', legacy: null, stored: null });
+      }
+    }
+    return out;
+  }
+
+  for (const [key, column] of SHIPMENT_FIELDS) {
+    const field = `order_shipments.${column}`;
+    if (!storedShipment) {
+      out.push({ field, status: 'missing', legacy: expectedShipment[key], stored: null });
+      continue;
+    }
+    const storedNil =
+      storedShipment[key] === null || storedShipment[key] === undefined;
+    const reason = isDocumentColumn(field) ? documentReason : null;
+    if (reason && storedNil) {
+      // Documento aún en legado (data:/URL courier): exclusión documentada.
+      out.push({ field, status: 'excluded', legacy: expectedShipment[key], stored: null, reason });
+      continue;
+    }
+    pushField(out, field, expectedShipment[key], storedShipment[key]);
+  }
+
+  const jsonBlocks: ReadonlyArray<[string, unknown, unknown, readonly string[]]> = [
+    ['order_shipments.destination', expectedShipment.destination, storedShipment?.destination, DESTINATION_KEYS],
+    ['order_shipments.quote', expectedShipment.quote, storedShipment?.quote, QUOTE_KEYS],
+    ['order_shipments.tracking_snapshot', expectedShipment.trackingSnapshot, storedShipment?.trackingSnapshot, []],
+  ];
+  for (const [block, expected, stored, keys] of jsonBlocks) {
+    if (keys.length === 0) {
+      if (!storedShipment) {
+        out.push({ field: block, status: 'missing', legacy: expected, stored: null });
+      } else {
+        pushField(out, block, expected, stored);
+      }
+      continue;
+    }
+    for (const key of keys) {
+      const field = `${block}.${key}`;
+      if (!storedShipment) {
+        out.push({ field, status: 'missing', legacy: jsonLeaf(expected, key), stored: null });
+        continue;
+      }
+      pushField(out, field, jsonLeaf(expected, key), jsonLeaf(stored, key));
+    }
+  }
+  return out;
 }

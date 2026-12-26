@@ -16,6 +16,7 @@ import {
   loadFullFlowOrder,
   runWithTransactionalAudit,
 } from './flow-audit-snapshot';
+import { writeTypedState } from '../../sales/application/dual-write-orders.service';
 
 export interface VoidDispatchAndRevertInput {
   reason?: string;
@@ -169,6 +170,13 @@ export class VoidDispatchAndRevertFlowAction {
            WHERE id = ${orderId}::uuid
         `;
 
+        // Fase 4: la MISMA reversión en el modelo tipado, dentro del tx.
+        await writeTypedState(tx, orderId, {
+          groups: [
+            'flowState', 'carrier', 'guide', 'codes', 'document', 'emission',
+            'dispatch', 'tracking', 'quote', 'prepared',
+          ],
+        });
       },
     );
 

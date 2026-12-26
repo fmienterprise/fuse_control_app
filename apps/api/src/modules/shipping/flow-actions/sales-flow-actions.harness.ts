@@ -100,17 +100,141 @@ export const typedFromFlowOrder = (order: any) => ({
 });
 
 /**
+ * Simulador MINIMO del `UPDATE orders_journal` sobre la fixture: aplica los
+ * `SET` a la MISMA forma en que lo haría Postgres para las expresiones que
+ * usan estas rutas (`?`, literales, NOW(), CASE WHEN, COALESCE/NULLIF), de
+ * modo que la lectura de vuelta (y el espejo tipado `writeTypedState`, que
+ * relee la fila legada YA escrita) devuelvan el valor REAL persistido.
+ * Expresiones no reconocidas dejan la columna intacta (nunca inventan).
+ */
+export const applyUpdateToFixture = (sql: string, args: any[], fixture: any): void => {
+  if (!fixture || !/UPDATE\s+orders_journal/i.test(sql)) return;
+  const setIdx = sql.search(/\bSET\b/i);
+  if (setIdx < 0) return;
+  const whereRel = sql.slice(setIdx).search(/\bWHERE\b/i);
+  const whereAbs = whereRel >= 0 ? setIdx + whereRel : sql.length;
+  const clause = sql.slice(setIdx + 3, whereAbs);
+  const items: string[] = [];
+  let depth = 0;
+  let cur = '';
+  for (const ch of clause) {
+    if (ch === '(') depth += 1;
+    if (ch === ')') depth -= 1;
+    if (ch === ',' && depth === 0) {
+      items.push(cur);
+      cur = '';
+    } else {
+      cur += ch;
+    }
+  }
+  if (cur.trim()) items.push(cur);
+  const idx = { n: 0 };
+  const unquote = (name: string) => name.replace(/"/g, '').trim();
+  for (const item of items) {
+    const eq = item.indexOf('=');
+    if (eq < 0) continue;
+    const column = unquote(item.slice(0, eq));
+    const expr = item.slice(eq + 1).trim();
+    const current = fixture[column];
+    let m: RegExpMatchArray | null;
+    let value: any;
+    if ((m = expr.match(/^\?\s*::(\w+)$/))) {
+      const raw = args[idx.n];
+      idx.n += 1;
+      if (m[1] === 'jsonb' && typeof raw === 'string') {
+        try {
+          value = JSON.parse(raw);
+        } catch {
+          value = raw;
+        }
+      } else {
+        value = raw;
+      }
+    } else if ((m = expr.match(/^\?\s*$/))) {
+      value = args[idx.n];
+      idx.n += 1;
+    } else if (/^NULL$/i.test(expr)) {
+      value = null;
+    } else if (/^TRUE$/i.test(expr)) {
+      value = true;
+    } else if (/^FALSE$/i.test(expr)) {
+      value = false;
+    } else if (/^NOW\(\)$/i.test(expr)) {
+      value = new Date();
+    } else if ((m = expr.match(/^'((?:[^']|'')*)'$/))) {
+      value = m[1].replace(/''/g, "'");
+    } else if (
+      (m = expr.match(
+        /^CASE\s+WHEN\s+\?\s*<>\s*''\s+THEN\s+\?\s+ELSE\s+("[\w]+"|[\w]+)\s+END$/i,
+      ))
+    ) {
+      const a = args[idx.n];
+      const b = args[idx.n + 1];
+      idx.n += 2;
+      value = a !== '' ? b : current;
+    } else if (
+      (m = expr.match(/^CASE\s+WHEN\s+\?\s+THEN\s+\?\s+ELSE\s+("[\w]+"|[\w]+)\s+END$/i))
+    ) {
+      const a = args[idx.n];
+      const b = args[idx.n + 1];
+      idx.n += 2;
+      value = a ? b : current;
+    } else if ((m = expr.match(/^COALESCE\(\s*\?\s*,\s*("[\w]+"|[\w]+)\s*\)$/i))) {
+      const a = args[idx.n];
+      idx.n += 1;
+      value = a ?? current;
+    } else if ((m = expr.match(/^COALESCE\(\s*("[\w]+"|[\w]+)\s*,\s*\?\s*\)$/i))) {
+      const a = args[idx.n];
+      idx.n += 1;
+      value = current ?? a;
+    } else if (
+      (m = expr.match(
+        /^COALESCE\(\s*NULLIF\(\s*("[\w]+"|[\w]+)\s*,\s*''\s*\)\s*,\s*\?\s*\)$/i,
+      ))
+    ) {
+      const a = args[idx.n];
+      idx.n += 1;
+      const kept = typeof current === 'string' && current.trim() !== '' ? current : null;
+      value = kept ?? a;
+    } else if (
+      (m = expr.match(
+        /^COALESCE\(\s*("[\w]+"|[\w]+)\s*,\s*NULLIF\(\s*\?\s*,\s*''\s*\)\s*\)$/i,
+      ))
+    ) {
+      const a = args[idx.n];
+      idx.n += 1;
+      const next = typeof a === 'string' && a.trim() !== '' ? a : null;
+      value = current ?? next;
+    } else if (
+      (m = expr.match(/^COALESCE\(\s*("[\w]+"|[\w]+)\s*,\s*NOW\(\)\s*\)$/i))
+    ) {
+      value = current ?? new Date();
+    } else {
+      continue;
+    }
+    fixture[column] = value;
+  }
+};
+
+/**
  * Prisma simulado con la misma forma que guide-flow-actions.spec:
  *  - $queryRaw con SELECT … FROM orders_journal WHERE id → carga del pedido
- *  - $executeRaw  → UPDATE (se registra la sentencia para aserciones)
+ *  - $executeRaw  → UPDATE (se registra la sentencia para aserciones y se
+ *    simula sobre la fixture para que las lecturas de vuelta y el espejo
+ *    tipado vean el valor persistido)
  *  - $queryRaw con SELECT de lectura → devuelve lo que el UPDATE persistió
  *
  * Fase 3: las lecturas de flujo/retención son tipadas (orders +
  * order_shipments) y se alimentan de la MISMA fixture legada.
+ * Fase 4: superficie tipada de ESCRITURA (order/orderShipment upsert) para
+ * el espejo `writeTypedState` de las rutas migradas.
  */
 export const makePrisma = (order: ReturnType<typeof makeOrder> | null) => {
   const prisma: any = {
-    $executeRaw: jest.fn().mockResolvedValue(1),
+    $executeRaw: jest.fn().mockImplementation((strings: TemplateStringsArray, ...args: any[]) => {
+      applyUpdateToFixture(strings.join('?'), args, order);
+      return Promise.resolve(1);
+    }),
     $queryRaw: jest.fn(),
     orderJournal: {
       findUnique: jest.fn(),
@@ -133,10 +257,19 @@ export const makePrisma = (order: ReturnType<typeof makeOrder> | null) => {
     order: {
       findUnique: jest
         .fn()
-        .mockImplementation(async () => (order ? typedFromFlowOrder(order) : null)),
+        .mockImplementation(async () =>
+          order ? { id: `typed-${order.id}`, ...typedFromFlowOrder(order) } : null,
+        ),
       findMany: jest.fn().mockResolvedValue([]),
+      update: jest.fn().mockResolvedValue({}),
+      upsert: jest.fn().mockImplementation(async (args: any) => ({ id: `typed-${order?.id}`, ...args?.create })),
     },
-    orderShipment: { findMany: jest.fn().mockResolvedValue([]) },
+    orderShipment: {
+      findMany: jest.fn().mockResolvedValue([]),
+      findUnique: jest.fn().mockResolvedValue(null),
+      update: jest.fn().mockResolvedValue({}),
+      upsert: jest.fn().mockImplementation(async (args: any) => ({ ...args?.create })),
+    },
     orderObservation: { findMany: jest.fn().mockResolvedValue([]) },
     auditLog: { findMany: jest.fn().mockResolvedValue([]) },
   };
@@ -144,7 +277,7 @@ export const makePrisma = (order: ReturnType<typeof makeOrder> | null) => {
     const sql = strings.join('?');
     // Carga del pedido por id
     if (sql.includes('SELECT id')) {
-      return order ? [{ ...order }] : [];
+      return order ? [{ ...order, salesId: 'SALES-FLOW' }] : [];
     }
     // Lectura de vuelta tras el UPDATE (prepare) → devuelve el timestamp real
     if (sql.includes('responsibleAt')) {

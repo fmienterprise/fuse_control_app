@@ -12,6 +12,7 @@ import {
   loadFullFlowOrder,
   runWithTransactionalAudit,
 } from './flow-audit-snapshot';
+import { writeTypedState } from '../../sales/application/dual-write-orders.service';
 
 export interface RevertFlowInput {
   reason?: string;
@@ -185,6 +186,13 @@ export class RevertFlowAction {
           );
         }
 
+        // Fase 4: la MISMA limpieza en el modelo tipado, dentro del tx.
+        await writeTypedState(tx, orderId, {
+          groups: [
+            'flowState', 'carrier', 'guide', 'codes', 'document', 'emission',
+            'tracking', 'quote', 'prepared', 'deliveryMode',
+          ],
+        });
       },
     );
 

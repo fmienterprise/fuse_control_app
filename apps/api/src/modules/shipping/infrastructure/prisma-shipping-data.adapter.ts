@@ -1,6 +1,7 @@
 import { Injectable } from '@nestjs/common';
 import { isOrderUuid } from '../domain/order-ref';
 import { findOrderInWindow, persistGuideRecord } from '../flow-actions/guide-persistence';
+import { writeTypedState } from '../../sales/application/dual-write-orders.service';
 import {
   DeliveryBranchChange,
   FraudHoldChange,
@@ -153,6 +154,8 @@ export class PrismaShippingDataAdapter implements ShippingDataPort {
     await this.prisma.$executeRaw`
       UPDATE orders_journal SET shipping_ose_id = ${String(oseId)} WHERE id = ${orderId}::uuid
     `;
+    // Fase 4: el MISMO OSE id en el modelo tipado (espejo §4.2).
+    await writeTypedState(this.prisma, orderId, { groups: ['emission'] });
   }
 
   async findOrderRef(idOrOrderNumber: string): Promise<ShippingOrderRef | null> {
@@ -193,6 +196,9 @@ export class PrismaShippingDataAdapter implements ShippingDataPort {
          WHERE id = ${orderId}::uuid
       `;
     }
+    // Fase 4: el MISMO estado de retención en el modelo tipado
+    // (orders.isFraudHeld + fraud_hold_meta §4.2).
+    await writeTypedState(this.prisma, orderId, { groups: ['fraud'] });
   }
 
   async getFraudHold(orderId: string): Promise<Record<string, any>> {
@@ -238,6 +244,7 @@ export class PrismaShippingDataAdapter implements ShippingDataPort {
              "updatedAt" = NOW()
        WHERE id = ${orderId}::uuid
     `;
+    await writeTypedState(this.prisma, orderId, { groups: ['carrier'] });
   }
 
   async findClaveOrder(orderNumber: string): Promise<any | null> {
@@ -280,6 +287,8 @@ export class PrismaShippingDataAdapter implements ShippingDataPort {
          SET shipping_shalom_clave = ${shalomClave}
        WHERE id = ${orderId}::uuid
     `;
+    // Fase 4: la clave vive en pickupPin (códigos courier §2.2).
+    await writeTypedState(this.prisma, orderId, { groups: ['codes'] });
   }
 
   async findPrefillRow(orderId: string): Promise<any | null> {
@@ -403,6 +412,9 @@ export class PrismaShippingDataAdapter implements ShippingDataPort {
              delivery_branch_address = ${branch.officeAddress || null}
        WHERE id = ${orderId}::uuid
     `;
+    await writeTypedState(this.prisma, orderId, {
+      groups: ['codes', 'deliveryMode', 'quote', 'destination'],
+    });
   }
 
   async applySecurityCode(orderId: string, securityCode: string | null): Promise<void> {
@@ -411,6 +423,7 @@ export class PrismaShippingDataAdapter implements ShippingDataPort {
          SET shipping_security_code = COALESCE(${securityCode}, shipping_security_code)
        WHERE id = ${orderId}::uuid
     `;
+    await writeTypedState(this.prisma, orderId, { groups: ['codes'] });
   }
 
   async applyQuoteTariffIfEmpty(orderId: string, amount: string): Promise<void> {
@@ -420,6 +433,9 @@ export class PrismaShippingDataAdapter implements ShippingDataPort {
        WHERE id = ${orderId}::uuid
          AND (quote_tariff_pen IS NULL OR TRIM(quote_tariff_pen) = '')
     `;
+    // Espejo desde el legado: si el WHERE no aplicó, el valor legado sigue si
+    // siendo el tipado se relee idéntico (nunca pisa una tarifa ya escrita).
+    await writeTypedState(this.prisma, orderId, { groups: ['quote'] });
   }
 
   async findGuideRow(orderId: string): Promise<any | null> {
@@ -448,5 +464,6 @@ export class PrismaShippingDataAdapter implements ShippingDataPort {
              "updatedAt" = NOW()
        WHERE id = ${orderId}::uuid
     `;
+    await writeTypedState(this.prisma, orderId, { groups: ['tracking'] });
   }
 }

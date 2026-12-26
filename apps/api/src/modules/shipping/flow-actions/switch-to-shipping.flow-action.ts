@@ -12,6 +12,7 @@ import {
   loadFullFlowOrder,
   runWithTransactionalAudit,
 } from './flow-audit-snapshot';
+import { writeTypedState } from '../../sales/application/dual-write-orders.service';
 
 export interface SwitchToShippingInput {
   reason?: string;
@@ -180,6 +181,13 @@ export class SwitchToShippingFlowAction {
           );
         }
 
+        // Fase 4: el MISMO cambio (incluida la dirección) en el modelo tipado.
+        await writeTypedState(tx, orderId, {
+          groups: [
+            'deliveryMode', 'carrier', 'flowState', 'guide', 'codes', 'document',
+            'emission', 'tracking', 'quote', 'prepared', 'destination',
+          ],
+        });
       },
     );
 

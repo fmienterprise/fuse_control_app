@@ -89,6 +89,7 @@ export const makePrisma = (orders: any[]) => {
         const carrier = upd[1] ?? null;
         const codes = forwardCodes(upd[3] ?? null, upd[4] ?? null, carrier);
         return {
+          id: 'typed-guide-echo',
           salesId: 'SALES-ECHO',
           isFraudHeld: false,
           fraudHoldMeta: null,
@@ -103,27 +104,41 @@ export const makePrisma = (orders: any[]) => {
         };
       }),
       findMany: jest.fn().mockResolvedValue([]),
+      update: jest.fn().mockResolvedValue({}),
+      upsert: jest.fn().mockImplementation(async (args: any) => ({
+        id: 'typed-guide-echo',
+        ...args?.create,
+      })),
     },
-    orderShipment: { findMany: jest.fn().mockResolvedValue([]) },
+    orderShipment: {
+      findMany: jest.fn().mockResolvedValue([]),
+      findUnique: jest.fn().mockResolvedValue(null),
+      update: jest.fn().mockResolvedValue({}),
+      upsert: jest.fn().mockImplementation(async (args: any) => ({ ...args?.create })),
+    },
     $executeRaw: jest.fn().mockResolvedValue(1),
     $queryRaw: jest.fn(),
   };
   // Lee de vuelta lo que el último UPDATE persistió (simula SELECT real)
-  prisma.$queryRaw.mockImplementation(async () => {
+  prisma.$queryRaw.mockImplementation(async (strings?: TemplateStringsArray) => {
     const upd = prisma.$executeRaw.mock.calls[prisma.$executeRaw.mock.calls.length - 1];
     if (!upd) return [];
-    return [
-      {
-        shipping_carrier: upd[1],
-        shipping_guide_number: upd[2],
-        shipping_security_code: upd[3],
-        shipping_shalom_clave: upd[4],
-        shipping_document_url: upd[5],
-        shipping_emitted_at: new Date('2026-11-21T20:00:00Z'),
-        shipping_emission_source: upd[6],
-        shipping_ose_id: upd[7],
-      },
-    ];
+    const sql = strings?.join('?') ?? '';
+    const out: any = {
+      shipping_carrier: upd[1],
+      shipping_guide_number: upd[2],
+      shipping_security_code: upd[3],
+      shipping_shalom_clave: upd[4],
+      shipping_document_url: upd[5],
+      shipping_emitted_at: new Date('2026-11-21T20:00:00Z'),
+      shipping_emission_source: upd[6],
+      shipping_ose_id: upd[7],
+    };
+    // La escritura de dirección (emit-guide) se refleja en la fila leída.
+    if (sql.includes('customer_address')) out.customer_address = upd[1];
+    // Fase 4: la fila COMPLETA que relee writeTypedState (espejo §4.2).
+    if (sql.includes('"grossTotalPen"')) out.salesId = 'SALES-ECHO';
+    return [out];
   });
   return prisma;
 };
@@ -162,6 +177,7 @@ export const makeStatefulPrisma = (orders: any[], initial: Record<string, unknow
           row.shipping_carrier,
         );
         return {
+          id: 'typed-guide-state',
           salesId: 'SALES-STATE',
           isFraudHeld: false,
           fraudHoldMeta: null,
@@ -178,8 +194,18 @@ export const makeStatefulPrisma = (orders: any[], initial: Record<string, unknow
         };
       }),
       findMany: jest.fn().mockResolvedValue([]),
+      update: jest.fn().mockResolvedValue({}),
+      upsert: jest.fn().mockImplementation(async (args: any) => ({
+        id: 'typed-guide-state',
+        ...args?.create,
+      })),
     },
-    orderShipment: { findMany: jest.fn().mockResolvedValue([]) },
+    orderShipment: {
+      findMany: jest.fn().mockResolvedValue([]),
+      findUnique: jest.fn().mockResolvedValue(null),
+      update: jest.fn().mockResolvedValue({}),
+      upsert: jest.fn().mockImplementation(async (args: any) => ({ ...args?.create })),
+    },
     // persistGuideRecord → [carrier, guide, security, shalomClave, document, source, oseId, orderId]
     $executeRaw: jest.fn(async (_tpl: unknown, ...values: any[]) => {
       [
@@ -193,9 +219,13 @@ export const makeStatefulPrisma = (orders: any[], initial: Record<string, unknow
       ] = values;
       return 1;
     }),
-    $queryRaw: jest.fn(async () => [
-      { ...row, shipping_emitted_at: new Date('2026-11-24T16:59:45Z') },
-    ]),
+    $queryRaw: jest.fn(async (strings?: TemplateStringsArray) => {
+      const sql = strings?.join('?') ?? '';
+      const out: any = { ...row, shipping_emitted_at: new Date('2026-11-24T16:59:45Z') };
+      // Fase 4: la fila COMPLETA que relee writeTypedState (espejo §4.2).
+      if (sql.includes('"grossTotalPen"')) out.salesId = 'SALES-STATE';
+      return [out];
+    }),
   };
   return prisma;
 };

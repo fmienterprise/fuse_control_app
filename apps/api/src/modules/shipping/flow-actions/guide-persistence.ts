@@ -1,4 +1,5 @@
 import { NotFoundException } from '@nestjs/common';
+import { writeTypedState, TypedWriteDb } from '../../sales/application/dual-write-orders.service';
 
 /**
  * Persistencia de las columnas shipping_* de orders_journal.
@@ -52,9 +53,18 @@ interface PrismaLike {
   order?: {
     findUnique?(args: any): Promise<any | null>;
     findMany?(args?: any): Promise<any[]>;
+    update?(args: any): Promise<any>;
+    upsert?(args: any): Promise<any>;
+  };
+  /** Fase 4: escritura tipada del espejo §4.2 (writeTypedState). */
+  orderShipment?: {
+    findUnique?(args: any): Promise<any | null>;
+    update?(args: any): Promise<any>;
+    upsert?(args: any): Promise<any>;
   };
   $executeRaw(...args: any[]): Promise<number>;
   $queryRaw(...args: any[]): Promise<any[]>;
+  queryRaw?(...args: any[]): Promise<any[]>;
 }
 
 /**
@@ -244,6 +254,12 @@ export async function persistGuideRecord(
            }
      WHERE id = ${record.orderId}::uuid
   `;
+  // Fase 4: la MISMA guía en el modelo tipado (espejo §4.2); la lectura de
+  // vuelta de abajo sigue en el legado (kept: shipping_document_url conserva
+  // data:/URL courier que el tipado no almacena — DB-02).
+  await writeTypedState(prisma as unknown as TypedWriteDb, record.orderId, {
+    groups: ['carrier', 'guide', 'codes', 'document', 'emission'],
+  });
   const rows = await prisma.$queryRaw`
     SELECT shipping_carrier, shipping_guide_number, shipping_security_code,
            shipping_shalom_clave, shipping_document_url, shipping_emitted_at,

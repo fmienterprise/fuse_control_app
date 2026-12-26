@@ -186,8 +186,24 @@ export function makeHarness({
         if (!args?.where?.salesId) return null;
         const order = (orders as any[]).find((candidate) => candidate.salesId === args.where.salesId);
         if (!order) return null;
-        return { salesId: order.salesId, shipment: shipmentState(order) };
+        return { id: `typed-${order.id}`, salesId: order.salesId, shipment: shipmentState(order) };
       }),
+      update: jest.fn().mockResolvedValue({}),
+      upsert: jest.fn().mockImplementation(async (args: any) => ({
+        id: `typed-${args?.where?.salesId}`,
+        ...args?.create,
+      })),
+    },
+    // Fase 4: superficie tipada del espejo writeTypedState.
+    orderShipment: {
+      findUnique: jest.fn((args: any) => {
+        const order = (orders as any[]).find(
+          (candidate) => `typed-${candidate.id}` === args?.where?.orderId,
+        );
+        return order ? { orderId: args.where.orderId, ...shipmentState(order) } : null;
+      }),
+      update: jest.fn().mockResolvedValue({}),
+      upsert: jest.fn().mockImplementation(async (args: any) => ({ ...args?.create })),
     },
     auditLog: {
       findMany: jest.fn(({ where }: any) => audits.filter((row) => matchesWhere(row, where))),
@@ -213,6 +229,21 @@ export function makeHarness({
   store.queryRaw = jest.fn((...args: any[]) => {
     const sqlParts = args[0];
     const sql = Array.isArray(sqlParts) ? sqlParts.join('') : String(sqlParts);
+    // Fase 4: fila COMPLETA por id (writeTypedState relee la fila legada ya
+    // escrita para replicar el espejo §4.2).
+    if (sql.includes('FROM orders_journal WHERE id =')) {
+      const target = (orders as any[]).find((order) => order.id === args[1]);
+      if (!target) return [];
+      return [
+        {
+          ...target,
+          shipping_guide_number: guideNumbers.get(target.id) ?? target.shipping_guide_number ?? null,
+          shipping_dispatch_serial: guides.get(target.id) ?? target.shipping_dispatch_serial ?? null,
+          shipping_dispatch_retry: retryFlags.get(target.id) ?? target.shipping_dispatch_retry ?? null,
+          shipping_flow_state: flows.get(target.id) ?? null,
+        },
+      ];
+    }
     // Relaciones FUSE (BSALE_SHIPPING_CREATED) — para processFuseRelation
     if (sql.includes('actionCode') && sql.includes('BSALE_SHIPPING_CREATED') && sql.includes('payloadDiff')) {
       return creationAudits

@@ -11,6 +11,7 @@ import {
 } from './sales-flow-persistence';
 import { reflectToBsale } from './bsale-reflection';
 import { assertNotFraudHeld } from './fraud-hold';
+import { writeTypedState } from '../../sales/application/dual-write-orders.service';
 import { CustomerNotificationService, CustomerNotificationResult } from './customer-notification.service';
 
 /** Cuerpo de POST /api/sales/orders/:orderId/dispatch (HU-010/HU-011). */
@@ -116,6 +117,8 @@ export class DispatchFlowAction {
              "responsibleAt" = COALESCE("responsibleAt", NOW())
        WHERE id = ${orderId}::uuid
     `;
+    // Fase 4: mismos hechos en el modelo tipado (espejo §4.2).
+    await writeTypedState(this.prisma, orderId, { groups: ['flowState', 'prepared'] });
 
     await this.audit.write({
       userId: user?.id ?? null,
@@ -258,6 +261,7 @@ export class DispatchFlowAction {
              SET shipping_dispatch_retry = FALSE
            WHERE id = ${orderId}::uuid
         `;
+        await writeTypedState(this.prisma, orderId, { groups: ['dispatch'] });
       }
       return { retried: false, created: false, dispatchSerial: existingSerial };
     }
@@ -316,6 +320,7 @@ export class DispatchFlowAction {
                  shipping_dispatch_retry = FALSE
            WHERE id = ${orderId}::uuid
         `;
+        await writeTypedState(this.prisma, orderId, { groups: ['dispatch'] });
       }
       await this.audit.write({
         userId: user?.id ?? null,
@@ -342,6 +347,7 @@ export class DispatchFlowAction {
            SET shipping_dispatch_retry = TRUE
          WHERE id = ${orderId}::uuid
       `;
+      await writeTypedState(this.prisma, orderId, { groups: ['dispatch'] });
       await this.audit.write({
         userId: user?.id ?? null,
         actorRole: user?.role || 'Sistema',

@@ -117,6 +117,17 @@ describe('SyncBsaleDispatchesUseCase (S11)', () => {
           row.payloadDiff?.flowUnchanged === true,
       ),
     ).toBe(true);
+    // Fase 4: el backfill DC01 se replica al modelo tipado dentro del tx.
+    const mirrorData = (harness.store as any).orderShipment.update.mock.calls.map((c: any) => c[0].data);
+    expect(mirrorData).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          guideNumber: '3299552',
+          dispatchSerial: 'DC01-5158',
+          dispatchRetry: false,
+        }),
+      ]),
+    );
   });
 
   it('T22: retries pending failed BSale dispatch, persists DC01, clears shipping_dispatch_retry, and audits BSALE_SHIPPING_CREATED', async () => {

@@ -72,14 +72,23 @@ byte** (la migración nunca corre en tests).
 4. **Código desplegado**: la Fase 4 retire el dual-write (el espejo
    `SELECT`s las 68 columnas legadas y fallaría tras el DROP) — desplegar el
    código de esta fase ANTES de aplicar la migración.
-5. **Escrituras legadas**: las rutas que aún escriben columnas dropeadas con
-   SQL plano (flow-actions: `shipping_flow_state`, `quote_*`, `delivery_*`,
-   `guide-persistence`, etc.) y las lecturas kept-on-legacy
-   (`seller_name`/`customer_instagram`/`delivery_branch_found` en
-   `get-orders`/`get-order-detail`, `shipping_document_url`) deben migrarse
-   al modelo tipado ANTES de aplicar el DROP: tras el DROP, las primeras
-   fallarán con `42703` y las segundas degradan a `null` (ya tienen
-   `try/catch`). Esta migración no se aplica hasta que el usuario lo decida.
+5. **Escrituras duales y lecturas kept-on-legacy**: tras la Fase 4-b, TODA
+   columna dropeada que una ruta escribe ya tiene su gemelo tipado
+   (`writeTypedState` §4.2 en `dual-write-orders.service.ts`, que relee la
+   fila legada YA escrita): el modelo tipado recibe cada hecho con el mismo
+   valor, así que paridad y guardias de arriba siguen satisfacibles. El
+   legado SIGUE escribiéndose (dual documentado) porque lo leen
+   kept-on-legacy: `seller_name`/`customer_instagram`/`delivery_branch_found`
+   en `get-orders`/`get-order-detail`, `shipping_document_url` (DB-02),
+   `loadFullFlowOrder` (snapshot previo de revert/switch/void),
+   `loadDeliveryChoices` (shipment-mapper), `readShippingFlowState`
+   (bsale-void-guard/polling), `prevContact` (update-customer) y los
+   read-backs de `prepare`/`persistGuideRecord`/`getFraudHold`. ANTES de
+   aplicar el DROP hay que migrar esas lecturas al modelo tipado y retirar
+   la mitad legada de los duales: tras el DROP, cualquier `UPDATE
+   orders_journal` sobre una columna dropeada falla con `42703` y las
+   lecturas degradan a `null` (ya tienen `try/catch`). Esta migración no se
+   aplica hasta que el usuario lo decida.
 
 ## Cómo se aplicaría (decisión del usuario)
 

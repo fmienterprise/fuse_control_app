@@ -16,6 +16,7 @@ import {
 } from '../../../domain/shipping-service-totals';
 import { SalesOrderLookupService } from './sales-order-lookup.service';
 import { BsaleVoidGuardService } from './bsale-void-guard.service';
+import { writeTypedState, TypedWriteDb } from '../../dual-write-orders.service';
 
 export interface ConvertToPickupBody {
   reason?: string;
@@ -154,6 +155,10 @@ export class ConvertSalesOrderToPickupUseCase {
              SET shipping_carrier = NULL
            WHERE id = ${order.id}::uuid
         `;
+        // Fase 4: el MISMO vaciado de carrier en el modelo tipado (§4.2).
+        await writeTypedState(this.data as unknown as TypedWriteDb, order.id, {
+          groups: ['carrier'],
+        });
       }
     } catch {
       // Limpieza best-effort de columna SQL plana

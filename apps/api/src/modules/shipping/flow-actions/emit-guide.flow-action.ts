@@ -36,6 +36,7 @@ import {
   normalizePeruMobilePhone,
 } from '../../../shared/adapters/shalom/shalom-shipping.adapter';
 import { findOrderInWindow, loadPersistedCarrier, loadPersistedDeliveryMode, loadPersistedGuideState, loadQuoteBulto, persistGuideRecord } from './guide-persistence';
+import { writeTypedState } from '../../sales/application/dual-write-orders.service';
 import { assertNotFraudHeld } from './fraud-hold';
 
 /** Subconjunto del adaptador Olva que usa este flujo (fácil de mockear). */
@@ -177,6 +178,8 @@ export class EmitGuideFlowAction {
              SET customer_address = ${overrideAddress}
            WHERE id = ${order.id}::uuid
         `;
+        // Fase 4: la MISMA dirección en el modelo tipado (destination §4.2).
+        await writeTypedState(this.prisma, order.id, { groups: ['destination'] });
       } catch {
         // Columna opcional en esquemas antiguos
       }

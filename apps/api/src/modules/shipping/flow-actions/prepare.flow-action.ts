@@ -4,6 +4,7 @@ import { PrismaService } from '../../../shared/infrastructure/prisma.service';
 import { AuditLogWriter } from '../../../shared/infrastructure/audit-log.writer';
 import { isOperationalPickup } from '../../../shared/utils/bsale-document-type';
 import { loadSalesFlowOrder, SALES_FLOW_STATES } from './sales-flow-persistence';
+import { writeTypedState } from '../../sales/application/dual-write-orders.service';
 import { CustomerNotificationService, CustomerNotificationResult } from './customer-notification.service';
 
 /** Cuerpo de POST /api/sales/orders/:orderId/prepare (HU-010, T15). */
@@ -60,6 +61,9 @@ export class PrepareFlowAction {
              shipping_flow_state = ${SALES_FLOW_STATES.PREPARED}
        WHERE id = ${orderId}::uuid
     `;
+    // Fase 4: los MISMOS hechos en el modelo tipado (espejo §4.2); el
+    // read-back de abajo sigue en el legado (kept: fecha/hora REAL persistida).
+    await writeTypedState(this.prisma, orderId, { groups: ['prepared', 'flowState'] });
 
     // Lectura de vuelta: la fecha/hora REAL persistida (no el eco del request)
     const rows: any[] = await this.prisma.$queryRaw`

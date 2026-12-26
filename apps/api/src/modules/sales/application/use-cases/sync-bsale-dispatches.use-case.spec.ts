@@ -30,6 +30,13 @@ describe('SyncBsaleDispatchesUseCase (S11)', () => {
     expect(second.closed).toBe(0);
     expect(harness.audits.filter((row) => row.actionCode === BSALE_DISPATCH_SYNC_COMPLETED)).toHaveLength(1);
     expect(harness.observations).toHaveLength(1);
+    // Fase 4: el cierre se replica al modelo tipado dentro del MISMO tx.
+    const mirrorData = (harness.store as any).orderShipment.update.mock.calls.map((c: any) => c[0].data);
+    expect(mirrorData).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ flowState: 'DISPATCHED', dispatchRetry: false }),
+      ]),
+    );
   });
 
   it('does not close a replacement document when the order changes during the shipping read', async () => {

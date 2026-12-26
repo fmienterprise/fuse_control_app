@@ -14,6 +14,7 @@ import {
   ComputedLineValue,
 } from '../application/use-cases/emit-pending-orders.use-case';
 import { OrderState, MatchStatus } from '@fuse/shared-types';
+import { writeTypedState, TypedSyncGroup } from '../application/dual-write-orders.service';
 
 @Injectable()
 export class PrismaOrderJournalRepository
@@ -316,6 +317,9 @@ export class PrismaOrderJournalRepository
              customer_carrier_hint = COALESCE(customer_carrier_hint, ${contact.customerCarrierHint ?? null})
        WHERE id = ${orderId}::uuid
     `;
+    // Fase 4: los MISMOS contactos (ya resueltos por el COALESCE del legado)
+    // en destination/quote del modelo tipado (espejo §4.2).
+    await writeTypedState(this.prisma, orderId, { groups: ['destination', 'quote'] });
   }
 
   /**
@@ -451,6 +455,29 @@ export class PrismaOrderJournalRepository
          WHERE id = ${created.id}::uuid
       `;
     }
+
+    // Fase 4: la fila `orders` tipada se CREA aquí para toda orden nueva
+    // (semántica idempotente del backfill §4.2: orders = toda fila legada) y
+    // los grupos escritos arriba se replican al modelo tipado con el MISMO
+    // valor persistido en el legado.
+    const typedGroups: TypedSyncGroup[] = [];
+    if (
+      extendedFields.some((value) => value !== undefined) ||
+      deliveryFields.some((value) => value !== undefined)
+    ) {
+      typedGroups.push('destination', 'quote');
+    }
+    if (deliveryFields.some((value) => value !== undefined)) {
+      typedGroups.push('deliveryMode');
+    }
+    if (
+      data.customerInstagram !== undefined ||
+      data.salesChannel !== undefined ||
+      data.sellerName !== undefined
+    ) {
+      typedGroups.push('social');
+    }
+    await writeTypedState(this.prisma, created.id, { groups: typedGroups });
 
     return created;
   }

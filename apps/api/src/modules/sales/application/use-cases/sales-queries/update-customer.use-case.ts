@@ -14,6 +14,7 @@ import {
   validateCustomerName,
 } from '../../../domain/customer-name.rules';
 import { SalesOrderLookupService } from './sales-order-lookup.service';
+import { writeTypedState, TypedWriteDb } from '../../dual-write-orders.service';
 
 export interface UpdateCustomerBody {
   customerName?: string;
@@ -174,6 +175,11 @@ export class UpdateSalesCustomerUseCase {
                seller_name = CASE WHEN ${hasSellerName} THEN ${nextSellerName} ELSE seller_name END
          WHERE id = ${order.id}::uuid
       `;
+      // Fase 4: los MISMOS contactos/redes (resueltos por el CASE del legado)
+      // en destination/social del modelo tipado (espejo §4.2).
+      await writeTypedState(this.data as unknown as TypedWriteDb, order.id, {
+        groups: ['destination', 'social'],
+      });
     }
 
     const resolvedPhone = hasPhone ? nextPhone : (prevContact.customer_phone ?? null);

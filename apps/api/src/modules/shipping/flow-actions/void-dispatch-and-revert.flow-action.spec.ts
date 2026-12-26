@@ -1,11 +1,13 @@
 import { ForbiddenException, BadRequestException } from '@nestjs/common';
 import { VoidDispatchAndRevertFlowAction } from './void-dispatch-and-revert.flow-action';
+import { applyUpdateToFixture } from './sales-flow-actions.harness';
 
 /**
  * void-dispatch-and-revert: anula DC01 en BSale y revierte orders_journal en
  * una sola operación; guard de rol (403) y fail-closed cuando BSale rechaza
  * la anulación (400, sin escribir nada).
- * (Fase 4: el dual-write al espejo fue retirado con la feature.)
+ * Fase 4: dentro de la MISMA transacción la reversión se replica al modelo
+ * tipado (writeTypedState §4.2) con los valores que el UPDATE persistió.
  */
 const ORDER_ID = 'f8eb8791-f285-4007-afbb-c9b56a828c9f';
 
@@ -48,8 +50,31 @@ const makeOrder = (overrides: Record<string, any> = {}) => ({
 
 const makeDeps = (order: any, withTransaction = true) => {
   const prisma: any = {
-    $queryRaw: jest.fn().mockResolvedValue(order ? [order] : []),
-    $executeRaw: jest.fn().mockResolvedValue(1),
+    $queryRaw: jest.fn(async () =>
+      order ? [{ ...order, salesId: 'SALES-VOID' }] : [],
+    ),
+    $executeRaw: jest.fn(async (strings: TemplateStringsArray, ...args: any[]) => {
+      applyUpdateToFixture(strings.join('?'), args, order);
+      return 1;
+    }),
+    // Fase 4: superficie tipada del espejo writeTypedState.
+    order: {
+      findUnique: jest
+        .fn()
+        .mockImplementation(async () =>
+          order ? { id: 'typed-void', salesId: 'SALES-VOID' } : null,
+        ),
+      update: jest.fn().mockResolvedValue({}),
+      upsert: jest.fn().mockImplementation(async (args: any) => ({
+        id: 'typed-void',
+        ...args?.create,
+      })),
+    },
+    orderShipment: {
+      findUnique: jest.fn().mockResolvedValue(null),
+      update: jest.fn().mockResolvedValue({}),
+      upsert: jest.fn().mockImplementation(async (args: any) => ({ ...args?.create })),
+    },
   };
   if (withTransaction) {
     prisma.$transaction = jest.fn(async (cb: (tx: any) => Promise<any>) => cb(prisma));
@@ -78,6 +103,26 @@ describe('VoidDispatchAndRevertFlowAction — anula DC01 y revierte el flujo (fa
     expect(erp.voidDocumentShipping).toHaveBeenCalledTimes(1);
     const updateSql = prisma.$executeRaw.mock.calls[0][0].join('?');
     expect(updateSql).toContain('UPDATE orders_journal');
+    // Fase 4: la MISMA reversión se replica al modelo tipado dentro del tx.
+    expect(prisma.orderShipment.upsert).toHaveBeenCalledWith(
+      expect.objectContaining({
+        create: expect.objectContaining({
+          flowState: null,
+          carrier: null,
+          guideNumber: null,
+          dispatchSerial: null,
+          dispatchRetry: false,
+          preparedBy: null,
+          documentStorageKey: null,
+          quote: expect.objectContaining({
+            bulto: null,
+            zona: null,
+            tariffPen: null,
+            courier: 'shalom',
+          }),
+        }),
+      }),
+    );
   });
 
   it('rol no autorizado (OPERATOR) → 403 sin llamar a BSale ni escribir nada', async () => {
@@ -93,6 +138,7 @@ describe('VoidDispatchAndRevertFlowAction — anula DC01 y revierte el flujo (fa
 
     expect(erp.voidDocumentShipping).not.toHaveBeenCalled();
     expect(prisma.$executeRaw).not.toHaveBeenCalled();
+    expect(prisma.orderShipment.upsert).not.toHaveBeenCalled();
   });
 
   it('BSale rechaza la anulación → 400 fail-closed sin escribir nada', async () => {
@@ -110,5 +156,6 @@ describe('VoidDispatchAndRevertFlowAction — anula DC01 y revierte el flujo (fa
     ).rejects.toThrow(BadRequestException);
 
     expect(prisma.$executeRaw).not.toHaveBeenCalled();
+    expect(prisma.orderShipment.upsert).not.toHaveBeenCalled();
   });
 });

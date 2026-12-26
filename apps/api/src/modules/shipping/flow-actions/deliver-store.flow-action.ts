@@ -9,6 +9,7 @@ import {
   loadSalesFlowOrder,
   SALES_FLOW_STATES,
 } from './sales-flow-persistence';
+import { writeTypedState } from '../../sales/application/dual-write-orders.service';
 import { reflectToBsale } from './bsale-reflection';
 
 /** Cuerpo de POST /api/sales/orders/:orderId/deliver-store (HU-008/HU-011). */
@@ -77,6 +78,9 @@ export class DeliverStoreFlowAction {
          SET shipping_flow_state = ${SALES_FLOW_STATES.DELIVERED_STORE}
        WHERE id = ${orderId}::uuid
     `;
+    // Fase 4: el mismo hecho persistido en el modelo tipado (espejo §4.2;
+    // la lectura kept-on-legacy sigue viendo el valor en el legado).
+    await writeTypedState(this.prisma, orderId, { groups: ['flowState'] });
 
     await this.audit.write({
       userId: user?.id ?? null,

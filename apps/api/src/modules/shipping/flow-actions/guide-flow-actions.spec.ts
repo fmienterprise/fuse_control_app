@@ -70,9 +70,17 @@ describe('EmitGuideFlowAction — emisión real de guía por courier', () => {
 
   it('S4: override.destinationAddress es la calle efectiva y queda persistida para Olva', async () => {
     // Guide-state reads return no guide; the persistence read at the end keeps
-    // the existing mock behavior for the emitted guide.
+    // the existing mock behavior for the emitted guide. La fila COMPLETA que
+    // relee el espejo tipado (writeTypedState) refleja la dirección escrita.
     prisma.$queryRaw.mockImplementation(async (strings: TemplateStringsArray) => {
-      if (strings.join('?').includes('shipping_guide_number')) return [];
+      const sql = strings.join('?');
+      if (sql.includes('"grossTotalPen"')) {
+        const addrCall = prisma.$executeRaw.mock.calls.find((call: any[]) =>
+          String(call[0]).includes('customer_address'),
+        );
+        return [{ salesId: 'SALES-1727', customer_address: addrCall?.[1] ?? null }];
+      }
+      if (sql.includes('shipping_guide_number')) return [];
       const upd = prisma.$executeRaw.mock.calls[prisma.$executeRaw.mock.calls.length - 1];
       return [{ shipping_guide_number: upd?.[2] ?? null }];
     });
@@ -89,6 +97,16 @@ describe('EmitGuideFlowAction — emisión real de guía por courier', () => {
       String(call[0]).includes('customer_address'),
     );
     expect(addressUpdate?.[1]).toBe('Mz A Lt 5, Puente Piedra, Lima');
+    // Fase 4: la MISMA dirección se replica a destination.address (tipado).
+    expect(prisma.orderShipment.upsert).toHaveBeenCalledWith(
+      expect.objectContaining({
+        create: expect.objectContaining({
+          destination: expect.objectContaining({
+            address: 'Mz A Lt 5, Puente Piedra, Lima',
+          }),
+        }),
+      }),
+    );
   });
 
   it('para #1727 resuelve carrier=olva y emite PREPAGADO (who_pays=STORE) con la dirección real', async () => {
@@ -385,6 +403,18 @@ describe('EmitGuideFlowAction — emisión real de guía por courier', () => {
     // persiste un PIN ni clave Shalom (envío a domicilio — el concepto no existe).
     expect(args[2]).toBeNull();
     expect(args[3]).toBeNull();
+    // Fase 4: la MISMA guía se replica al modelo tipado (espejo §4.2).
+    expect(prisma.orderShipment.upsert).toHaveBeenCalledWith(
+      expect.objectContaining({
+        create: expect.objectContaining({
+          carrier: 'olva',
+          guideNumber: '01439999-26',
+          emissionSource: 'courier_api',
+          courierVerificationCode: null,
+          pickupPin: null,
+        }),
+      }),
+    );
   });
 
   it('si la courier rechaza, devuelve el error crudo sin persistir ni inventar guía', async () => {

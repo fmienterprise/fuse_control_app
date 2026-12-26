@@ -76,10 +76,11 @@ describe('RegisterGuideFlowAction — registro manual de guía emitida en el por
       user,
     );
     // T19b: 1 lectura de guía/documento (legada, conservada por
-    // shipping_document_url) + 1 confirmación de persistencia (legada) = 2
-    // lecturas SQL crudas; el guard antifraude y el courier persistido ya
-    // salen del modelo tipado (Fase 3).
-    expect(prisma.$queryRaw).toHaveBeenCalledTimes(2);
+    // shipping_document_url) + 1 confirmación de persistencia (legada) +
+    // 1 relectura de la fila COMPLETA para el espejo tipado (Fase 4,
+    // writeTypedState) = 3 lecturas SQL crudas; el guard antifraude y el
+    // courier persistido salen del modelo tipado (Fase 3).
+    expect(prisma.$queryRaw).toHaveBeenCalledTimes(3);
     expect(prisma.order.findUnique).toHaveBeenCalled();
     expect(result.guideNumber).toBe('103149077'); // valor leído de la BD, no del eco del request
     expect(result.securityCode).toBe('HC7N');

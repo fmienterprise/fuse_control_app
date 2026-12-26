@@ -15,6 +15,7 @@ import {
   officialTariff,
   officialTariffsFor,
 } from '../domain/courier-tariffs';
+import { writeTypedState } from '../../sales/application/dual-write-orders.service';
 
 /** Cuerpo de POST /api/sales/orders/:orderId/confirm-quote (T15). */
 export interface ConfirmQuoteInput {
@@ -211,6 +212,11 @@ export class ConfirmQuoteFlowAction {
          WHERE id = ${orderId}::uuid
       `;
     }
+
+    // Fase 4: la MISMA cotización en el modelo tipado (espejo §4.2).
+    await writeTypedState(this.prisma, orderId, {
+      groups: ['flowState', 'carrier', 'quote', 'destination', 'deliveryMode'],
+    });
 
     await this.audit.write({
       userId: user?.id ?? null,
