@@ -245,3 +245,118 @@ describe('ConfirmQuoteFlowAction — tarifa derivada en el servidor (F5 hallazgo
     );
   });
 });
+
+/**
+ * Auditoría L17 hallazgo HIGH #1 — el alcance Lima/Callao de Olva se impone
+ * en el SERVIDOR: con `zona='lima'` (método 453 o sin método) una orden con
+ * destino fuera de Lima/Callao no puede confirmar su cotización Olva (400
+ * honesto, nada persistido). Método 454, zona `provincia` y pedidos sin
+ * evidencia de destino conservan la cobertura nacional de siempre.
+ */
+describe('ConfirmQuoteFlowAction — alcance Olva Lima/Callao en el servidor (L17 HIGH #1)', () => {
+  let prisma: ReturnType<typeof makePrisma>;
+  let audit: any;
+  let action: ConfirmQuoteFlowAction;
+
+  const shippingOrder = (over: Record<string, any> = {}) =>
+    makeOrder({
+      id: 'uuid-#1728',
+      orderNumber: '#1728',
+      documentTypeId: 50,
+      bsaleDocumentId: 65929,
+      ...over,
+    });
+
+  beforeEach(() => {
+    prisma = makePrisma(shippingOrder());
+    audit = makeAudit();
+    action = new ConfirmQuoteFlowAction(prisma, audit);
+  });
+
+  const confirm = (body: Record<string, any>) =>
+    action.execute(
+      'uuid-#1728',
+      { deliveryAddress: 'Av. Los Olivos 123, Lima', ...body },
+      user,
+    );
+
+  it('zona=lima + destino del pedido FUERA de Lima/Callao → 400 y nada se persiste', async () => {
+    prisma = makePrisma(
+      shippingOrder({
+        customer_address: 'Av. Los Olivos 123',
+        customer_district: 'HUARAL',
+        customer_province: 'HUARAL',
+      }),
+    );
+    action = new ConfirmQuoteFlowAction(prisma, audit);
+
+    await expect(
+      confirm({ courier: 'olva', bulto: 'caja_xs', zona: 'lima' }),
+    ).rejects.toThrow(/OLVA_SCOPE_LIMA_CALLAO/);
+    expect(prisma.$executeRaw).not.toHaveBeenCalled();
+    expect(audit.write).not.toHaveBeenCalled();
+  });
+
+  it('zona=lima + destino del pedido EN cobertura (Lima Metropolitana) → confirma normal', async () => {
+    prisma = makePrisma(
+      shippingOrder({
+        customer_address: 'Av. Los Olivos 123',
+        customer_district: 'LIMA',
+        customer_province: 'LIMA',
+      }),
+    );
+    action = new ConfirmQuoteFlowAction(prisma, audit);
+
+    const result = await confirm({ courier: 'olva', bulto: 'caja_xs', zona: 'lima' });
+
+    expect(result.quote.tariffPen).toBe('S/ 13.00 – 16.00');
+    expect(argsOf(prisma.$executeRaw)).toEqual(expect.arrayContaining(['S/ 13.00 – 16.00']));
+  });
+
+  it('zona=provincia → sin restricción: destino de provincia se confirma (cobertura nacional)', async () => {
+    prisma = makePrisma(
+      shippingOrder({
+        customer_address: 'Av. 1',
+        customer_district: 'HUARAL',
+        customer_province: 'HUARAL',
+      }),
+    );
+    action = new ConfirmQuoteFlowAction(prisma, audit);
+
+    const result = await confirm({ courier: 'olva', bulto: 'caja_s', zona: 'provincia' });
+
+    expect(result.success).toBe(true);
+  });
+
+  it('método 454 (Envío Provincia) → cobertura nacional aunque la zona sea lima', async () => {
+    prisma = makePrisma(
+      shippingOrder({
+        customer_address: 'Av. 1',
+        customer_district: 'HUARAL',
+        customer_province: 'HUARAL',
+      }),
+    );
+    prisma.orderJournal.findFirst.mockImplementation(() =>
+      Promise.resolve({
+        id: 'uuid-#1728',
+        orderNumber: '#1728',
+        shopifyOrderId: null,
+        documentTypeId: 50,
+        bsaleDocumentId: 65929,
+        salesId: 'SALES-FLOW',
+        shippingServiceVariantId: 454,
+      }),
+    );
+    action = new ConfirmQuoteFlowAction(prisma, audit);
+
+    const result = await confirm({ courier: 'olva', bulto: 'caja_xs', zona: 'lima' });
+
+    expect(result.success).toBe(true);
+  });
+
+  it('sin evidencia de destino en el pedido → se confirma (la regla nunca inventa cobertura)', async () => {
+    const result = await confirm({ courier: 'olva', bulto: 'caja_xs', zona: 'lima' });
+
+    expect(result.success).toBe(true);
+  });
+});

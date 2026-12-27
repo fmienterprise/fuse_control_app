@@ -7,6 +7,7 @@ import {
   toOlvaOfficeItems,
   toOlvaUbigeoItems,
 } from '../domain/olva-catalog';
+import { BULTOS, courierBultos, OLVA_PACKAGES } from '../domain/olva-packages';
 import { OLVA_REGISTRY_PORT, OlvaRegistryPort } from './ports/courier-clients.port';
 
 /**
@@ -43,11 +44,19 @@ export class OlvaCatalogsUseCase {
 
     const items = sortOlvaCatalogItems(toOlvaUbigeoItems(raw));
 
+    // Auditoría L17 hallazgo #6 — el catálogo de distritos publica también
+    // los bultos y paquetes oficiales de Olva (dominio `olva-packages`):
+    // la V2 pinta las opciones que devuelve la API y jamás hardcodea las
+    // restricciones de paquetes de Olva («Olva no sirve Caja M»).
+    const olvaBultoIds = courierBultos('olva');
+
     return {
       total: items.length,
       suggestedUbigeoId: suggested ? String(suggested.ubigeo_id) : null,
       suggestedLabel: suggested ? olvaUbigeoLabel(suggested) : null,
       items,
+      bultos: BULTOS.filter((bulto) => olvaBultoIds.includes(bulto.id)),
+      packages: OLVA_PACKAGES,
     };
   }
 

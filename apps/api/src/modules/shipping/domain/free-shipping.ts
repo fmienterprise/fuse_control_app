@@ -7,7 +7,14 @@
  * El dominio pasa a ser la única fuente de la regla: el mapper importa estas
  * constantes y estas funciones, y las queries de ventas componen desde aquí
  * los campos del DTO (`shippingPaymentMode`, `isFreeShipping`,
- * `paidShippingAmountPen`) que la vista solo muestra.
+ * `paidShippingAmountPen`, `hasShippingPaymentInfo`) que la vista solo muestra.
+ *
+ * Auditoría L17 #3/#17 — `paidShippingAmountPen` es la ÚNICA fuente del monto
+ * de flete pagado: la Σ que el front recalculaba (`paidShippingLinesAmountPen`
+ * = Σ líneas de envío × cantidad − descuento asignado, page.tsx:3531-3543) es
+ * EXACTAMENTE `sumShippingServiceLines` del backend, y `effectiveShippingPaymentMode`
+ * (page.tsx:3556-3558) se deriva de estos campos del DTO SIN recomputar:
+ * la V2 jamás vuelve a sumar fletes ni a aplicar el umbral en el navegador.
  *
  * Regla heredada, portada VERBATIM de `shipment-mapper.service.ts`
  * (`const isFreeByThreshold = orderTotalNum >= 500` con `Number(x) || 0`):
@@ -36,6 +43,12 @@ export interface ShippingPaymentDecision {
   isFreeShipping: boolean;
   /** Importe cobrado por las líneas de servicio de envío (0 sin línea). */
   paidShippingAmountPen: number;
+  /**
+   * L17 #3/#17 — ¿hay al menos una línea de servicio de envío?
+   * (`shippingLines.length > 0` del front, page.tsx:3546): el DTO lo publica
+   * para que la V2 derive `effectiveShippingPaymentMode` sin recalcular nada.
+   */
+  hasShippingPaymentInfo: boolean;
 }
 
 export interface ShippingPaymentSource {
@@ -74,5 +87,10 @@ export function decideShippingPayment(source: ShippingPaymentSource): ShippingPa
     isFreeShippingOrder(source.orderGrossPen);
   const shippingPaymentMode: ShippingPaymentMode =
     paidShippingAmountPen > 0 || isFreeShipping ? 'PREPAID' : 'DESTINATION';
-  return { shippingPaymentMode, isFreeShipping, paidShippingAmountPen };
+  return {
+    shippingPaymentMode,
+    isFreeShipping,
+    paidShippingAmountPen,
+    hasShippingPaymentInfo: source.hasShippingLine === true,
+  };
 }

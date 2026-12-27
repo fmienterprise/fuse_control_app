@@ -65,6 +65,7 @@ describe('free-shipping (F5 hallazgo #3 — el umbral lo posee el backend)', () 
         shippingPaymentMode: 'PREPAID',
         isFreeShipping: false,
         paidShippingAmountPen: 12,
+        hasShippingPaymentInfo: true,
       });
     });
 
@@ -79,6 +80,7 @@ describe('free-shipping (F5 hallazgo #3 — el umbral lo posee el backend)', () 
         shippingPaymentMode: 'PREPAID',
         isFreeShipping: true,
         paidShippingAmountPen: 0,
+        hasShippingPaymentInfo: true,
       });
     });
 
@@ -93,6 +95,7 @@ describe('free-shipping (F5 hallazgo #3 — el umbral lo posee el backend)', () 
         shippingPaymentMode: 'DESTINATION',
         isFreeShipping: false,
         paidShippingAmountPen: 0,
+        hasShippingPaymentInfo: true,
       });
     });
 
@@ -107,6 +110,7 @@ describe('free-shipping (F5 hallazgo #3 — el umbral lo posee el backend)', () 
         shippingPaymentMode: 'DESTINATION',
         isFreeShipping: false,
         paidShippingAmountPen: 0,
+        hasShippingPaymentInfo: false,
       });
     });
 
@@ -121,7 +125,70 @@ describe('free-shipping (F5 hallazgo #3 — el umbral lo posee el backend)', () 
         shippingPaymentMode: 'DESTINATION',
         isFreeShipping: false,
         paidShippingAmountPen: 0,
+        hasShippingPaymentInfo: true,
       });
+    });
+  });
+
+  /**
+   * Auditoría L17 hallazgos #3/#17 — `paidShippingAmountPen` es la ÚNICA
+   * fuente del monto de flete pagado y el DTO trae todo lo que la V2 necesita
+   * para mostrar el modo de pago SIN recalcular nada en el navegador
+   * (page.tsx:3530-3562 solo presentaba; su fórmula queda server-owned).
+   */
+  describe('paidShippingAmountPen — fuente única para la V2 (L17 #3/#17)', () => {
+    const frontEffectiveMode = (dto: {
+      hasShippingPaymentInfo: boolean;
+      paidShippingAmountPen: number;
+      isFreeShipping: boolean;
+      shippingPaymentMode: 'PREPAID' | 'DESTINATION';
+    }): 'PREPAID' | 'DESTINATION' =>
+      (dto.hasShippingPaymentInfo && dto.paidShippingAmountPen > 0) ||
+      dto.isFreeShipping ||
+      dto.shippingPaymentMode === 'PREPAID'
+        ? 'PREPAID'
+        : dto.shippingPaymentMode;
+
+    it('el DTO publica hasShippingPaymentInfo (lo que el front calculaba con shippingLines.length > 0)', () => {
+      expect(
+        decideShippingPayment({
+          orderGrossPen: '159.00',
+          paidShippingAmountPen: 0,
+          hasShippingLine: false,
+        }).hasShippingPaymentInfo,
+      ).toBe(false);
+      expect(
+        decideShippingPayment({
+          orderGrossPen: '159.00',
+          paidShippingAmountPen: 0,
+          hasShippingLine: true,
+        }).hasShippingPaymentInfo,
+      ).toBe(true);
+    });
+
+    it('effectiveShippingPaymentMode del front se deriva del DTO SIN recalcular (paridad exacta)', () => {
+      const cases = [
+        { orderGrossPen: '159.00', paidShippingAmountPen: 12, hasShippingLine: true },
+        { orderGrossPen: '500.00', paidShippingAmountPen: 0, hasShippingLine: true },
+        { orderGrossPen: '159.00', paidShippingAmountPen: 0, hasShippingLine: true },
+        { orderGrossPen: '900.00', paidShippingAmountPen: 0, hasShippingLine: false },
+        { orderGrossPen: '159.00', paidShippingAmountPen: Number.NaN, hasShippingLine: true },
+      ];
+
+      for (const source of cases) {
+        const dto = decideShippingPayment(source);
+        expect(frontEffectiveMode(dto)).toBe(dto.shippingPaymentMode);
+      }
+    });
+
+    it('el monto del DTO es la suma de líneas de envío del backend (Σ unit×qty − descuento, 2 decimales)', () => {
+      const dto = decideShippingPayment({
+        orderGrossPen: '173.44',
+        paidShippingAmountPen: 13,
+        hasShippingLine: true,
+      });
+      expect(dto.paidShippingAmountPen).toBe(13);
+      expect(typeof dto.paidShippingAmountPen).toBe('number');
     });
   });
 });

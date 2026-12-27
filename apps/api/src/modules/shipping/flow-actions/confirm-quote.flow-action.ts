@@ -15,6 +15,11 @@ import {
   officialTariff,
   officialTariffsFor,
 } from '../domain/courier-tariffs';
+import {
+  isProvinciaDestination,
+  olvaScopeRejectMessage,
+  shouldRestrictOlvaToLimaCallao,
+} from '../domain/olva-destination-scope';
 import { writeTypedState } from '../../sales/application/dual-write-orders.service';
 
 /** Cuerpo de POST /api/sales/orders/:orderId/confirm-quote (T15). */
@@ -106,6 +111,44 @@ export class ConfirmQuoteFlowAction {
       throw new BadRequestException(
         'olvaOfficeId es obligatorio para confirmar una cotización Olva a Tienda/Agente.',
       );
+    }
+
+    // Auditoría L17 HIGH #1 — el alcance Lima/Callao de Olva se impone en el
+    // SERVIDOR: con `zona='lima'` (método 453 o sin método; el 454 es
+    // cobertura nacional) una orden cuyo destino real está fuera de Lima/
+    // Callao no puede confirmar su cotización Olva (400 honesto, nada
+    // persistido). El destino es la dirección server-owned de la orden; sin
+    // evidencia de destino la regla no puede evaluar y la confirmación sigue
+    // permitida — la regla NUNCA inventa cobertura.
+    if (courier === 'olva' && zona === 'lima') {
+      const scopeRow = await this.loadOlvaScopeRow(orderId);
+      if (
+        shouldRestrictOlvaToLimaCallao({
+          envioCarrier: 'olva',
+          effectiveBulto: bulto,
+          shippingServiceVariantId: scopeRow.shippingServiceVariantId,
+          fichaZona: zona,
+        })
+      ) {
+        const destination = await this.loadOrderDestination(scopeRow.salesId);
+        if (
+          destination &&
+          isProvinciaDestination(
+            {
+              shippingServiceVariantId: scopeRow.shippingServiceVariantId,
+              customerProvince: destination.province ?? null,
+              customerDistrict: destination.district ?? null,
+              deliveryBranchDepartment: destination.branch?.department ?? null,
+            },
+            destination.province ?? null,
+          )
+        ) {
+          const label =
+            [destination.district, destination.province].filter(Boolean).join(' · ') ||
+            'sin distrito';
+          throw new BadRequestException(olvaScopeRejectMessage(label));
+        }
+      }
     }
 
     // F5 hallazgo #2 — la tarifa la posee el backend: se deriva de
@@ -244,5 +287,46 @@ export class ConfirmQuoteFlowAction {
       carrier: courier,
       quote: { bulto, zona, tariffPen },
     };
+  }
+
+  /**
+   * L17 HIGH #1 — método de Shopify de la orden (453 Lima / 454 Provincia) y
+   * `salesId` para cruzar al modelo tipado. Lectura tipada del legado
+   * (`orders_journal` conserva la columna); cualquier fallo responde sin
+   * método para que la regla use solo la zona declarada (nunca un 500).
+   */
+  private async loadOlvaScopeRow(orderId: string): Promise<{
+    shippingServiceVariantId: number | null;
+    salesId: string | null;
+  }> {
+    try {
+      const row = await this.prisma.orderJournal.findFirst({
+        where: { id: orderId },
+        select: { shippingServiceVariantId: true, salesId: true },
+      });
+      return {
+        shippingServiceVariantId: row?.shippingServiceVariantId ?? null,
+        salesId: row?.salesId ?? null,
+      };
+    } catch {
+      return { shippingServiceVariantId: null, salesId: null };
+    }
+  }
+
+  /** Destino server-owned de la orden (JSONB `order_shipments.destination`). */
+  private async loadOrderDestination(
+    salesId: string | null,
+  ): Promise<Record<string, any> | null> {
+    if (!salesId) return null;
+    try {
+      const typed = await this.prisma.order.findUnique({
+        where: { salesId },
+        select: { shipment: { select: { destination: true } } },
+      });
+      const destination: any = typed?.shipment?.destination ?? null;
+      return destination && typeof destination === 'object' ? destination : null;
+    } catch {
+      return null;
+    }
   }
 }

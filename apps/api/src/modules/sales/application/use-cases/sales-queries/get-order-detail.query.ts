@@ -4,8 +4,57 @@ import { sumShippingServiceLines } from '../../../domain/shipping-service-totals
 // F5 hallazgo #3 — el pago del flete (umbral de envío gratis incluido) lo
 // resuelve el dominio de envíos; el detalle solo lo expone en el DTO.
 import { decideShippingPayment } from '../../../../shipping/domain/free-shipping';
+// Auditoría L17 hallazgo HIGH #1 — alcance Olva server-owned en el DTO.
+import {
+  olvaScopeFor,
+  resolvePreselectedCarrier,
+  resolvePreselectedZona,
+} from '../../../../shipping/domain/olva-destination-scope';
+// Auditoría L17 hallazgo #2 — próxima acción server-owned en el DTO.
+import { deriveNextAction } from '../../../../shipping/domain/next-action';
 import { SalesOrderLookupService } from './sales-order-lookup.service';
 import { flowRowFromTypedOrder } from './get-orders.query';
+
+/** Auditoría L17 hallazgo #5 — códigos de revisión de cliente (page.tsx:3917-3923). */
+const CUSTOMER_REVIEW_CODES = new Set([
+  'CLIENT_DNI_INVALID',
+  'CLIENT_DNI_UNVERIFIED',
+  'CLIENT_NAME_MISSING',
+  'CLIENT_CREATION_FAILED',
+  'AMBIGUOUS_CLIENT',
+]);
+
+/** Catálogo de clasificación de revisión del DTO (`null` = fuera de revisión). */
+export type OrderReviewKind = 'customer_data' | 'stock' | 'manual';
+
+/**
+ * page.tsx:3917-3931 — qué tarjeta de remedación vería el operador:
+ *   · fuera de REVIEW_REQUIRED → null (no hay revisión);
+ *   · `showCustomerCompletionCard` (verbatim: sin comprobante + código de
+ *     cliente de los 5, o sin código de stock, o sin DNI/nombre) → customer_data;
+ *   · `INSUFFICIENT_BSALE_STOCK` → stock;
+ *   · el resto → manual.
+ */
+function deriveReviewKind(order: {
+  state?: string | null;
+  errorCode?: string | null;
+  bsaleDocumentId?: number | null;
+  customerDniRuc?: string | null;
+  customerName?: string | null;
+}): OrderReviewKind | null {
+  if (String(order.state ?? '').trim() !== 'REVIEW_REQUIRED') return null;
+  const errorCode = String(order.errorCode ?? '');
+  const isCustomerReviewError = CUSTOMER_REVIEW_CODES.has(errorCode);
+  const showCustomerCompletionCard =
+    !order.bsaleDocumentId &&
+    (isCustomerReviewError ||
+      errorCode !== 'INSUFFICIENT_BSALE_STOCK' ||
+      !String(order.customerDniRuc ?? '').trim() ||
+      !String(order.customerName ?? '').trim());
+  if (showCustomerCompletionCard) return 'customer_data';
+  if (errorCode === 'INSUFFICIENT_BSALE_STOCK') return 'stock';
+  return 'manual';
+}
 
 /**
  * `GET /sales/orders/:id` — Detalle individual por UUID o shopifyOrderId,
@@ -88,6 +137,15 @@ export class GetSalesOrderDetailUseCase {
     }
 
     const lines = Array.isArray(order.lines) ? order.lines : [];
+
+    // Auditoría L17 hallazgo #5 — revisión y faltante server-owned
+    // (page.tsx:3911-3931): la emisión pendiente es sin comprobante BSale y
+    // distinta de COMPLETED; `shortage` compara el stock REAL de BSale
+    // enriquecido contra la cantidad pedido, por línea.
+    const pendingEmission =
+      !order.bsaleDocumentId && String(order.state ?? '') !== 'COMPLETED';
+    const reviewKind = deriveReviewKind(order);
+
     let mappingByVariant = new Map<string, any>();
     let mappingByBsaleVariant = new Map<number, any>();
     if (lines.length > 0 && typeof this.data.variantMapping?.findMany === 'function') {
@@ -128,19 +186,21 @@ export class GetSalesOrderDetailUseCase {
     }
 
     const enrichedLines = lines.map((line: any) => {
-      if (line.isShippingService) return line;
+      if (line.isShippingService) return { ...line, shortage: false };
       const map =
         (line.shopifyVariantId ? mappingByVariant.get(String(line.shopifyVariantId)) : undefined) ??
         (Number(line.bsaleVariantId) > 0
           ? mappingByBsaleVariant.get(Number(line.bsaleVariantId))
           : undefined);
+      const bsaleStock = map?.snapshot?.bsaleOfficeAvailable ?? null;
       return {
         ...line,
         productName: map?.productName ?? null,
         size: map?.size ?? null,
         bsaleSku: map?.bsaleSku ?? null,
-        bsaleStock: map?.snapshot?.bsaleOfficeAvailable ?? null,
+        bsaleStock,
         imageUrl: line.imageUrl ?? map?.imageUrl ?? null,
+        shortage: pendingEmission && typeof bsaleStock === 'number' && bsaleStock < line.quantity,
       };
     });
 
@@ -154,10 +214,76 @@ export class GetSalesOrderDetailUseCase {
       hasShippingLine: shippingLines.length > 0,
     });
 
+    // Auditoría L17 hallazgo HIGH #1 — alcance Olva Lima/Callao server-owned:
+    // la MISMA regla del front (`shouldRestrictOlvaToLimaCallao`) evaluada con
+    // los hechos PERSISTIDOS de la orden: courier (persistido → hint → método
+    // 453/454), bulto de la ficha (o el por defecto `caja_xs` de la
+    // calculadora) y zona (`quote_zona` o preseleccionada desde el destino).
+    // La vista V2 solo MUESTRA este alcance; jamás decide cobertura.
+    const envioCarrier = resolvePreselectedCarrier({
+      shippingCarrier: flowRow.shipping_carrier,
+      customerCarrierHint: flowRow.customer_carrier_hint,
+      shippingServiceVariantId: order.shippingServiceVariantId,
+    });
+    const savedBulto = String(flowRow.quote_bulto ?? '').trim();
+    const effectiveBulto = ['sobre', 'caja_xs', 'caja_s', 'caja_m'].includes(savedBulto)
+      ? savedBulto
+      : 'caja_xs';
+    const savedZona = String(flowRow.quote_zona ?? '').trim();
+    const fichaZona =
+      savedZona === 'lima' || savedZona === 'provincia'
+        ? savedZona
+        : resolvePreselectedZona(
+            {
+              shippingServiceVariantId: order.shippingServiceVariantId,
+              customerProvince: flowRow.customer_province,
+              customerDistrict: flowRow.customer_district,
+              deliveryBranchDepartment: flowRow.delivery_branch_department,
+            },
+            flowRow.customer_province,
+          );
+    const olvaScope = olvaScopeFor({
+      envioCarrier,
+      effectiveBulto,
+      shippingServiceVariantId: order.shippingServiceVariantId,
+      fichaZona,
+    });
+
+    // Auditoría L17 hallazgo #2 — el árbol CTA/hero es del dominio
+    // (`shipping/domain/next-action`): el DTO publica la próxima acción y las
+    // banderas de superficie; la vista solo las presenta. La sesión Shalom
+    // viaja `null` (aún no probada): el detalle no ejecuta el probe de red de
+    // `GET /shipping/couriers/session` — es el mismo estado inicial del front.
+    const actionDecision = deriveNextAction({
+      state: order.state,
+      errorCode: order.errorCode,
+      source: order.source,
+      channel: order.channel,
+      documentTypeId: order.documentTypeId,
+      deliveryMode: flowRow.delivery_mode,
+      deliveryCourier: flowRow.delivery_courier,
+      deliveryBranchId: flowRow.delivery_branch_id,
+      shopifyOrderId: order.shopifyOrderId,
+      bsaleDocumentId: order.bsaleDocumentId,
+      shippingFlowState: flowRow.shipping_flow_state,
+      shippingGuideNumber: flowRow.shipping_guide_number,
+      shippingCarrier: flowRow.shipping_carrier,
+      customerCarrierHint: flowRow.customer_carrier_hint,
+      shippingServiceVariantId: order.shippingServiceVariantId,
+      fraudHold: flowRow.fraud_hold === true,
+      shalomSessionValid: null,
+    });
+
     return {
       ...order,
       lines: enrichedLines,
       ...shippingPayment,
+      olvaScope,
+      reviewKind,
+      nextAction: actionDecision.nextAction,
+      canRegisterGuide: actionDecision.canRegisterGuide,
+      canSwapOrReissue: actionDecision.canSwapOrReissue,
+      showEnvioControls: actionDecision.showEnvioControls,
       shippingFlowState: flowRow.shipping_flow_state ?? null,
       shippingCarrier: flowRow.shipping_carrier ?? null,
       shippingGuideNumber: flowRow.shipping_guide_number ?? null,

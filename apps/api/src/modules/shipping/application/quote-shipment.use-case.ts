@@ -4,8 +4,14 @@ import {
   quoteOlvaOfficial,
 } from '../../../shared/adapters/olva/olva-official-quote';
 import { resolveUbigeoFromCatalog } from '../../../shared/adapters/olva/olva-registry.client';
+import type { OlvaUbigeoEntry } from '../../../shared/adapters/olva/olva-registry.types';
 import { quoteCarrierNotExposedMessage } from '../domain/carrier-switch';
 import { officialTariff, SHALOM_TARIFFS } from '../domain/courier-tariffs';
+import {
+  olvaDestinationInScope,
+  olvaScopeFor,
+  olvaScopeRejectMessage,
+} from '../domain/olva-destination-scope';
 import { OLVA_REGISTRY_PORT, OlvaRegistryPort } from './ports/courier-clients.port';
 
 export interface QuoteRequestBody {
@@ -25,6 +31,12 @@ export interface QuoteRequestBody {
   partnerRate?: boolean;
   /** F5 hallazgo #2 — solo para carrier='shalom': bulto/zona de la tarifa oficial. */
   bulto?: string;
+  /**
+   * Zona de la tarifa Shalom y DECLARACIÓN DE ALCANCE Olva (L17 HIGH #1):
+   * con carrier='olva', `zona='lima'` activa la restricción Lima/Callao de
+   * `domain/olva-destination-scope` sobre el destino de la cotización; sin
+   * zona (o con 'provincia') el alcance es nacional.
+   */
   zona?: string;
 }
 
@@ -78,7 +90,21 @@ export class QuoteOlvaUseCase {
       throw new BadRequestException(quoteCarrierNotExposedMessage(carrier));
     }
 
+    // Auditoría L17 HIGH #1 — alcance Olva server-owned: la zona declarada en
+    // la cotización activa la regla portada (`shouldRestrictOlvaToLimaCallao`).
+    // Sin zona el alcance es `national` (la cotización es stateless: el método
+    // de Shopify 453/454 viaja en la ORDEN y se valida en confirm-quote).
+    // `effectiveBulto` usa el bulto por defecto de la calculadora del front
+    // (`caja_xs`, siempre válido en la lista de la regla).
+    const olvaScope = olvaScopeFor({
+      envioCarrier: 'olva',
+      effectiveBulto: 'caja_xs',
+      shippingServiceVariantId: null,
+      fichaZona: String(body?.zona ?? '').trim() || null,
+    });
+
     let destinationUbigeo = String(body?.destinationUbigeo ?? '').trim();
+    let resolvedHit: OlvaUbigeoEntry | null = null;
     if (!destinationUbigeo) {
       let catalog: any[] = [];
       try {
@@ -102,7 +128,25 @@ export class QuoteOlvaUseCase {
             : 'OLVA_QUOTE_NO_DESTINO: falta la ciudad/provincia reales del destino (o su ubigeo) para cotizar.',
         );
       }
+      resolvedHit = hit;
       destinationUbigeo = hit.ubigeo_code;
+    }
+
+    // L17 HIGH #1 — con alcance `lima_callao` el destino resuelto DEBE estar
+    // en Lima/Callao; fuera de cobertura → 400 honesto y SIN llamar al
+    // cotizador de Olva (el hueco de seguridad queda cerrado en la frontera).
+    if (olvaScope === 'lima_callao') {
+      const inScope = olvaDestinationInScope({
+        ubigeoCode: destinationUbigeo,
+        department: resolvedHit?.department ?? null,
+        province: resolvedHit?.province ?? null,
+      });
+      if (inScope === false) {
+        const label = resolvedHit
+          ? `${resolvedHit.district} · ${resolvedHit.province} (${destinationUbigeo})`
+          : destinationUbigeo;
+        throw new BadRequestException(olvaScopeRejectMessage(label));
+      }
     }
 
     const resolvedOriginUbigeo =
@@ -132,7 +176,7 @@ export class QuoteOlvaUseCase {
               ...(body?.deliveryType === 'O' && cleanOfficeId ? { officeId: cleanOfficeId } : {}),
             })
           : await quoteOlvaOfficial(quoteParams);
-      return { success: true, carrier: 'olva', ...quote };
+      return { success: true, carrier: 'olva', olvaScope, ...quote };
     } catch (err: any) {
       throw new HttpException(String(err?.message ?? err), 502);
     }
