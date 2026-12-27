@@ -1,4 +1,5 @@
 import * as fs from 'node:fs/promises';
+import { readFileSync } from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import {
@@ -378,6 +379,36 @@ describe('ShippingController — evidence upload & download + DeliverStoreFlowAc
     );
     expect(prisma.$executeRaw).not.toHaveBeenCalled();
     expect(erp.addDocumentComment).not.toHaveBeenCalled();
+  });
+
+  it('A4 fail-closed: sin delegate de delivery_evidence la evidencia NO se puede contar → 400 EVIDENCE_REQUIRED (nunca fail-open)', async () => {
+    // Delegate ausente = cuenta inverificable: la regla es ≥1 evidencia, lo
+    // inverificable jamás pasa (antes devolvía 1 y la entrega seguía).
+    delete (prisma as any).deliveryEvidence;
+    const deliverAction = new DeliverStoreFlowAction(prisma, audit, erp);
+
+    const err = await deliverAction
+      .execute(ORDER_ID, { dniVerified: true, confirmed: true }, USER)
+      .catch((e) => e);
+
+    expect(err).toBeInstanceOf(BadRequestException);
+    expect(String(err.message)).toContain('EVIDENCE_REQUIRED');
+    // Ni la escritura de flujo ni la auditoría se ejecutan sin evidencia verificable
+    expect(prisma.$executeRaw).not.toHaveBeenCalled();
+    expect(audit.write).not.toHaveBeenCalled();
+    expect(erp.addDocumentComment).not.toHaveBeenCalled();
+  });
+
+  it('A4: deliver-store no ejecuta DDL en el request path (CREATE TABLE / $executeRawUnsafe retirados)', () => {
+    // Pin estructural (patrón de prisma-inventory-snapshot.writer.spec):
+    // la tabla vive en prisma/schema.prisma (model DeliveryEvidence); la
+    // creación pertenece a las migraciones, jamás al camino de request.
+    const source = readFileSync(
+      path.join(__dirname, '../flow-actions/deliver-store.flow-action.ts'),
+      'utf8',
+    );
+    expect(source).not.toMatch(/CREATE\s+TABLE/i);
+    expect(source).not.toContain('$executeRawUnsafe');
   });
 
   it('deliver-store after uploading evidence succeeds, writes audit and BSale comment', async () => {

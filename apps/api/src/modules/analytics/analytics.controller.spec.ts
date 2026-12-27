@@ -1,5 +1,8 @@
 import { RequestMethod } from '@nestjs/common';
 import { JwtAuthGuard } from '../auth/infrastructure/guards/jwt-auth.guard';
+import { RolesGuard } from '../auth/infrastructure/guards/roles.guard';
+import { ROLES_KEY } from '../auth/infrastructure/decorators/roles.decorator';
+import { UserRole } from '@fuse/shared-types';
 import { AnalyticsController } from './analytics.controller';
 import { GetAnalyticsSummaryUseCase } from './application/get-analytics-summary.use-case';
 
@@ -91,5 +94,25 @@ describe('AnalyticsController — contrato GET analytics/summary', () => {
     await expect(controller.getSummary()).rejects.toThrow(
       'DB_TIMEOUT: consulta lenta',
     );
+  });
+});
+
+describe('AnalyticsController — contrato RBAC (A1)', () => {
+  it('clase con JwtAuthGuard + RolesGuard', () => {
+    const guards = Reflect.getMetadata('__guards__', AnalyticsController) || [];
+    expect(guards).toContain(JwtAuthGuard);
+    expect(guards).toContain(RolesGuard);
+  });
+
+  it('GET summary exige OWNER/SUPER_ADMIN/OPERATOR y excluye CATALOG (metadata @Roles)', () => {
+    const fn = (AnalyticsController.prototype as any).getSummary;
+    const roles = Reflect.getMetadata(ROLES_KEY, fn);
+
+    expect(roles).toEqual([
+      UserRole.OWNER,
+      UserRole.SUPER_ADMIN,
+      UserRole.OPERATOR,
+    ]);
+    expect(roles).not.toContain(UserRole.CATALOG);
   });
 });

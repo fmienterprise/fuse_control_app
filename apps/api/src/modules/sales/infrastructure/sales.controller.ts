@@ -13,8 +13,10 @@ import {
 } from '@nestjs/common';
 import { Request } from 'express';
 import { JwtAuthGuard } from '../../auth/infrastructure/guards/jwt-auth.guard';
+import { RolesGuard } from '../../auth/infrastructure/guards/roles.guard';
+import { Roles } from '../../auth/infrastructure/decorators/roles.decorator';
 import { CurrentUser } from '../../auth/infrastructure/decorators/current-user.decorator';
-import { AuthUser } from '@fuse/shared-types';
+import { AuthUser, UserRole } from '@fuse/shared-types';
 import { ReconcileAmbiguousOrderUseCase } from '../application/use-cases/reconcile-ambiguous-order.use-case';
 import { EmitPendingOrdersUseCase } from '../application/use-cases/emit-pending-orders.use-case';
 import { SalesPollingScheduler } from './sales-polling.scheduler';
@@ -59,6 +61,11 @@ import {
   UpdateSalesCustomerUseCase,
 } from '../application/use-cases/sales-queries/update-customer.use-case';
 
+/** Roles que la V1 permite para el trabajo de Ventas (navigation.config: /sales, /sales/review). */
+const VENTAS_ROLES = [UserRole.OWNER, UserRole.SUPER_ADMIN, UserRole.OPERATOR];
+/** Roles que la V1 muestra en páginas de TODOS los roles (overview + badge del sidebar). */
+const ALL_ROLES = [UserRole.OWNER, UserRole.SUPER_ADMIN, UserRole.OPERATOR, UserRole.CATALOG];
+
 /**
  * G-04/G-05 — Controlador delgado: resuelve guards, rutas, query params,
  * body y usuario, y delega cada endpoint en su caso de uso; ya no toca el
@@ -66,11 +73,12 @@ import {
  * modalidad, el ciclo de vida del comprobante y las validaciones viven en
  * `domain/` y `application/use-cases/sales-queries/`).
  *
- * `sales/...` — contrato idéntico al original: ruta raíz, JwtAuthGuard, 17
- * endpoints, mismos `@HttpCode(200)`, parámetros y JSON de respuesta.
+ * `sales/...` — contrato idéntico al original: ruta raíz, JwtAuthGuard +
+ * RolesGuard (A1: @Roles por endpoint), 17 endpoints, mismos `@HttpCode(200)`,
+ * parámetros y JSON de respuesta.
  */
 @Controller('sales')
-@UseGuards(JwtAuthGuard)
+@UseGuards(JwtAuthGuard, RolesGuard)
 export class SalesController {
   constructor(
     private readonly getOrdersUseCase: GetSalesOrdersUseCase,
@@ -92,11 +100,13 @@ export class SalesController {
 
   @Post('poll-now')
   @HttpCode(HttpStatus.OK)
+  @Roles(...VENTAS_ROLES)
   async pollNow() {
     return this.poller.pollRecentOrders();
   }
 
   @Get('cron-status')
+  @Roles(...VENTAS_ROLES)
   getCronStatus() {
     const now = new Date();
     if (this.bsalePolling && typeof this.bsalePolling.getCronStatus === 'function') {
@@ -125,6 +135,7 @@ export class SalesController {
   }
 
   @Get('orders')
+  @Roles(...ALL_ROLES)
   async getOrders(
     @Query('state') state?: string,
     @Query('search') search?: string,
@@ -151,12 +162,14 @@ export class SalesController {
   }
 
   @Get('review-queue')
+  @Roles(...ALL_ROLES)
   async getReviewQueue() {
     return this.getReviewQueueUseCase.execute();
   }
 
   @Post('orders/:shopifyOrderId/reconcile')
   @HttpCode(HttpStatus.OK)
+  @Roles(...VENTAS_ROLES)
   async reconcileOrder(@Param('shopifyOrderId') shopifyOrderId: string) {
     return this.reconcileUseCase.execute(shopifyOrderId);
   }
@@ -170,6 +183,7 @@ export class SalesController {
    */
   @Post('emit-pending')
   @HttpCode(HttpStatus.OK)
+  @Roles(...VENTAS_ROLES)
   async emitPending(@CurrentUser() user: AuthUser, @Req() req: Request) {
     return this.emitUseCase.execute({
       userId: user?.id,
@@ -180,28 +194,33 @@ export class SalesController {
   }
 
   @Get('orders/:bsaleDocumentId/document')
+  @Roles(...VENTAS_ROLES)
   async getBsaleDocument(@Param('bsaleDocumentId') bsaleDocumentId: string) {
     return this.bsaleReadsUseCase.readDocument(bsaleDocumentId);
   }
 
   /** PDF/enlace real del despacho BSale (DC01) relacionado con el pedido. */
   @Get('orders/:orderId/dispatch-document')
+  @Roles(...VENTAS_ROLES)
   async getDispatchDocument(@Param('orderId') orderId: string) {
     return this.bsaleReadsUseCase.readDispatchDocument(orderId);
   }
 
   @Get('clients/:code')
+  @Roles(...VENTAS_ROLES)
   async getBsaleClient(@Param('code') code: string) {
     return this.bsaleReadsUseCase.readClient(code);
   }
 
   @Get('orders/:id')
+  @Roles(...VENTAS_ROLES)
   async getOrderById(@Param('id') id: string) {
     return this.getOrderDetailUseCase.execute(id);
   }
 
   @Post('orders/:shopifyOrderId/resolve-review')
   @HttpCode(HttpStatus.OK)
+  @Roles(...VENTAS_ROLES)
   async resolveReview(
     @Param('shopifyOrderId') shopifyOrderId: string,
     @Body() body: ResolveSalesReviewBody,
@@ -218,6 +237,7 @@ export class SalesController {
 
   @Post('orders/:shopifyOrderId/reissue-after-void')
   @HttpCode(HttpStatus.OK)
+  @Roles(...VENTAS_ROLES)
   async reissueAfterVoid(
     @Param('shopifyOrderId') shopifyOrderId: string,
     @Body() body: ReissueAfterVoidBody,
@@ -234,6 +254,7 @@ export class SalesController {
 
   @Post('orders/:shopifyOrderId/convert-to-shipping')
   @HttpCode(HttpStatus.OK)
+  @Roles(...VENTAS_ROLES)
   async convertToShipping(
     @Param('shopifyOrderId') shopifyOrderId: string,
     @Body() body: ConvertToShippingBody,
@@ -250,6 +271,7 @@ export class SalesController {
 
   @Post('orders/:shopifyOrderId/convert-to-pickup')
   @HttpCode(HttpStatus.OK)
+  @Roles(...VENTAS_ROLES)
   async convertToPickup(
     @Param('shopifyOrderId') shopifyOrderId: string,
     @Body() body: ConvertToPickupBody,
@@ -266,6 +288,7 @@ export class SalesController {
 
   @Post('orders/:id/update-customer-and-emit')
   @HttpCode(HttpStatus.OK)
+  @Roles(...VENTAS_ROLES)
   async updateCustomerAndEmit(
     @Param('id') id: string,
     @Body() body: UpdateCustomerAndEmitBody,
@@ -282,6 +305,7 @@ export class SalesController {
 
   @Post('orders/:shopifyOrderId/change-customer-document')
   @HttpCode(HttpStatus.OK)
+  @Roles(...VENTAS_ROLES)
   async changeCustomerDocument(
     @Param('shopifyOrderId') shopifyOrderId: string,
     @Body() body: ChangeCustomerDocumentBody,
@@ -298,6 +322,7 @@ export class SalesController {
 
   @Post('orders/:id/update-customer')
   @HttpCode(HttpStatus.OK)
+  @Roles(...VENTAS_ROLES)
   async updateCustomer(
     @Param('id') id: string,
     @Body() body: UpdateCustomerBody,

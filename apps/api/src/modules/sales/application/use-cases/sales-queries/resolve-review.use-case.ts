@@ -5,13 +5,16 @@ import {
   NotFoundException,
   Optional,
 } from '@nestjs/common';
-import { AuthUser, OrderState } from '@fuse/shared-types';
+import { AuthUser, OrderState, validateCustomerDocument } from '@fuse/shared-types';
 import { ERP_PORT } from '../../../../../shared/ports/erp.port';
 import { BsaleErpAdapter } from '../../../../../shared/adapters/bsale/bsale-erp.adapter';
 import { SALES_DATA_PORT, SalesDataPort } from '../../ports/sales-data.port';
 import { EmitPendingOrdersUseCase } from '../emit-pending-orders.use-case';
 import { SalesOrderLookupService } from './sales-order-lookup.service';
-import { resolveReviewOrderTotal } from './resolve-review-order-total';
+import {
+  buildRemoveLinesBsaleComment,
+  resolveReviewOrderTotal,
+} from './resolve-review-order-total';
 
 /** Body crudo de `POST /sales/orders/:shopifyOrderId/resolve-review`. */
 export interface ResolveSalesReviewBody {
@@ -29,6 +32,7 @@ export interface ResolveSalesReviewBody {
   removedLineIds?: string[];
   /** Legacy: el servidor lo ignora (F5 hallazgo #1) — el total lo recalcula el backend. */
   recalculatedTotalPen?: string;
+  /** Legacy: el servidor lo ignora y reconstruye el comentario (A3, con su total de centavos). */
   bsaleComment?: string;
 }
 
@@ -66,16 +70,28 @@ export class ResolveSalesReviewUseCase {
     const resolvedAt = new Date().toISOString();
 
     if (resolution === 'identity') {
+      // A3 (i): la identidad exige un DNI/RUC VÁLIDO (misma regla que
+      // change-customer-document) y una orden SIN comprobante emitido:
+      // una orden ya emitida no puede marcarse VALIDATED por esta vía.
+      const checkedDoc = validateCustomerDocument(body?.confirmedDniRuc);
+      if (!checkedDoc.valid) {
+        throw new BadRequestException(`CLIENT_DNI_INVALID: ${checkedDoc.error}`);
+      }
       const existing = await this.lookup.findByAnyIdentifier(shopifyOrderId);
       if (!existing) {
         throw new NotFoundException(`ORDER_NOT_FOUND: no existe la orden ${shopifyOrderId}`);
+      }
+      if (existing.bsaleDocumentId) {
+        throw new BadRequestException(
+          `ORDER_ALREADY_EMITTED: la orden ${existing.orderNumber} ya tiene comprobante BSale #${existing.bsaleDocumentId}.`,
+        );
       }
       const data: any = {
         state: OrderState.VALIDATED,
         errorCode: null,
         reviewContext: null,
+        customerDniRuc: checkedDoc.documentNumber,
       };
-      if (body?.confirmedDniRuc) data.customerDniRuc = body.confirmedDniRuc.trim();
       if (body?.confirmedName) data.customerName = body.confirmedName.trim();
 
       const updated = await this.data.orderJournal.update({
@@ -113,7 +129,36 @@ export class ResolveSalesReviewUseCase {
       // líneas sobrevivientes; cualquier `recalculatedTotalPen` del cliente
       // se ignora y jamás se persiste (grossTotalPen sale de este valor).
       const { removedLineIds, recalculatedTotalPen } = resolveReviewOrderTotal(order, body);
-      const bsaleComment = String(body?.bsaleComment ?? '').trim();
+
+      // A3 (ii): el servidor replica las guardas del front
+      // (review/page.tsx:472-481): debe marcarse al menos una línea y no
+      // pueden eliminarse TODOS los productos (así no se emite un pedido
+      // vacío a BSale).
+      const productLines = (order.lines ?? []).filter((l: any) => !l.isShippingService);
+      const removedSet = new Set(removedLineIds);
+      const remainingProductLines = productLines.filter(
+        (l: any) => !removedSet.has(String(l.id)),
+      );
+      if (removedLineIds.length === 0) {
+        throw new BadRequestException(
+          'MISSING_REMOVALS: marca al menos un producto para eliminar antes de emitir a BSale.',
+        );
+      }
+      if (remainingProductLines.length === 0) {
+        throw new BadRequestException(
+          'ALL_LINES_REMOVED: no puedes eliminar todos los productos del pedido. Usa "Cerrar sin boleta" en su lugar.',
+        );
+      }
+
+      // A3 (iii): el comentario se reconstruye en el servidor con la
+      // matemática de centavos (los dígitos son autoritativos); el
+      // `bsaleComment` del cliente viaja por contrato y se ignora.
+      const bsaleComment = buildRemoveLinesBsaleComment(
+        order,
+        removedLineIds,
+        recalculatedTotalPen,
+        note,
+      );
 
       const ops: any[] = [];
       if (removedLineIds.length > 0) {

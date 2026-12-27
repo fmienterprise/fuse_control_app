@@ -1,3 +1,9 @@
+import { ForbiddenException } from '@nestjs/common';
+import { Reflector } from '@nestjs/core';
+import { UserRole } from '@fuse/shared-types';
+import { JwtAuthGuard } from '../../auth/infrastructure/guards/jwt-auth.guard';
+import { RolesGuard } from '../../auth/infrastructure/guards/roles.guard';
+import { ROLES_KEY } from '../../auth/infrastructure/decorators/roles.decorator';
 import { CatalogMappingController } from './catalog-mapping.controller';
 import { PrismaVariantMappingRepository } from './prisma-variant-mapping.repository';
 import { ListMappingsUseCase } from '../application/list-mappings.use-case';
@@ -510,5 +516,59 @@ describe('CatalogMappingController (Homologación real de SKUs sin drop simulado
       expect(csv.startsWith('\uFEFF')).toBe(true);
       expect(csv).toContain('Variantes homologadas al 100 %,0');
     });
+  });
+});
+
+describe('CatalogMappingController — contrato RBAC (A1)', () => {
+  const ALL_ROLES = [
+    UserRole.OWNER,
+    UserRole.SUPER_ADMIN,
+    UserRole.OPERATOR,
+    UserRole.CATALOG,
+  ];
+  const ADMIN_ROLES = [UserRole.SUPER_ADMIN, UserRole.OWNER];
+  const CATALOG_READ_ROLES = [UserRole.OWNER, UserRole.SUPER_ADMIN, UserRole.CATALOG];
+
+  it('clase con JwtAuthGuard + RolesGuard', () => {
+    const guards = Reflect.getMetadata('__guards__', CatalogMappingController) || [];
+    expect(guards).toContain(JwtAuthGuard);
+    expect(guards).toContain(RolesGuard);
+  });
+
+  it('GET list → los 4 roles; GET report → sin OPERATOR; sync-catalog → solo ADMIN (sin CATALOG)', () => {
+    const proto = CatalogMappingController.prototype as any;
+
+    expect(Reflect.getMetadata('path', CatalogMappingController)).toBe('catalog-mappings');
+
+    expect(Reflect.getMetadata('method', proto.getMappings)).toBe(0); // GET
+    expect(Reflect.getMetadata('path', proto.getMappings)).toBe('/'); // @Get() raíz
+    expect(Reflect.getMetadata(ROLES_KEY, proto.getMappings)).toEqual(ALL_ROLES);
+
+    expect(Reflect.getMetadata('method', proto.getReport)).toBe(0); // GET
+    expect(Reflect.getMetadata('path', proto.getReport)).toBe('report');
+    expect(Reflect.getMetadata(ROLES_KEY, proto.getReport)).toEqual(CATALOG_READ_ROLES);
+
+    expect(Reflect.getMetadata('method', proto.syncCatalog)).toBe(1); // POST
+    expect(Reflect.getMetadata('path', proto.syncCatalog)).toBe('sync-catalog');
+    expect(Reflect.getMetadata(ROLES_KEY, proto.syncCatalog)).toEqual(ADMIN_ROLES);
+    expect(Reflect.getMetadata(ROLES_KEY, proto.syncCatalog)).not.toContain(UserRole.CATALOG);
+    expect(Reflect.getMetadata(ROLES_KEY, proto.syncCatalog)).not.toContain(UserRole.OPERATOR);
+  });
+
+  it('RolesGuard deniega a CATALOG en sync-catalog y permite OWNER/SUPER_ADMIN', () => {
+    const guard = new RolesGuard(new Reflector());
+    const fn = (CatalogMappingController.prototype as any).syncCatalog;
+    const ctx = (role: string) =>
+      ({
+        getHandler: () => fn,
+        getClass: () => ({}),
+        switchToHttp: () => ({ getRequest: () => ({ user: { role } }) }),
+      }) as any;
+
+    expect(() => guard.canActivate(ctx(UserRole.CATALOG))).toThrow(ForbiddenException);
+    expect(() => guard.canActivate(ctx(UserRole.OPERATOR))).toThrow(ForbiddenException);
+    expect(() => guard.canActivate(ctx('SinRol'))).toThrow(ForbiddenException);
+    expect(guard.canActivate(ctx(UserRole.OWNER))).toBe(true);
+    expect(guard.canActivate(ctx(UserRole.SUPER_ADMIN))).toBe(true);
   });
 });

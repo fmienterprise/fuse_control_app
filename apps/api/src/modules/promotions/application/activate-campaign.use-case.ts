@@ -33,6 +33,14 @@ export class ActivateCampaignUseCase {
       throw new BadRequestException('Campaña no encontrada.');
     }
 
+    // A6 — respeta las fechas: una campaña vencida no se puede activar.
+    const endAt = new Date(campaign.endAt);
+    if (!Number.isNaN(endAt.getTime()) && endAt.getTime() <= Date.now()) {
+      throw new BadRequestException(
+        `CAMPAIGN_EXPIRED: la campaña "${campaign.name}" venció el ${endAt.toISOString()}; no se puede activar.`,
+      );
+    }
+
     const transition = await this.transitions.activateCampaign(campaign);
 
     return {

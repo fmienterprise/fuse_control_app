@@ -30,15 +30,31 @@ interface RouteRow {
 }
 
 const ROUTES: RouteRow[] = [
-  { http: 'GET', route: 'shipments', handler: 'listShipments' },
-  { http: 'POST', route: 'quote', handler: 'quote' },
-  { http: 'GET', route: 'shipments/:orderNumber/tracking', handler: 'trackingForOrder' },
-  { http: 'GET', route: 'couriers/shalom-products', handler: 'shalomProducts' },
-  { http: 'GET', route: 'shipments/:orderNumber/courier-document', handler: 'courierDocument' },
+  { http: 'GET', route: 'shipments', handler: 'listShipments', roles: ALL_SHIPPING_ROLES },
+  { http: 'POST', route: 'quote', handler: 'quote', roles: ALL_SHIPPING_ROLES },
+  {
+    http: 'GET',
+    route: 'shipments/:orderNumber/tracking',
+    handler: 'trackingForOrder',
+    roles: ALL_SHIPPING_ROLES,
+  },
+  {
+    http: 'GET',
+    route: 'couriers/shalom-products',
+    handler: 'shalomProducts',
+    roles: ALL_SHIPPING_ROLES,
+  },
+  {
+    http: 'GET',
+    route: 'shipments/:orderNumber/courier-document',
+    handler: 'courierDocument',
+    roles: ALL_SHIPPING_ROLES,
+  },
   {
     http: 'GET',
     route: 'shipments/:orderNumber/courier-document/status',
     handler: 'courierDocumentStatus',
+    roles: ALL_SHIPPING_ROLES,
   },
   {
     http: 'POST',
@@ -54,44 +70,94 @@ const ROUTES: RouteRow[] = [
     guards: [JwtAuthGuard, RolesGuard],
     roles: ALL_SHIPPING_ROLES,
   },
-  { http: 'POST', route: 'shipments/:id/switch-carrier', handler: 'switchCarrier' },
-  { http: 'GET', route: 'couriers/olva-ubigeos', handler: 'getOlvaUbigeos' },
-  { http: 'GET', route: 'couriers/olva-offices', handler: 'getOlvaOffices' },
-  { http: 'POST', route: 'shipments/:orderNumber/emit-guide', handler: 'emitGuideForOrder' },
+  {
+    http: 'POST',
+    route: 'shipments/:id/switch-carrier',
+    handler: 'switchCarrier',
+    roles: ALL_SHIPPING_ROLES,
+  },
+  { http: 'GET', route: 'couriers/olva-ubigeos', handler: 'getOlvaUbigeos', roles: ALL_SHIPPING_ROLES },
+  { http: 'GET', route: 'couriers/olva-offices', handler: 'getOlvaOffices', roles: ALL_SHIPPING_ROLES },
+  {
+    http: 'POST',
+    route: 'shipments/:orderNumber/emit-guide',
+    handler: 'emitGuideForOrder',
+    roles: ALL_SHIPPING_ROLES,
+  },
   {
     http: 'POST',
     route: 'shipments/:orderNumber/update-shalom-clave',
     handler: 'updateShalomClave',
+    roles: ALL_SHIPPING_ROLES,
   },
-  { http: 'POST', route: 'shipments/:orderNumber/register-guide', handler: 'registerGuideForOrder' },
-  { http: 'GET', route: 'shipments/:orderNumber/olva-prefill', handler: 'getOlvaPrefill' },
+  {
+    http: 'POST',
+    route: 'shipments/:orderNumber/register-guide',
+    handler: 'registerGuideForOrder',
+    roles: ALL_SHIPPING_ROLES,
+  },
+  {
+    http: 'GET',
+    route: 'shipments/:orderNumber/olva-prefill',
+    handler: 'getOlvaPrefill',
+    roles: ALL_SHIPPING_ROLES,
+  },
   {
     http: 'POST',
     route: 'shipments/:orderNumber/attach-olva-guide',
     handler: 'attachOlvaGuideFromExtension',
+    roles: ALL_SHIPPING_ROLES,
     httpCode: 200,
   },
   {
     http: 'POST',
     route: 'shipments/:orderNumber/olva-tracking-snapshot',
     handler: 'saveOlvaTrackingSnapshot',
+    roles: ALL_SHIPPING_ROLES,
     httpCode: 200,
   },
-  { http: 'POST', route: 'shipments/:orderNumber/evidence', handler: 'uploadEvidence' },
-  { http: 'GET', route: 'shipments/:orderNumber/evidence', handler: 'listEvidence' },
-  { http: 'GET', route: 'shipments/:orderNumber/evidence/:fileId', handler: 'downloadEvidence' },
-  { http: 'POST', route: 'couriers/shalom-session', handler: 'importShalomSession', httpCode: 200 },
-  { http: 'GET', route: 'couriers/session', handler: 'couriersSession' },
+  {
+    http: 'POST',
+    route: 'shipments/:orderNumber/evidence',
+    handler: 'uploadEvidence',
+    roles: ALL_SHIPPING_ROLES,
+  },
+  {
+    http: 'GET',
+    route: 'shipments/:orderNumber/evidence',
+    handler: 'listEvidence',
+    roles: ALL_SHIPPING_ROLES,
+  },
+  {
+    http: 'GET',
+    route: 'shipments/:orderNumber/evidence/:fileId',
+    handler: 'downloadEvidence',
+    roles: ALL_SHIPPING_ROLES,
+  },
+  {
+    http: 'POST',
+    route: 'couriers/shalom-session',
+    handler: 'importShalomSession',
+    roles: ALL_SHIPPING_ROLES,
+    httpCode: 200,
+  },
+  {
+    http: 'GET',
+    route: 'couriers/session',
+    handler: 'couriersSession',
+    roles: ALL_SHIPPING_ROLES,
+  },
 ];
 
 const CONTROLLER_FILE = path.join(__dirname, 'shipping.controller.ts');
 
 describe('Contrato HTTP de /api/shipping (pin G-04/G-05)', () => {
-  it('clase con prefijo /shipping y guard de sesión en TODAS las rutas', () => {
+  it('clase con prefijo /shipping y guard de sesión + RolesGuard en TODAS las rutas', () => {
     const classPath = Reflect.getMetadata('path', ShippingController);
     const classGuards = Reflect.getMetadata('__guards__', ShippingController) ?? [];
     expect(classPath).toBe(ROUTE);
     expect(classGuards).toContain(JwtAuthGuard);
+    expect(classGuards).toContain(RolesGuard);
   });
 
   it.each(ROUTES)(

@@ -224,4 +224,86 @@ describe('UploadCampaignUseCase — POST promotions/campaigns/upload', () => {
       'Constraint violada',
     );
   });
+
+  it('A6: responde 400 FECHAS_INVALIDAS cuando startAt/endAt no son fechas válidas, sin crear nada', async () => {
+    for (const bad of [
+      { startAt: 'no-es-fecha', endAt: VALID_BODY.endAt },
+      { startAt: VALID_BODY.startAt, endAt: 'tampoco-es-fecha' },
+      { startAt: '2026-13-45T99:99:99.000Z', endAt: VALID_BODY.endAt },
+    ]) {
+      await expectHttpError(
+        useCase.execute({ ...VALID_BODY, ...bad }, USER),
+        400,
+        'FECHAS_INVALIDAS: startAt y endAt deben ser fechas ISO 8601 válidas.',
+      );
+    }
+
+    expect(repository.findVariantMappingsBySkus).not.toHaveBeenCalled();
+    expect(repository.createCampaignWithItems).not.toHaveBeenCalled();
+  });
+
+  it('A6: responde 400 RANGO_INVALIDAS cuando startAt no es estrictamente anterior a endAt', async () => {
+    // invertido
+    await expectHttpError(
+      useCase.execute(
+        { ...VALID_BODY, startAt: VALID_BODY.endAt, endAt: VALID_BODY.startAt },
+        USER,
+      ),
+      400,
+      'RANGO_INVALIDAS: startAt debe ser anterior a endAt.',
+    );
+    // mismo instante (startAt === endAt)
+    await expectHttpError(
+      useCase.execute({ ...VALID_BODY, endAt: VALID_BODY.startAt }, USER),
+      400,
+      'RANGO_INVALIDAS: startAt debe ser anterior a endAt.',
+    );
+
+    expect(repository.createCampaignWithItems).not.toHaveBeenCalled();
+  });
+
+  it.each([CampaignStatus.ACTIVE, CampaignStatus.SCHEDULED])(
+    'A6: responde 400 OVERLAP_CAMPAIGN si una campaña %s cubre el mismo rango, sin crear nada',
+    async (status) => {
+      repository.findManyWithItems.mockResolvedValue([
+        {
+          id: 'camp-live',
+          name: 'CYBER VIVO',
+          startAt: new Date('2026-11-26T12:00:00.000Z'),
+          endAt: new Date('2026-11-28T00:00:00.000Z'),
+          status,
+          createdBy: 'Samir FUSE',
+          createdAt: new Date('2026-11-20T10:00:00.000Z'),
+          items: [],
+        },
+      ]);
+
+      await expectHttpError(
+        useCase.execute(VALID_BODY, USER),
+        400,
+        'OVERLAP_CAMPAIGN: ya existe la campaña "CYBER VIVO" que se solapa con el rango de fechas solicitado.',
+      );
+      expect(repository.createCampaignWithItems).not.toHaveBeenCalled();
+    },
+  );
+
+  it('A6: una campaña muerta (ROLLED_BACK) con el MISMO rango no bloquea la nueva', async () => {
+    repository.findManyWithItems.mockResolvedValue([
+      {
+        id: 'camp-dead',
+        name: 'CYBER VIEJA',
+        startAt: new Date('2026-11-26T00:00:00.000Z'),
+        endAt: new Date('2026-11-27T00:00:00.000Z'),
+        status: CampaignStatus.ROLLED_BACK,
+        createdBy: 'Samir FUSE',
+        createdAt: new Date('2026-11-20T10:00:00.000Z'),
+        items: [],
+      },
+    ]);
+
+    const response = await useCase.execute(VALID_BODY, USER);
+
+    expect(response.campaignId).toBe('camp-1');
+    expect(repository.createCampaignWithItems).toHaveBeenCalledTimes(1);
+  });
 });

@@ -272,6 +272,11 @@ export const makePrisma = (order: ReturnType<typeof makeOrder> | null) => {
     },
     orderObservation: { findMany: jest.fn().mockResolvedValue([]) },
     auditLog: { findMany: jest.fn().mockResolvedValue([]) },
+    // A4: deliver-store cuenta evidencia vía el delegate tipado (la regla es
+    // ≥1 evidencia; el DDL del request path fue retirado). Los specs que
+    // prueban el flujo asumen evidencia presente (como
+    // revert-and-switch-pickup.flow-action.spec.ts:55).
+    deliveryEvidence: { count: jest.fn().mockResolvedValue(1) },
   };
   prisma.$queryRaw.mockImplementation(async (strings: TemplateStringsArray) => {
     const sql = strings.join('?');

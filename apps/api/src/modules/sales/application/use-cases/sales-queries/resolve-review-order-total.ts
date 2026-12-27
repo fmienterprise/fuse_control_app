@@ -49,3 +49,46 @@ export function resolveReviewOrderTotal(
   );
   return { removedLineIds, recalculatedTotalPen };
 }
+
+/** Línea de pedido en la forma que el comentario de BSale la necesita. */
+export interface RemoveLinesCommentLine {
+  id?: unknown;
+  isShippingService?: boolean | null;
+  productName?: string | null;
+  size?: string | null;
+  shopifyVariantId?: unknown;
+  quantity?: unknown;
+}
+
+export interface RemoveLinesCommentSource {
+  orderNumber?: string;
+  lines?: readonly RemoveLinesCommentLine[] | null;
+}
+
+/**
+ * A3 (iii) — comentario de BSale reconstruido POR EL SERVIDOR.
+ *
+ * Mismo formato que `buildStockRemovalBsaleComment` del navegador
+ * (review/page.tsx:103-129), pero el «Nuevo total: S/ X» sale de la
+ * matemática de centavos de `recalculateOrderTotalPen` (el parámetro
+ * `recalculatedTotalPen` viene de ahí): los dígitos son autoritativos y el
+ * `bsaleComment` del cliente se ignora por completo.
+ */
+export function buildRemoveLinesBsaleComment(
+  order: RemoveLinesCommentSource,
+  removedLineIds: readonly string[],
+  recalculatedTotalPen: string,
+  note?: string | null,
+): string {
+  const removed = new Set(removedLineIds.map((id) => String(id)));
+  const itemsText = (order.lines ?? [])
+    .filter((line) => !line.isShippingService && removed.has(String(line.id)))
+    .map((line) => {
+      const name = line.productName || `Variante ${line.shopifyVariantId}`;
+      const sizePart = line.size ? ` (${line.size})` : '';
+      return `${line.quantity}x ${name}${sizePart}`;
+    })
+    .join(', ');
+  const noteTrimmed = String(note ?? '').trim();
+  return `Viene de Shopify ${order.orderNumber} — producto(s) eliminado(s) por falta de stock: ${itemsText}. Nuevo total: S/ ${recalculatedTotalPen}${noteTrimmed ? ` — ${noteTrimmed}` : ''}`;
+}

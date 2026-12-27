@@ -1,10 +1,19 @@
 import { readFileSync } from 'fs';
 import { join } from 'path';
-import { RequestMethod } from '@nestjs/common';
+import { ForbiddenException, RequestMethod } from '@nestjs/common';
 import { ROUTE_ARGS_METADATA } from '@nestjs/common/constants';
+import { Reflector } from '@nestjs/core';
+import { UserRole } from '@fuse/shared-types';
 import { JwtAuthGuard } from '../../auth/infrastructure/guards/jwt-auth.guard';
+import { RolesGuard } from '../../auth/infrastructure/guards/roles.guard';
 import { ROLES_KEY } from '../../auth/infrastructure/decorators/roles.decorator';
 import { SalesController } from './sales.controller';
+import { ObservationsController } from './observations.controller';
+
+/** Roles que la V1 permite para el trabajo de Ventas (navigation.config). */
+const VENTAS_ROLES = [UserRole.OWNER, UserRole.SUPER_ADMIN, UserRole.OPERATOR];
+/** Roles que la V1 muestra en páginas de TODOS los roles (overview, badge del sidebar). */
+const ALL_ROLES = [UserRole.OWNER, UserRole.SUPER_ADMIN, UserRole.OPERATOR, UserRole.CATALOG];
 
 /**
  * G-04/G-05 — Contrato HTTP de `sales` pinneado (patrón
@@ -92,42 +101,49 @@ describe('SalesController — contrato HTTP del módulo de ventas', () => {
     expect(Reflect.getMetadata('path', SalesController)).toBe('sales');
 
     const guards = Reflect.getMetadata('__guards__', SalesController) || [];
-    expect(guards).toEqual([JwtAuthGuard]);
+    expect(guards).toEqual([JwtAuthGuard, RolesGuard]);
   });
 
-  it('conserva método, ruta, HttpCode y ausencia de roles de los 17 endpoints', () => {
+  it('conserva método, ruta, HttpCode y fija los roles A1 de los 17 endpoints', () => {
     const proto = SalesController.prototype as any;
 
-    const expectGet = (method: string, path: string) => {
+    const expectGet = (method: string, path: string, roles: string[]) => {
       expect(Reflect.getMetadata('method', proto[method])).toBe(RequestMethod.GET);
       expect(Reflect.getMetadata('path', proto[method])).toBe(path);
       expect(Reflect.getMetadata('__httpCode__', proto[method])).toBeUndefined();
-      expect(Reflect.getMetadata(ROLES_KEY, proto[method])).toBeUndefined();
+      // toEqual fija la lista exacta: VENTAS_ROLES no contiene CATALOG y
+      // ALL_ROLES es la única excepción (lecturas que la V1 muestra a todos).
+      expect(Reflect.getMetadata(ROLES_KEY, proto[method])).toEqual(roles);
     };
-    const expectPost200 = (method: string, path: string) => {
+    const expectPost200 = (method: string, path: string, roles: string[]) => {
       expect(Reflect.getMetadata('method', proto[method])).toBe(RequestMethod.POST);
       expect(Reflect.getMetadata('path', proto[method])).toBe(path);
       expect(Reflect.getMetadata('__httpCode__', proto[method])).toBe(200);
-      expect(Reflect.getMetadata(ROLES_KEY, proto[method])).toBeUndefined();
+      expect(Reflect.getMetadata(ROLES_KEY, proto[method])).toEqual(roles);
     };
 
-    expectPost200('pollNow', 'poll-now');
-    expectGet('getCronStatus', 'cron-status');
-    expectGet('getOrders', 'orders');
-    expectGet('getReviewQueue', 'review-queue');
-    expectPost200('reconcileOrder', 'orders/:shopifyOrderId/reconcile');
-    expectPost200('emitPending', 'emit-pending');
-    expectGet('getBsaleDocument', 'orders/:bsaleDocumentId/document');
-    expectGet('getDispatchDocument', 'orders/:orderId/dispatch-document');
-    expectGet('getBsaleClient', 'clients/:code');
-    expectGet('getOrderById', 'orders/:id');
-    expectPost200('resolveReview', 'orders/:shopifyOrderId/resolve-review');
-    expectPost200('reissueAfterVoid', 'orders/:shopifyOrderId/reissue-after-void');
-    expectPost200('convertToShipping', 'orders/:shopifyOrderId/convert-to-shipping');
-    expectPost200('convertToPickup', 'orders/:shopifyOrderId/convert-to-pickup');
-    expectPost200('updateCustomerAndEmit', 'orders/:id/update-customer-and-emit');
-    expectPost200('changeCustomerDocument', 'orders/:shopifyOrderId/change-customer-document');
-    expectPost200('updateCustomer', 'orders/:id/update-customer');
+    // Lecturas que la V1 muestra a TODOS los roles (overview + badge sidebar)
+    expectGet('getOrders', 'orders', ALL_ROLES);
+    expectGet('getReviewQueue', 'review-queue', ALL_ROLES);
+
+    // El resto de lecturas viven solo en las páginas de Ventas (Sa/Ow/Op)
+    expectGet('getCronStatus', 'cron-status', VENTAS_ROLES);
+    expectGet('getBsaleDocument', 'orders/:bsaleDocumentId/document', VENTAS_ROLES);
+    expectGet('getDispatchDocument', 'orders/:orderId/dispatch-document', VENTAS_ROLES);
+    expectGet('getBsaleClient', 'clients/:code', VENTAS_ROLES);
+    expectGet('getOrderById', 'orders/:id', VENTAS_ROLES);
+
+    // Toda mutación de ventas exige roles Ventas (CATALOG queda fuera)
+    expectPost200('pollNow', 'poll-now', VENTAS_ROLES);
+    expectPost200('reconcileOrder', 'orders/:shopifyOrderId/reconcile', VENTAS_ROLES);
+    expectPost200('emitPending', 'emit-pending', VENTAS_ROLES);
+    expectPost200('resolveReview', 'orders/:shopifyOrderId/resolve-review', VENTAS_ROLES);
+    expectPost200('reissueAfterVoid', 'orders/:shopifyOrderId/reissue-after-void', VENTAS_ROLES);
+    expectPost200('convertToShipping', 'orders/:shopifyOrderId/convert-to-shipping', VENTAS_ROLES);
+    expectPost200('convertToPickup', 'orders/:shopifyOrderId/convert-to-pickup', VENTAS_ROLES);
+    expectPost200('updateCustomerAndEmit', 'orders/:id/update-customer-and-emit', VENTAS_ROLES);
+    expectPost200('changeCustomerDocument', 'orders/:shopifyOrderId/change-customer-document', VENTAS_ROLES);
+    expectPost200('updateCustomer', 'orders/:id/update-customer', VENTAS_ROLES);
   });
 
   it('lee los mismos parámetros de query, body, path y usuario que el contrato original', () => {
@@ -356,5 +372,57 @@ describe('SalesController — restricciones arquitectónicas (G-04/G-05)', () =>
   it('el controlador queda por debajo de 400 líneas (G-05)', () => {
     const lines = source.split('\n').length;
     expect(lines).toBeLessThan(400);
+  });
+});
+
+describe('RBAC A1 — roles en ventas y observaciones (metadata + RolesGuard)', () => {
+  const guard = new RolesGuard(new Reflector());
+  const ctx = (fn: unknown, role: string) =>
+    ({
+      getHandler: () => fn,
+      getClass: () => ({}),
+      switchToHttp: () => ({ getRequest: () => ({ user: { role } }) }),
+    }) as any;
+
+  it('resolve-review exige roles Ventas: RolesGuard deniega a CATALOG y pasa OWNER/OPERATOR/SUPER_ADMIN', () => {
+    const fn = (SalesController.prototype as any).resolveReview;
+    expect(Reflect.getMetadata(ROLES_KEY, fn)).toEqual(VENTAS_ROLES);
+
+    expect(() => guard.canActivate(ctx(fn, UserRole.CATALOG))).toThrow(ForbiddenException);
+    expect(() => guard.canActivate(ctx(fn, 'SinRol'))).toThrow(ForbiddenException);
+    expect(guard.canActivate(ctx(fn, UserRole.OPERATOR))).toBe(true);
+    expect(guard.canActivate(ctx(fn, UserRole.OWNER))).toBe(true);
+    expect(guard.canActivate(ctx(fn, UserRole.SUPER_ADMIN))).toBe(true);
+  });
+
+  it('observaciones: clase con RolesGuard y GET/POST/DELETE con roles Ventas (sin CATALOG)', () => {
+    expect(Reflect.getMetadata('path', ObservationsController)).toBe('sales');
+    const guards = Reflect.getMetadata('__guards__', ObservationsController) || [];
+    expect(guards).toEqual([JwtAuthGuard, RolesGuard]);
+
+    const proto = ObservationsController.prototype as any;
+    const matrix: Array<[string, string, number]> = [
+      ['list', 'orders/:orderId/observations', RequestMethod.GET],
+      ['create', 'orders/:orderId/observations', RequestMethod.POST],
+      ['importFromBsale', 'orders/:orderId/observations/from-bsale', RequestMethod.POST],
+      ['remove', 'orders/:orderId/observations/:obsId', RequestMethod.DELETE],
+      ['history', 'orders/:orderId/history', RequestMethod.GET],
+    ];
+    for (const [handler, path, method] of matrix) {
+      expect(Reflect.getMetadata('method', proto[handler])).toBe(method);
+      expect(Reflect.getMetadata('path', proto[handler])).toBe(path);
+      expect(Reflect.getMetadata(ROLES_KEY, proto[handler])).toEqual(VENTAS_ROLES);
+      expect(Reflect.getMetadata(ROLES_KEY, proto[handler])).not.toContain(UserRole.CATALOG);
+    }
+  });
+
+  it('RolesGuard deniega a CATALOG el DELETE de observaciones y permite OWNER/OPERATOR/SUPER_ADMIN', () => {
+    const fn = (ObservationsController.prototype as any).remove;
+
+    expect(() => guard.canActivate(ctx(fn, UserRole.CATALOG))).toThrow(ForbiddenException);
+    expect(() => guard.canActivate(ctx(fn, 'SinRol'))).toThrow(ForbiddenException);
+    expect(guard.canActivate(ctx(fn, UserRole.OPERATOR))).toBe(true);
+    expect(guard.canActivate(ctx(fn, UserRole.OWNER))).toBe(true);
+    expect(guard.canActivate(ctx(fn, UserRole.SUPER_ADMIN))).toBe(true);
   });
 });

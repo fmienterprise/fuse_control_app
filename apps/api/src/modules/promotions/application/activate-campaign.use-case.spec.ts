@@ -18,11 +18,13 @@ const TRANSITION: CampaignTransitionResult = {
 };
 
 function campaignFixture(): CampaignRecord {
+  // A6: la campaña de éxito debe estar VIVA (endAt futuro) — la regla nueva
+  // rechaza activar campañas vencidas.
   return {
     id: 'camp-1',
     name: 'CYBER 1',
-    startAt: new Date('2026-11-26T00:00:00.000Z'),
-    endAt: new Date('2026-11-27T00:00:00.000Z'),
+    startAt: new Date(Date.now() + 24 * 3600 * 1000),
+    endAt: new Date(Date.now() + 48 * 3600 * 1000),
     status: 'SCHEDULED',
     createdBy: 'Samir FUSE',
     createdAt: new Date('2026-11-20T10:00:00.000Z'),
@@ -87,5 +89,20 @@ describe('ActivateCampaignUseCase — POST promotions/campaigns/:id/activate', (
     transitions.activateCampaign.mockRejectedValue(new Error('DB caída'));
 
     await expect(useCase.execute('camp-1')).rejects.toThrow('DB caída');
+  });
+
+  it('A6: rechaza activar una campaña ya vencida (endAt en el pasado) sin invocar la transición', async () => {
+    repository.findByIdWithItems.mockResolvedValue({
+      ...campaignFixture(),
+      startAt: new Date(Date.now() - 48 * 3600 * 1000),
+      endAt: new Date(Date.now() - 24 * 3600 * 1000),
+    });
+
+    const error = await useCase.execute('camp-1').catch((e) => e);
+
+    expect(error.message).toContain('CAMPAIGN_EXPIRED');
+    expect(error.message).toContain('CYBER 1');
+    expect(error.getStatus()).toBe(400);
+    expect(transitions.activateCampaign).not.toHaveBeenCalled();
   });
 });

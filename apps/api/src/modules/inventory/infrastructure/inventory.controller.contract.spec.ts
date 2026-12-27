@@ -1,5 +1,8 @@
-import { RequestMethod } from '@nestjs/common';
+import { ForbiddenException, RequestMethod } from '@nestjs/common';
+import { Reflector } from '@nestjs/core';
+import { UserRole } from '@fuse/shared-types';
 import { JwtAuthGuard } from '../../auth/infrastructure/guards/jwt-auth.guard';
+import { RolesGuard } from '../../auth/infrastructure/guards/roles.guard';
 import { ROLES_KEY } from '../../auth/infrastructure/decorators/roles.decorator';
 import { InventoryController } from './inventory.controller';
 import {
@@ -8,6 +11,11 @@ import {
   MAPPINGS_FIXTURE,
   restoreWritesEnv,
 } from './inventory.controller.harness';
+
+/** Roles con los que la V1 muestra la página de inventario (navigation.config). */
+const ALL_ROLES = [UserRole.OWNER, UserRole.SUPER_ADMIN, UserRole.OPERATOR, UserRole.CATALOG];
+/** Roles que la V1 permite para mutar stock (CATALOG queda fuera, A1). */
+const VENTAS_ROLES = [UserRole.OWNER, UserRole.SUPER_ADMIN, UserRole.OPERATOR];
 
 /**
  * G-04/G-05 — Contrato HTTP de `inventory` pinneado como en settings y
@@ -38,43 +46,63 @@ describe('InventoryController — contrato HTTP del módulo de inventario', () =
     expect(Reflect.getMetadata('path', InventoryController)).toBe('inventory');
 
     const guards = Reflect.getMetadata('__guards__', InventoryController) || [];
-    expect(guards).toEqual([JwtAuthGuard]);
+    expect(guards).toEqual([JwtAuthGuard, RolesGuard]);
   });
 
-  it('conserva método, ruta, HttpCode y ausencia de roles de los 6 endpoints', () => {
+  it('conserva método, ruta, HttpCode y fija los roles A1 de los 6 endpoints', () => {
     const proto = InventoryController.prototype;
 
+    // Lecturas: la V1 muestra /inventory a los 4 roles (incluye CATALOG)
     expect(Reflect.getMetadata('method', proto.getSnapshots)).toBe(RequestMethod.GET);
     expect(Reflect.getMetadata('path', proto.getSnapshots)).toBe('snapshots');
     expect(Reflect.getMetadata('__httpCode__', proto.getSnapshots)).toBeUndefined();
-    expect(Reflect.getMetadata(ROLES_KEY, proto.getSnapshots)).toBeUndefined();
+    expect(Reflect.getMetadata(ROLES_KEY, proto.getSnapshots)).toEqual(ALL_ROLES);
 
     expect(Reflect.getMetadata('method', proto.getPrices)).toBe(RequestMethod.GET);
     expect(Reflect.getMetadata('path', proto.getPrices)).toBe('prices');
     expect(Reflect.getMetadata('__httpCode__', proto.getPrices)).toBeUndefined();
-    expect(Reflect.getMetadata(ROLES_KEY, proto.getPrices)).toBeUndefined();
+    expect(Reflect.getMetadata(ROLES_KEY, proto.getPrices)).toEqual(ALL_ROLES);
 
     expect(Reflect.getMetadata('method', proto.getHistory)).toBe(RequestMethod.GET);
     expect(Reflect.getMetadata('path', proto.getHistory)).toBe('history');
     expect(Reflect.getMetadata('__httpCode__', proto.getHistory)).toBeUndefined();
-    expect(Reflect.getMetadata(ROLES_KEY, proto.getHistory)).toBeUndefined();
+    expect(Reflect.getMetadata(ROLES_KEY, proto.getHistory)).toEqual(ALL_ROLES);
 
-    expect(RespondMetadataPOST('createAdjustment', 'adjustments'));
-    expect(RespondMetadataPOST('publishVariant', 'publish'));
+    // Mutaciones: OWNER/SUPER_ADMIN/OPERATOR, sin CATALOG (A1)
+    expectRespondMetadataPOST('createAdjustment', 'adjustments', VENTAS_ROLES);
+    expectRespondMetadataPOST('publishVariant', 'publish', VENTAS_ROLES);
     // sync-now es POST sin @HttpCode: conserva el default 201 de Nest.
     expect(Reflect.getMetadata('method', proto.triggerManualSync)).toBe(RequestMethod.POST);
     expect(Reflect.getMetadata('path', proto.triggerManualSync)).toBe('sync-now');
     expect(Reflect.getMetadata('__httpCode__', proto.triggerManualSync)).toBeUndefined();
-    expect(Reflect.getMetadata(ROLES_KEY, proto.triggerManualSync)).toBeUndefined();
+    expect(Reflect.getMetadata(ROLES_KEY, proto.triggerManualSync)).toEqual(VENTAS_ROLES);
   });
 
-  function RespondMetadataPOST(method: string, path: string) {
+  function expectRespondMetadataPOST(method: string, path: string, roles: string[]) {
     const proto = InventoryController.prototype as any;
     expect(Reflect.getMetadata('method', proto[method])).toBe(RequestMethod.POST);
     expect(Reflect.getMetadata('path', proto[method])).toBe(path);
     expect(Reflect.getMetadata('__httpCode__', proto[method])).toBe(200);
-    expect(Reflect.getMetadata(ROLES_KEY, proto[method])).toBeUndefined();
+    expect(Reflect.getMetadata(ROLES_KEY, proto[method])).toEqual(roles);
+    expect(Reflect.getMetadata(ROLES_KEY, proto[method])).not.toContain(UserRole.CATALOG);
   }
+
+  it('RolesGuard deniega a CATALOG en POST adjustments y permite OWNER/OPERATOR/SUPER_ADMIN (A1)', () => {
+    const guard = new RolesGuard(new Reflector());
+    const fn = (InventoryController.prototype as any).createAdjustment;
+    const ctx = (role: string) =>
+      ({
+        getHandler: () => fn,
+        getClass: () => ({}),
+        switchToHttp: () => ({ getRequest: () => ({ user: { role } }) }),
+      }) as any;
+
+    expect(() => guard.canActivate(ctx(UserRole.CATALOG))).toThrow(ForbiddenException);
+    expect(() => guard.canActivate(ctx('SinRol'))).toThrow(ForbiddenException);
+    expect(guard.canActivate(ctx(UserRole.OPERATOR))).toBe(true);
+    expect(guard.canActivate(ctx(UserRole.OWNER))).toBe(true);
+    expect(guard.canActivate(ctx(UserRole.SUPER_ADMIN))).toBe(true);
+  });
 
   it('lee los mismos parámetros de query, body y usuario que el controlador original', () => {
     // El orden de los decorators de parámetro es el de evaluación (de abajo

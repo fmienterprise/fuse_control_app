@@ -14,6 +14,19 @@
 
 const DEFAULT_FUSE_API = 'https://fusecontrolapp.fuseops.app';
 
+/**
+ * A5 — ALLOWLIST de orígenes FUSE: `?fuseApi=` solo puede apuntar al FUSE
+ * Control real (o al dev server local en el puerto 3020). Cualquier otro
+ * origen http(s) cae en silencio a DEFAULT_FUSE_API (mismo fallback que
+ * los valores no-http), para que el prefill y el POST del PDF de la
+ * extensión jamás viajen a un servidor externo.
+ */
+const FUSE_API_ALLOWLIST = [
+  'https://fusecontrolapp.fuseops.app',
+  'http://localhost:3020',
+  'http://127.0.0.1:3020',
+];
+
 const STORAGE_KEYS = {
   ACTIVE_ORDER: 'fuseOlvaActiveOrder',
   LAST_CAPTURE: 'fuseOlvaLastCapture',
@@ -23,6 +36,13 @@ function normalizeFuseApi(raw) {
   if (!raw || typeof raw !== 'string') return DEFAULT_FUSE_API;
   const trimmed = raw.trim().replace(/\/+$/, '');
   if (!/^https?:\/\//i.test(trimmed)) return DEFAULT_FUSE_API;
+  let origin;
+  try {
+    origin = new URL(trimmed).origin;
+  } catch {
+    return DEFAULT_FUSE_API;
+  }
+  if (!FUSE_API_ALLOWLIST.includes(origin)) return DEFAULT_FUSE_API;
   return trimmed;
 }
 

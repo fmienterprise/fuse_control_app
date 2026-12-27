@@ -5,7 +5,9 @@
  * observe responses from service-registro-envios-prod.olvacourier.com without
  * altering arguments, headers, bodies, or returned Response objects.
  *
- * Emits window.postMessage({ source: 'FUSE_OLVA_BRIDGE', type, payload }, '*')
+ * Emits window.postMessage({ source: 'FUSE_OLVA_BRIDGE', type, payload },
+ * OLVA_PORTAL_ORIGIN) — solo desde la página del portal Olva y hacia su
+ * propio origen (A5: nunca '*').
  * for:
  *   - GUIDE_DATA: post-payment guide/remito + cost + presaleId (+ pickupPin & office info)
  *   - LABEL_DATA: shipping label PDF ({ filename, pdf_base64 })
@@ -20,6 +22,16 @@
 
   const OLVA_API_HOST = 'service-registro-envios-prod.olvacourier.com';
   const BRIDGE_SOURCE = 'FUSE_OLVA_BRIDGE';
+  // A5 — allowlist de origen del puente FUSE: solo la página del portal Olva
+  // emite mensajes FUSE_OLVA_BRIDGE, y solo hacia ese mismo origen (nunca
+  // '*'). OLVA_API_HOST de arriba sigue siendo el host de la parte OLVA
+  // (fetch/XHR interceptados) — el check de origen se aplica SOLO a los
+  // mensajes del puente FUSE.
+  const OLVA_PORTAL_ORIGIN = 'https://registrodeenvios.olvacourier.com';
+
+  function isAllowedBridgeOrigin(origin) {
+    return origin === OLVA_PORTAL_ORIGIN;
+  }
 
   const LABEL_URL_RE = /\/v1\/shipping-records\/cart\/([^/?#]+)\/label(?:\?|$)/i;
   const PIN_URL_RE = /\/v1\/shipping-records\/cart\/([^/?#]+)\/pin(?:\?|$)/i;
@@ -320,13 +332,16 @@
 
   function emit(type, payload) {
     try {
+      // A5: validación de origen limitada a los mensajes del puente FUSE —
+      // si la página no es el portal Olva, no se emite nada.
+      if (!isAllowedBridgeOrigin(window.location && window.location.origin)) return;
       window.postMessage(
         {
           source: BRIDGE_SOURCE,
           type,
           payload,
         },
-        '*',
+        OLVA_PORTAL_ORIGIN,
       );
     } catch {
       /* never disrupt host page */

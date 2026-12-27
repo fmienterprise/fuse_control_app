@@ -162,26 +162,18 @@ export class DeliverStoreFlowAction {
   }
 
   private async countOrderEvidence(orderId: string): Promise<number> {
+    // A4 fail-closed: la regla de negocio es ≥1 evidencia; si la cuenta es
+    // inverificable (delegate ausente), la entrega NO puede confirmarse.
+    // Antes devolvía 1 (fail-open) y cualquier entrega pasaba sin evidencia.
     const delegate = (this.prisma as any)?.deliveryEvidence;
     if (!delegate || typeof delegate.count !== 'function') {
-      return 1;
+      throw new BadRequestException(
+        'EVIDENCE_REQUIRED: no se pudo verificar la evidencia de entrega (delivery_evidence no disponible); no se puede confirmar la entrega.',
+      );
     }
-    if (typeof (this.prisma as any).$executeRawUnsafe === 'function') {
-      await (this.prisma as any).$executeRawUnsafe(`
-        CREATE TABLE IF NOT EXISTS delivery_evidence (
-          id TEXT PRIMARY KEY,
-          order_id TEXT NOT NULL,
-          file_name TEXT NOT NULL,
-          mime_type TEXT NOT NULL,
-          size_bytes INTEGER NOT NULL,
-          sha256 TEXT NOT NULL,
-          storage_key TEXT NOT NULL,
-          uploaded_by TEXT NOT NULL,
-          uploaded_at TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP,
-          deleted_at TIMESTAMP(3)
-        )
-      `);
-    }
+    // A4: el DDL de creación de la tabla se retiró del camino de request —
+    // la tabla vive en prisma/schema.prisma (model DeliveryEvidence) y la
+    // creación pertenece a las migraciones.
     return delegate.count({
       where: {
         orderId,

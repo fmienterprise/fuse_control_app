@@ -54,15 +54,19 @@ class EmitGuideRequestDto extends EmitGuideDto {
   payAtDestination?: boolean;
 }
 
+/** Roles que la V1 permite en las rutas de envíos (sales/view + extensión). */
+const SHIPPING_ROLES = [UserRole.OWNER, UserRole.SUPER_ADMIN, UserRole.OPERATOR];
+
 /**
  * G-04 — Controlador delgado: resuelve guards, roles, parámetros, body y
  * `@Res`, y delega en los casos de uso por grupo cohesivo de rutas
  * (`SHIPPING_USE_CASES`); el SQL vive detrás de los puertos de datos
  * (adaptadores Prisma en infraestructura). Contrato HTTP idéntico: rutas,
- * guards, roles, params, JSON, headers y mensajes de error.
+ * guards (JwtAuthGuard + RolesGuard de clase, A1), roles, params, JSON,
+ * headers y mensajes de error.
  */
 @Controller('shipping')
-@UseGuards(JwtAuthGuard)
+@UseGuards(JwtAuthGuard, RolesGuard)
 export class ShippingController {
   private readonly logger = new Logger(ShippingController.name);
 
@@ -73,6 +77,7 @@ export class ShippingController {
   ) {}
 
   @Get('shipments')
+  @Roles(...SHIPPING_ROLES)
   async listShipments(@Query('orderNumber') orderNumber?: string) {
     return this.uc.listShipments.execute(orderNumber);
   }
@@ -83,6 +88,7 @@ export class ShippingController {
    * precio del cotizador OFICIAL; courier no alcanzable → 502 VERBATIM.
    */
   @Post('quote')
+  @Roles(...SHIPPING_ROLES)
   async quote(@Body() body: QuoteRequestBody) {
     return this.uc.quoteOlva.execute(body);
   }
@@ -93,6 +99,7 @@ export class ShippingController {
    * evento inventado).
    */
   @Get('shipments/:orderNumber/tracking')
+  @Roles(...SHIPPING_ROLES)
   async trackingForOrder(
     @Param('orderNumber') orderNumber: string,
   ): Promise<import('../application/track-shipment.use-case').ShipmentTrackingResponse> {
@@ -104,6 +111,7 @@ export class ShippingController {
    * la selección del bulto sobre una ruta concreta (solo lectura).
    */
   @Get('couriers/shalom-products')
+  @Roles(...SHIPPING_ROLES)
   async shalomProducts(
     @Query('origin') origin?: string,
     @Query('destiny') destiny?: string,
@@ -115,6 +123,7 @@ export class ShippingController {
 
   /** F4 — documento REAL de la courier (PDF) de la guía del pedido. */
   @Get('shipments/:orderNumber/courier-document')
+  @Roles(...SHIPPING_ROLES)
   async courierDocument(
     @Param('orderNumber') orderNumber: string,
     @Res() res: Response,
@@ -125,6 +134,7 @@ export class ShippingController {
 
   /** S11 — estado del documento de courier (sin descargar bytes). */
   @Get('shipments/:orderNumber/courier-document/status')
+  @Roles(...SHIPPING_ROLES)
   async courierDocumentStatus(
     @Param('orderNumber') orderNumber: string,
   ): Promise<import('../domain/courier-document').CourierDocumentStatusResponse> {
@@ -160,6 +170,7 @@ export class ShippingController {
    * pendientes); con guía emitida / recojo / courier inválido → 400 honesto.
    */
   @Post('shipments/:id/switch-carrier')
+  @Roles(...SHIPPING_ROLES)
   async switchCarrier(
     @Param('id') id: string,
     @Body() body: { carrier?: 'shalom' | 'olva' },
@@ -170,6 +181,7 @@ export class ShippingController {
 
   /** Catálogo oficial de distritos/ubigeos de Olva (cacheado 12h) + sugerencia. */
   @Get('couriers/olva-ubigeos')
+  @Roles(...SHIPPING_ROLES)
   async getOlvaUbigeos(
     @Query('city') city?: string,
     @Query('province') province?: string,
@@ -180,12 +192,14 @@ export class ShippingController {
 
   /** Catálogo oficial de tiendas/agentes Olva (cacheado 12h) para Tienda/Agente. */
   @Get('couriers/olva-offices')
+  @Roles(...SHIPPING_ROLES)
   async getOlvaOffices(@Query('query') query?: string, @Query('ubigeoCode') ubigeoCode?: string) {
     return this.uc.olvaCatalogs.getOffices(query, ubigeoCode);
   }
 
   /** Emisión REAL de guía contra la courier resuelta por la regla T19b. */
   @Post('shipments/:orderNumber/emit-guide')
+  @Roles(...SHIPPING_ROLES)
   async emitGuideForOrder(
     @Param('orderNumber') orderNumber: string,
     @CurrentUser() user: AuthUser,
@@ -204,6 +218,7 @@ export class ShippingController {
 
   /** T29 (S25) — cambiar la clave manual de 4 dígitos en Shalom Y en FUSE. */
   @Post('shipments/:orderNumber/update-shalom-clave')
+  @Roles(...SHIPPING_ROLES)
   async updateShalomClave(
     @Param('orderNumber') orderNumber: string,
     @CurrentUser() user: AuthUser,
@@ -214,6 +229,7 @@ export class ShippingController {
 
   /** Fallback honesto: el operador registra la guía y el PIN a mano. */
   @Post('shipments/:orderNumber/register-guide')
+  @Roles(...SHIPPING_ROLES)
   async registerGuideForOrder(
     @Param('orderNumber') orderNumber: string,
     @Body() body: RegisterGuideDto,
@@ -224,6 +240,7 @@ export class ShippingController {
 
   /** S8 (T8a) — datos saneados para autocompletar la extensión fuse-x-olva. */
   @Get('shipments/:orderNumber/olva-prefill')
+  @Roles(...SHIPPING_ROLES)
   async getOlvaPrefill(@Param('orderNumber') orderNumber: string) {
     return this.uc.olvaPrefill.execute(orderNumber);
   }
@@ -231,6 +248,7 @@ export class ShippingController {
   /** S8 (T8a) — adjunta guía Olva y rótulo PDF capturados post-pago. */
   @Post('shipments/:orderNumber/attach-olva-guide')
   @HttpCode(HttpStatus.OK)
+  @Roles(...SHIPPING_ROLES)
   async attachOlvaGuideFromExtension(
     @Param('orderNumber') orderNumber: string,
     @Body() body: AttachOlvaGuideBody,
@@ -242,6 +260,7 @@ export class ShippingController {
   /** S35-API — snapshot real de seguimiento Olva (bloqueo WAF 202 sgcaptcha). */
   @Post('shipments/:orderNumber/olva-tracking-snapshot')
   @HttpCode(HttpStatus.OK)
+  @Roles(...SHIPPING_ROLES)
   async saveOlvaTrackingSnapshot(
     @Param('orderNumber') orderNumber: string,
     @Body() body: OlvaTrackingSnapshotBody,
@@ -252,6 +271,7 @@ export class ShippingController {
 
   /** T8 (S13) — carga de evidencia de entrega (multipart `files`, máx 3 × 5 MB). */
   @Post('shipments/:orderNumber/evidence')
+  @Roles(...SHIPPING_ROLES)
   async uploadEvidence(
     @Param('orderNumber') orderNumber: string,
     @Req() req: Request,
@@ -266,12 +286,14 @@ export class ShippingController {
 
   /** T8 (S13) — lista evidencias de entrega persistidas para un pedido. */
   @Get('shipments/:orderNumber/evidence')
+  @Roles(...SHIPPING_ROLES)
   async listEvidence(@Param('orderNumber') orderNumber: string) {
     return this.uc.deliveryEvidence.list(orderNumber);
   }
 
   /** T8 (S13) — descarga autenticada validando pertenencia al pedido. */
   @Get('shipments/:orderNumber/evidence/:fileId')
+  @Roles(...SHIPPING_ROLES)
   async downloadEvidence(
     @Param('orderNumber') orderNumber: string,
     @Param('fileId') fileId: string,
@@ -288,6 +310,7 @@ export class ShippingController {
    */
   @Post('couriers/shalom-session')
   @HttpCode(HttpStatus.OK)
+  @Roles(...SHIPPING_ROLES)
   async importShalomSession(
     @Body() body: { cookie?: string },
     @CurrentUser() user: AuthUser,
@@ -297,6 +320,7 @@ export class ShippingController {
 
   /** Verificación de credenciales con una llamada inocua por courier. */
   @Get('couriers/session')
+  @Roles(...SHIPPING_ROLES)
   async couriersSession() {
     return this.uc.courierSession.status();
   }
