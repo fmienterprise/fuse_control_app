@@ -1,12 +1,12 @@
 import { BadRequestException } from '@nestjs/common';
 import { SwitchToPickupFlowAction } from './switch-to-pickup.flow-action';
-import { applyUpdateToFixture } from './sales-flow-actions.harness';
+import { applyUpdateToFixture, typedFromFlowOrder } from './sales-flow-actions.harness';
 
 /**
- * switch-to-pickup: el UPDATE del legado (store_pickup) corre en una sola
- * transacción; el guard de motivo corto rechaza con 400.
- * Fase 4: dentro de la MISMA transacción el cambio se replica al modelo
- * tipado (writeTypedState §4.2) con los valores que el UPDATE persistió.
+ * switch-to-pickup: el cambio es 100% tipado (contract §4.2 — las columnas
+ * del SET son dropeadas) dentro de una sola transacción; el guard de motivo
+ * corto rechaza con 400 y `orders_journal` solo conserva el pisón de
+ * keep-list `updatedAt`.
  */
 
 const ORDER_ID = 'f8eb8791-f285-4007-afbb-c9b56a828c9f';
@@ -44,12 +44,23 @@ function makeDeps(order: any) {
       return 1;
     }),
     $transaction: jest.fn(async (cb: (tx: any) => Promise<any>) => cb(prisma)),
-    // Fase 4: superficie tipada del espejo writeTypedState.
+    // Fase 4: superficie tipada del espejo writeTypedState + puente legado.
+    orderJournal: {
+      findFirst: jest.fn().mockImplementation(async () =>
+        order ? { ...order, salesId: 'SALES-SWITCH-PICKUP' } : null,
+      ),
+    },
     order: {
       findUnique: jest
         .fn()
         .mockImplementation(async () =>
-          order ? { id: 'typed-switch-pickup', salesId: 'SALES-SWITCH-PICKUP' } : null,
+          order
+            ? {
+                id: 'typed-switch-pickup',
+                ...typedFromFlowOrder(order),
+                salesId: 'SALES-SWITCH-PICKUP',
+              }
+            : null,
         ),
       update: jest.fn().mockResolvedValue({}),
       upsert: jest.fn().mockImplementation(async (args: any) => ({
@@ -68,7 +79,7 @@ function makeDeps(order: any) {
 }
 
 describe('SwitchToPickupFlowAction — cambia el pedido a recojo en tienda', () => {
-  it('UPDATE legado fija delivery_mode=store_pickup dentro de la transacción', async () => {
+  it('fija delivery_mode=store_pickup en el modelo tipado dentro de la transacción (legado intacto)', async () => {
     const { prisma, audit, executedSql } = makeDeps(makeOrder());
     const action = new SwitchToPickupFlowAction(prisma, audit);
 
@@ -80,7 +91,10 @@ describe('SwitchToPickupFlowAction — cambia el pedido a recojo en tienda', () 
 
     expect(result.success).toBe(true);
     expect(result.deliveryMode).toBe('store_pickup');
-    expect(executedSql.some((sql) => sql.includes("delivery_mode = 'store_pickup'"))).toBe(true);
+    // Contract §4.2: el legado solo recibe el pisón de keep-list `updatedAt`.
+    const legacySql = executedSql.join('\n');
+    expect(legacySql).not.toMatch(/delivery_mode|shipping_carrier|shipping_flow_state/);
+    expect(legacySql).toContain('"updatedAt"');
     expect(prisma.$transaction).toHaveBeenCalledTimes(1);
     // Fase 4: el MISMO cambio se replica al modelo tipado dentro del tx.
     expect(prisma.orderShipment.upsert).toHaveBeenCalledWith(

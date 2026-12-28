@@ -147,36 +147,40 @@ export class VoidDispatchAndRevertFlowAction {
         },
       },
       async (tx) => {
-        await tx.$executeRaw`
-          UPDATE orders_journal
-             SET shipping_flow_state = NULL,
-                 shipping_carrier = ${nextCarrier},
-                 shipping_guide_number = NULL,
-                 shipping_security_code = NULL,
-                 shipping_shalom_clave = NULL,
-                 shipping_document_url = NULL,
-                 shipping_emitted_at = NULL,
-                 shipping_emission_source = NULL,
-                 shipping_ose_id = NULL,
-                 shipping_dispatch_serial = NULL,
-                 shipping_dispatch_retry = FALSE,
-                 shipping_tracking_snapshot = NULL,
-                 quote_bulto = NULL,
-                 quote_zona = NULL,
-                 quote_tariff_pen = NULL,
-                 "responsibleName" = NULL,
-                 "responsibleAt" = NULL,
-                 "updatedAt" = NOW()
-           WHERE id = ${orderId}::uuid
-        `;
-
-        // Fase 4: la MISMA reversión en el modelo tipado, dentro del tx.
+        // Fase 4/contract §4.2: reversión 100% tipada — todas las columnas
+        // del SET anterior eran dropeadas; `orders_journal` solo conserva el
+        // pisón de keep-list `updatedAt` de siempre.
         await writeTypedState(tx, orderId, {
           groups: [
             'flowState', 'carrier', 'guide', 'codes', 'document', 'emission',
             'dispatch', 'tracking', 'quote', 'prepared',
           ],
+          values: {
+            flowState: null,
+            carrier: nextCarrier,
+            guideNumber: null,
+            courierVerificationCode: null,
+            pickupPin: null,
+            documentStorageKey: null,
+            documentSha256: null,
+            courierOseId: null,
+            emissionSource: null,
+            emittedAt: null,
+            dispatchSerial: null,
+            dispatchRetry: false,
+            trackingSnapshot: null,
+            // El legado solo limpiaba bulto/zona/tarifa (§4.1): courier,
+            // hint y choice* se conservan de la fila viva.
+            quote: { bulto: null, zona: null, tariffPen: null },
+            preparedBy: null,
+            preparedAt: null,
+          },
         });
+        await tx.$executeRaw`
+          UPDATE orders_journal
+             SET "updatedAt" = NOW()
+           WHERE id = ${orderId}::uuid
+        `;
       },
     );
 

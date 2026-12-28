@@ -150,18 +150,17 @@ export class ConvertSalesOrderToPickupUseCase {
 
     try {
       if (typeof (this.data as any).$executeRaw === 'function') {
-        await (this.data as any).$executeRaw`
-          UPDATE orders_journal
-             SET shipping_carrier = NULL
-           WHERE id = ${order.id}::uuid
-        `;
-        // Fase 4: el MISMO vaciado de carrier en el modelo tipado (§4.2).
+        // Escritura 100% tipada (§4.2): el vaciado de `shipping_carrier`
+        // (columna dropeada) ya no toca `orders_journal`. `carrier: null` es
+        // un valor explícito: gana sobre la fila tipada viva y sobre el
+        // legado congelado.
         await writeTypedState(this.data as unknown as TypedWriteDb, order.id, {
           groups: ['carrier'],
+          values: { carrier: null },
         });
       }
     } catch {
-      // Limpieza best-effort de columna SQL plana
+      // Limpieza best-effort del carrier tipado
     }
 
     try {

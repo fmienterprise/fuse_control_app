@@ -46,6 +46,16 @@ const makeRow = (over: Record<string, any> = {}) => ({
 
 const makePrisma = (row: any, opts: { orderExists?: boolean } = {}) => {
   const orderExists = opts.orderExists !== false;
+  const fraudHoldMeta =
+    row.fraud_hold_reason || row.fraud_hold_by || row.fraud_hold_at
+      ? {
+          reason: row.fraud_hold_reason ?? null,
+          heldBy: row.fraud_hold_by ?? null,
+          heldAt: row.fraud_hold_at ?? null,
+          releasedBy: row.fraud_hold_released_by ?? null,
+          releasedAt: row.fraud_hold_released_at ?? null,
+        }
+      : null;
   return {
     row,
     $executeRaw: jest.fn(async (strings: TemplateStringsArray, ...args: any[]) => {
@@ -53,11 +63,22 @@ const makePrisma = (row: any, opts: { orderExists?: boolean } = {}) => {
       return 1;
     }),
     $queryRaw: jest.fn(async () => [{ ...row }]),
+    // Puente legado → tipado (§4.2) para los hechos que el adaptador lee.
+    orderJournal: {
+      findFirst: jest.fn().mockResolvedValue({ id: row.id, salesId: row.salesId }),
+    },
     order: {
       findUnique: jest
         .fn()
         .mockImplementation(async () =>
-          orderExists ? { id: 'typed-adapter', salesId: row.salesId } : null,
+          orderExists
+            ? {
+                id: 'typed-adapter',
+                salesId: row.salesId,
+                isFraudHeld: row.fraud_hold === true,
+                fraudHoldMeta,
+              }
+            : null,
         ),
       update: jest.fn().mockResolvedValue({}),
       upsert: jest
@@ -83,8 +104,11 @@ describe('PrismaShippingDataAdapter — espejo tipado Fase 4 (writeTypedState)',
       actor: 'samir@fuseapprl.com',
     });
 
+    // Contract §4.2: fraud_hold* es dropeada — el legado solo conserva el
+    // pisón de keep-list `updatedAt`; el estado vive en el tipado.
     const legacySql = prisma.$executeRaw.mock.calls[0][0].join('?');
-    expect(legacySql).toContain('fraud_hold = TRUE');
+    expect(legacySql).toContain('"updatedAt"');
+    expect(legacySql).not.toMatch(/fraud_hold/);
     expect(prisma.order.update).toHaveBeenCalledWith(
       expect.objectContaining({
         where: { salesId: 'SALES-ADAPTER' },
@@ -160,8 +184,8 @@ describe('PrismaShippingDataAdapter — espejo tipado Fase 4 (writeTypedState)',
 
     await adapter.setShalomClave(ORDER_ID, '4827');
 
-    const legacySql = prisma.$executeRaw.mock.calls[0][0].join('?');
-    expect(legacySql).toContain('shipping_shalom_clave');
+    // Contract §4.2: shipping_shalom_clave es dropeada — sin escritura legada.
+    expect(prisma.$executeRaw).not.toHaveBeenCalled();
     expect(prisma.orderShipment.upsert).toHaveBeenCalledWith(
       expect.objectContaining({
         create: expect.objectContaining({ pickupPin: '4827', courierVerificationCode: null }),

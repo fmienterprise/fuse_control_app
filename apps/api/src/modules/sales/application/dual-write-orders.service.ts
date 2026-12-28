@@ -1,4 +1,11 @@
 import { randomUUID } from 'node:crypto';
+import {
+  DESTINATION_DEFAULTS,
+  QUOTE_DEFAULTS,
+  hasDestinationData,
+  hasQuoteData,
+  resolveBranch,
+} from './orders-journal-contract';
 
 /**
  * MAPA §4.2 compartido de `orders_journal` (legado) → `orders` +
@@ -337,10 +344,10 @@ export const newUuid = (): string => randomUUID();
 // --- Fase 4 (T6) — escritura tipada de las rutas (el legado solo como
 // espejo documentado para las lecturas kept-on-legacy). ---
 
-/** Grupos §4.2 que una ruta acaba de escribir en el legado y que
- * `writeTypedState` sincroniza al tipado. El valor tipado sale SIEMPRE de la
- * fila legada YA escrita: los COALESCE/CASE del SQL se resuelven en el
- * origen y tipado/legado no divergen (paridad y guardias del DROP). */
+/** Grupos §4.2 que una ruta escribe en el modelo tipado. Cada hecho que
+ * estaba en una columna dropeada de `orders_journal` llega ahora como
+ * `values` explícito (o, para las rutas que aún no lo aportan, desde la fila
+ * legada re-leída — el fallback documentado de esta misma función). */
 export type TypedSyncGroup =
   | 'flowState' | 'carrier' | 'guide' | 'codes' | 'document' | 'emission'
   | 'dispatch' | 'prepared' | 'tracking' | 'deliveryMode'
@@ -358,9 +365,51 @@ const GROUP_FIELDS: Partial<Record<TypedSyncGroup, readonly (keyof ShipmentUpser
   tracking: ['trackingSnapshot'], deliveryMode: ['deliveryMode'],
 };
 
+/**
+ * Valores tipados EXPLÍCITOS por campo (§4.2): el hecho que la ruta acaba de
+ * calcular, sin depender de la re-lectura de la fila legada. Claves = campos
+ * de `order_shipments` + los 4 campos de `orders` que manejan los grupos
+ * `social`/`fraud`. `undefined` = "no lo sé, usa el fallback" (re-lectura
+ * legada → fila tipada existente); `null` = "borrar el hecho" (gana siempre).
+ *
+ * Por qué existe: al retirar las escrituras de las 44 columnas dropeadas, la
+ * fila legada queda CONGELADA (valor viejo o NULL en filas nuevas); re-leerla
+ * devolvería valores obsoletos. Las rutas que tocan un hecho pasan su valor
+ * acá; el resto de los campos del mismo grupo conserva primero la fila
+ * tipada viva y, en su defecto, el legado (paridad pre-cambio e ids de test).
+ */
+export interface TypedWriteValues {
+  flowState?: string | null;
+  carrier?: string | null;
+  guideNumber?: string | null;
+  courierVerificationCode?: string | null;
+  pickupPin?: string | null;
+  documentStorageKey?: string | null;
+  documentSha256?: string | null;
+  courierOseId?: string | null;
+  emissionSource?: string | null;
+  emittedAt?: Date | null;
+  dispatchSerial?: string | null;
+  dispatchRetry?: boolean | null;
+  preparedBy?: string | null;
+  preparedAt?: Date | null;
+  trackingSnapshot?: unknown;
+  deliveryMode?: string | null;
+  /** Bloque JSONB §4.1 (merge sobre el bloque vivo; `null` = limpiar). */
+  quote?: Record<string, unknown> | null;
+  /** Bloque JSONB §4.1 (merge sobre el bloque vivo; `null` = limpiar). */
+  destination?: Record<string, unknown> | null;
+  salesChannel?: string | null;
+  customerSocialHandle?: string | null;
+  isFraudHeld?: boolean;
+  fraudHoldMeta?: Record<string, unknown> | null;
+}
+
 export interface TypedWriteRequest {
-  /** Grupos legado-autoritativos a sincronizar (post-write). */
+  /** Grupos a sincronizar. */
   groups?: readonly TypedSyncGroup[];
+  /** Valores explícitos por campo (ver `TypedWriteValues`). */
+  values?: TypedWriteValues;
 }
 
 /** Superficie Prisma mínima del escritor tipado (runtime + dobles). */
@@ -383,6 +432,12 @@ async function loadRowForWrite(db: TypedWriteDb, legacyId: string): Promise<Lega
   const runner: DualWriteDb = typeof db.$queryRaw === 'function'
     ? (db as unknown as DualWriteDb)
     : ({ $queryRaw: (s: TemplateStringsArray, ...v: unknown[]) => db.queryRaw!(s, ...v) } as unknown as DualWriteDb);
+  // `id` + `grossTotalPen` literales + `*`: la fila se lee con las columnas
+  // que EXISTAN en cada esquema (44 legadas hoy / 24 keep-list tras el DROP)
+  // sin que la sentencia falle — un SELECT con columna inexistente abortaría
+  // la transacción (42703) y rompería las escrituras dentro de `$transaction`.
+  // Los hechos dropeados ausentes responden `undefined` → null en los
+  // mappers §4.2 (que es exactamente su estado en un esquema post-DROP).
   return loadLegacyOrderRow(runner, legacyId);
 }
 
@@ -391,7 +446,15 @@ async function loadRowForWrite(db: TypedWriteDb, legacyId: string): Promise<Lega
 function quoteBlockFromLegacy(mapped: any, existing: any, row: LegacyOrderRow): unknown {
   if (mapped) return { ...mapped, choiceSource: mapped.choiceSource ?? existing?.choiceSource ?? null };
   // Legado sin cotización: limpia los campos duales, conserva el solo-tipado.
-  if (existing) return { choiceSource: existing.choiceSource ?? null, choiceConflict: row.delivery_choice_conflict === true };
+  // `choiceConflict` vive también en la fila tipada (es la verdad viva cuando
+  // el legado está congelado); el legado queda como respaldo en ids/filas
+  // antiguas donde ambos coincidían (paridad).
+  if (existing) {
+    return {
+      choiceSource: existing.choiceSource ?? null,
+      choiceConflict: existing.choiceConflict ?? row.delivery_choice_conflict === true,
+    };
+  }
   return null;
 }
 
@@ -407,17 +470,83 @@ function shipmentGroupData(
   existing: any,
   row: LegacyOrderRow,
   groups: readonly TypedSyncGroup[],
+  values: TypedWriteValues | undefined,
 ): Record<string, unknown> {
   const out: Record<string, unknown> = {};
   for (const group of groups) {
     const fields = GROUP_FIELDS[group];
-    if (fields) for (const field of fields) out[field] = mapped?.[field] ?? null;
+    if (fields) for (const field of fields) out[field] = pickShipmentScalar(field, values, existing, mapped);
   }
-  if (groups.includes('quote')) out.quote = quoteBlockFromLegacy(mapped?.quote ?? null, existing?.quote ?? null, row);
-  if (groups.includes('destination')) {
-    out.destination = destinationBlockFromLegacy(mapped?.destination ?? null, existing?.destination ?? null);
-  }
+  if (groups.includes('quote')) out.quote = quoteValue(mapped, existing, row, values);
+  if (groups.includes('destination')) out.destination = destinationValue(mapped, existing, values);
   return out;
+}
+
+/** Prioridad de un escalar: valor explícito → fila tipada viva → legado → null. */
+function pickShipmentScalar(
+  field: keyof ShipmentUpsertData,
+  values: TypedWriteValues | undefined,
+  existing: any,
+  mapped: ShipmentUpsertData | null,
+): unknown {
+  const explicit = values ? (values as any)[field] : undefined;
+  if (explicit !== undefined) return explicit;
+  const live = existing ? existing[field] : undefined;
+  if (live !== undefined) return live;
+  return mapped ? mapped[field] ?? null : null;
+}
+
+/** Ídem para los campos de `orders` (grupos `social`/`fraud`). */
+function pickOrderScalar(
+  field: keyof OrderUpsertData,
+  values: TypedWriteValues | undefined,
+  existingOrder: any,
+  mappedOrder: OrderUpsertData,
+): unknown {
+  const explicit = values ? (values as any)[field] : undefined;
+  if (explicit !== undefined) return explicit;
+  const live = existingOrder ? existingOrder[field] : undefined;
+  if (live !== undefined) return live;
+  return mappedOrder[field];
+}
+
+function quoteValue(
+  mapped: ShipmentUpsertData | null,
+  existing: any,
+  row: LegacyOrderRow,
+  values: TypedWriteValues | undefined,
+): unknown {
+  const explicit = values ? values.quote : undefined;
+  if (explicit === undefined) {
+    // Sin valores explícitos: el mismo espejo legado de siempre (ids de test
+    // y rutas que no tocan la cotización).
+    return quoteBlockFromLegacy(mapped?.quote ?? null, existing?.quote ?? null, row);
+  }
+  if (explicit === null) return quoteBlockFromLegacy(null, existing?.quote ?? null, row);
+  const base = existing ? existing.quote ?? null : mapped?.quote ?? null;
+  const merged = base ? { ...base, ...explicit } : { ...QUOTE_DEFAULTS, ...explicit };
+  return hasQuoteData(merged) ? merged : null;
+}
+
+function destinationValue(
+  mapped: ShipmentUpsertData | null,
+  existing: any,
+  values: TypedWriteValues | undefined,
+): unknown {
+  const explicit = values ? values.destination : undefined;
+  if (explicit === undefined) {
+    return destinationBlockFromLegacy(mapped?.destination ?? null, existing?.destination ?? null);
+  }
+  if (explicit === null) return destinationBlockFromLegacy(null, existing?.destination ?? null);
+  const base = existing ? existing.destination ?? null : mapped?.destination ?? null;
+  const { branch: branchPartial, ...rest } = explicit;
+  const merged: Record<string, unknown> = base
+    ? { ...base, ...rest }
+    : { ...DESTINATION_DEFAULTS, ...rest };
+  if (branchPartial !== undefined) {
+    merged.branch = resolveBranch(base?.branch ?? null, branchPartial);
+  }
+  return hasDestinationData(merged) ? merged : null;
 }
 
 /**
@@ -451,18 +580,40 @@ export async function writeTypedState(
   const mappedOrder = mapLegacyRowToOrder(row);
   const mappedShipment = mapLegacyRowToShipment(row);
   const groups = req.groups ?? [];
+  const values = req.values;
   const shipmentGroups = groups.some((g) => GROUP_FIELDS[g] || g === 'quote' || g === 'destination');
-  const wantsShipment = shipmentGroups && mappedShipment != null;
+  /** Algún valor explícito con DATO (no nulo) ⇒ la ruta trae un hecho
+   * nuevo: basta para crear el satélite aunque la fila legada (congelada)
+   * no tenga datos de logística — el caso de las filas nuevas
+   * post-migración. Los bloques cuentan con la misma regla que
+   * `buildQuote`/`buildDestination` (§4.1): sin dato → sin hecho. */
+  const explicitShipmentFact = groups.some((g) => {
+    const fields = GROUP_FIELDS[g];
+    if (fields) {
+      return fields.some((f) => {
+        const v = values ? (values as any)[f] : undefined;
+        return v !== undefined && v !== null;
+      });
+    }
+    if (g === 'quote' || g === 'destination') {
+      const v = values ? (values as any)[g] : undefined;
+      if (v === undefined || v === null) return false;
+      return g === 'quote' ? hasQuoteData(v) : hasDestinationData(v);
+    }
+    return false;
+  });
 
   const existingOrder = await db.order.findUnique!({ where: { salesId: row.salesId } });
   const orderData: Record<string, unknown> = {};
   if (groups.includes('social')) {
-    orderData.salesChannel = mappedOrder.salesChannel;
-    orderData.customerSocialHandle = mappedOrder.customerSocialHandle;
+    orderData.salesChannel = pickOrderScalar('salesChannel', values, existingOrder, mappedOrder);
+    orderData.customerSocialHandle = pickOrderScalar(
+      'customerSocialHandle', values, existingOrder, mappedOrder,
+    );
   }
   if (groups.includes('fraud')) {
-    orderData.isFraudHeld = mappedOrder.isFraudHeld;
-    orderData.fraudHoldMeta = mappedOrder.fraudHoldMeta;
+    orderData.isFraudHeld = pickOrderScalar('isFraudHeld', values, existingOrder, mappedOrder);
+    orderData.fraudHoldMeta = pickOrderScalar('fraudHoldMeta', values, existingOrder, mappedOrder);
   }
 
   let orderId: string | null = existingOrder?.id ?? null;
@@ -476,10 +627,14 @@ export async function writeTypedState(
   } else if (Object.keys(orderData).length > 0) {
     await db.order.update!({ where: { salesId: row.salesId }, data: orderData });
   }
-  if (!wantsShipment || !orderId) return;
+  if (!orderId) return;
 
   const existingShip = await db.orderShipment.findUnique!({ where: { orderId } });
-  const data = shipmentGroupData(mappedShipment, existingShip, row, groups);
+  const wantsShipment =
+    shipmentGroups && (mappedShipment != null || existingShip != null || explicitShipmentFact);
+  if (!wantsShipment) return;
+
+  const data = shipmentGroupData(mappedShipment, existingShip, row, groups, values);
   if (existingShip) {
     if (Object.keys(data).length > 0) await db.orderShipment.update!({ where: { orderId }, data });
     return;
@@ -502,8 +657,11 @@ async function loadLegacyOrderRows(db: DualWriteDb): Promise<LegacyOrderRow[]> {
   return (await db.$queryRaw(strings)) as LegacyOrderRow[];
 }
 
-async function loadLegacyOrderRow(db: DualWriteDb, legacyId: string): Promise<LegacyOrderRow | null> {
-  const head = `SELECT ${LEGACY_ORDER_COLUMNS} FROM orders_journal WHERE id = `;
+async function loadLegacyOrderRow(
+  db: DualWriteDb,
+  legacyId: string,
+): Promise<LegacyOrderRow | null> {
+  const head = 'SELECT id, "grossTotalPen", * FROM orders_journal WHERE id = ';
   const tail = '::uuid';
   const strings = Object.assign([head, tail], { raw: [head, tail] }) as unknown as TemplateStringsArray;
   const rows = (await db.$queryRaw(strings, legacyId)) as LegacyOrderRow[];
@@ -520,6 +678,13 @@ export {
   ContractGuard,
   buildContractGuards,
   generateContractGuardSql,
+} from './orders-journal-contract';
+// §4.2 helpers puros (viven en el contract; los consumidores siguen
+// importándolos desde aquí — re-export histórico).
+export {
+  documentRefFacts,
+  inverseCourierCodes,
+  splitSocialHandle,
 } from './orders-journal-contract';
 export {
   ComparisonStatus,

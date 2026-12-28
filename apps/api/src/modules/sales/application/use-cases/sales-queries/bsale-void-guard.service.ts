@@ -120,19 +120,21 @@ export class BsaleVoidGuardService {
     };
   }
 
-  /** `shipping_flow_state` vive en SQL plano; lectura best-effort para el guard. */
+  /** `shipping_flow_state` vive en el satélite tipado (§4.2); lectura
+   * best-effort para el guard (puente legado → `orders` por salesId). */
   private async readShippingFlowState(orderId: string): Promise<string | null> {
     try {
-      if (typeof (this.data as any).$queryRaw === 'function') {
-        const rows = await (this.data as any).$queryRaw`
-          SELECT shipping_flow_state
-            FROM orders_journal
-           WHERE id = ${orderId}::uuid
-           LIMIT 1
-        `;
-        const value = Array.isArray(rows) ? rows[0]?.shipping_flow_state : null;
-        return value ? String(value) : null;
-      }
+      const journal = await this.data.orderJournal.findFirst({
+        where: { id: orderId },
+        select: { salesId: true },
+      });
+      if (!journal) return null;
+      const typed = await this.data.order.findUnique({
+        where: { salesId: journal.salesId },
+        select: { shipment: { select: { flowState: true } } },
+      });
+      const value = typed?.shipment?.flowState ?? null;
+      return value ? String(value) : null;
     } catch {
       // Guard best-effort: si no se puede leer el flujo, la anulación sigue su curso.
     }

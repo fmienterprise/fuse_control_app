@@ -108,17 +108,19 @@ export class DispatchFlowAction {
       );
     }
 
-    // Solo columnas de flujo — jamás `state` (fiscal, terminal).
-    // responsibleName/responsibleAt son camelCase en Postgres → entre "comillas".
-    await this.prisma.$executeRaw`
-      UPDATE orders_journal
-         SET shipping_flow_state = ${SALES_FLOW_STATES.DISPATCHED},
-             "responsibleName" = ${name},
-             "responsibleAt" = COALESCE("responsibleAt", NOW())
-       WHERE id = ${orderId}::uuid
-    `;
-    // Fase 4: mismos hechos en el modelo tipado (espejo §4.2).
-    await writeTypedState(this.prisma, orderId, { groups: ['flowState', 'prepared'] });
+    // Solo hechos de flujo — jamás `state` (fiscal, terminal). Escritura 100%
+    // tipada: `shipping_flow_state`/`"responsibleName"`/`"responsibleAt"` son
+    // columnas dropeadas del contract (§4.2).
+    await writeTypedState(this.prisma, orderId, {
+      groups: ['flowState', 'prepared'],
+      values: {
+        flowState: SALES_FLOW_STATES.DISPATCHED,
+        preparedBy: name,
+        // COALESCE("responsibleAt", NOW()) de antes: se conserva la fecha
+        // real de alistado si existe; si no, el instante del despacho.
+        preparedAt: order.responsibleAt ? new Date(order.responsibleAt) : new Date(),
+      },
+    });
 
     await this.audit.write({
       userId: user?.id ?? null,
@@ -256,12 +258,12 @@ export class DispatchFlowAction {
     const existingSerial = String(serialShipment?.dispatchSerial ?? '').trim() || null;
     if (existingSerial) {
       if (serialShipment?.dispatchRetry === true) {
-        await this.prisma.$executeRaw`
-          UPDATE orders_journal
-             SET shipping_dispatch_retry = FALSE
-           WHERE id = ${orderId}::uuid
-        `;
-        await writeTypedState(this.prisma, orderId, { groups: ['dispatch'] });
+        // Escritura 100% tipada: `shipping_dispatch_retry` es columna
+        // dropeada (§4.2); el serial tipado no se toca.
+        await writeTypedState(this.prisma, orderId, {
+          groups: ['dispatch'],
+          values: { dispatchSerial: existingSerial, dispatchRetry: false },
+        });
       }
       return { retried: false, created: false, dispatchSerial: existingSerial };
     }
@@ -314,13 +316,14 @@ export class DispatchFlowAction {
       // «N° Despacho» muestre el correlativo BSale y no la guía courier.
       const dispatchSerial = String(shippingRes.guideSerial ?? '').trim() || null;
       if (dispatchSerial) {
-        await this.prisma.$executeRaw`
-          UPDATE orders_journal
-             SET shipping_dispatch_serial = COALESCE(NULLIF(shipping_dispatch_serial, ''), ${dispatchSerial}),
-                 shipping_dispatch_retry = FALSE
-           WHERE id = ${orderId}::uuid
-        `;
-        await writeTypedState(this.prisma, orderId, { groups: ['dispatch'] });
+        // Escritura 100% tipada (§4.2): el COALESCE del legado
+        // (`serial existente → conservarlo`) se resuelve contra la fila
+        // TIPADA viva, que es la verdad del modelo desde la Fase 4.
+        const current = await this.loadTypedDispatchSerial(orderId);
+        await writeTypedState(this.prisma, orderId, {
+          groups: ['dispatch'],
+          values: { dispatchSerial: current || dispatchSerial, dispatchRetry: false },
+        });
       }
       await this.audit.write({
         userId: user?.id ?? null,
@@ -342,12 +345,11 @@ export class DispatchFlowAction {
       this.logger.warn(
         `[BSALE_SHIPPING] Falló el despacho BSale para doc ${bsaleDocumentId} (pedido ${orderId}): ${reason}. Marcando para reintento.`,
       );
-      await this.prisma.$executeRaw`
-        UPDATE orders_journal
-           SET shipping_dispatch_retry = TRUE
-         WHERE id = ${orderId}::uuid
-      `;
-      await writeTypedState(this.prisma, orderId, { groups: ['dispatch'] });
+      // Escritura 100% tipada: solo el bit de reintento (columna dropeada §4.2).
+      await writeTypedState(this.prisma, orderId, {
+        groups: ['dispatch'],
+        values: { dispatchRetry: true },
+      });
       await this.audit.write({
         userId: user?.id ?? null,
         actorRole: user?.role || 'Sistema',
@@ -362,6 +364,24 @@ export class DispatchFlowAction {
         },
       });
       return { created: false, reason };
+    }
+  }
+
+  /** Serial de despacho tipado actual (puente legado → `orders` por salesId). */
+  private async loadTypedDispatchSerial(orderId: string): Promise<string | null> {
+    try {
+      const journal = await this.prisma.orderJournal.findFirst({
+        where: { id: orderId },
+        select: { salesId: true },
+      });
+      if (!journal) return null;
+      const typed = await this.prisma.order.findUnique({
+        where: { salesId: journal.salesId },
+        select: { shipment: { select: { dispatchSerial: true } } },
+      });
+      return String(typed?.shipment?.dispatchSerial ?? '').trim() || null;
+    } catch {
+      return null;
     }
   }
 

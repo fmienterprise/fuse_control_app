@@ -1,6 +1,15 @@
 import { EmitGuideFlowAction } from '../flow-actions/emit-guide.flow-action';
 import { RegisterGuideFlowAction } from '../flow-actions/register-guide.flow-action';
 
+/** Último dato escrito al satélite tipado (§4.2 — escritura 100% tipada). */
+const typedShipmentWrite = (prisma: any): any => {
+  const updates = prisma.orderShipment?.update?.mock?.calls ?? [];
+  const upserts = prisma.orderShipment?.upsert?.mock?.calls ?? [];
+  if (updates.length > 0) return updates[updates.length - 1][0].data;
+  if (upserts.length > 0) return upserts[upserts.length - 1][0].create;
+  return {};
+};
+
 describe('T29 (S25) — Clave Shalom obligatoria de 4 dígitos separada del Código en emisión y registro', () => {
   const senderEnv = {
     FUSE_SENDER_NAME: 'EMPRESA PRUEBA',
@@ -122,16 +131,25 @@ describe('T29 (S25) — Clave Shalom obligatoria de 4 dígitos separada del Cód
         },
         order: {
           findUnique: jest.fn().mockResolvedValue({
+            id: `typed-${order.id}`,
             salesId: `SALES-${order.id}`,
             isFraudHeld: false,
             fraudHoldMeta: null,
             shipment: { carrier: null, guideNumber: null, quote: null, destination: null },
           }),
           findMany: jest.fn().mockResolvedValue([]),
+          update: jest.fn().mockResolvedValue({}),
+          upsert: jest.fn().mockResolvedValue({ id: 'typed-reg' }),
         },
-        orderShipment: { findMany: jest.fn().mockResolvedValue([]) },
+        orderShipment: {
+          findMany: jest.fn().mockResolvedValue([]),
+          findUnique: jest.fn().mockResolvedValue(null),
+          update: jest.fn().mockResolvedValue({}),
+          upsert: jest.fn().mockResolvedValue({}),
+        },
         $queryRaw: jest.fn(async (strings: TemplateStringsArray) => {
           const sql = strings.join('?');
+          if (sql.includes('"grossTotalPen"')) return [{ ...order, salesId: `SALES-${order.id}` }];
           if (sql.includes('fraud_hold')) return [{ fraud_hold: false }];
           if (sql.includes('SELECT shipping_carrier, shipping_guide_number, shipping_document_url')) return [];
           // Fase 3+: loadPersistedGuideState ahora selecciona también delivery_mode.
@@ -179,9 +197,12 @@ describe('T29 (S25) — Clave Shalom obligatoria de 4 dígitos separada del Cód
     });
     expect(olvaOk.securityCode).toBeUndefined();
     expect(olvaOk.shalomClave).toBeUndefined();
-    const args = olvaPrisma.$executeRaw.mock.calls[0].slice(1);
-    expect(args[2]).toBeNull(); // shipping_security_code
-    expect(args[3]).toBeNull(); // shipping_shalom_clave
+    // Contract §4.2: sin escritura legada; los códigos viven en el satélite
+    // (Olva = domicilio: ni código ni clave).
+    expect(olvaPrisma.$executeRaw).not.toHaveBeenCalled();
+    expect(typedShipmentWrite(olvaPrisma)).toEqual(
+      expect.objectContaining({ courierVerificationCode: null, pickupPin: null }),
+    );
   });
 });
 
@@ -215,16 +236,25 @@ describe('main 91033bf portado — delivery_mode efectivo y PIN Olva courier_bra
       },
       order: {
         findUnique: jest.fn().mockResolvedValue({
+          id: `typed-${order.id}`,
           salesId: `SALES-${order.id}`,
           isFraudHeld: false,
           fraudHoldMeta: null,
           shipment,
         }),
         findMany: jest.fn().mockResolvedValue([]),
+        update: jest.fn().mockResolvedValue({}),
+        upsert: jest.fn().mockResolvedValue({ id: 'typed-reg2' }),
       },
-      orderShipment: { findMany: jest.fn().mockResolvedValue([]) },
+      orderShipment: {
+        findMany: jest.fn().mockResolvedValue([]),
+        findUnique: jest.fn().mockResolvedValue(null),
+        update: jest.fn().mockResolvedValue({}),
+        upsert: jest.fn().mockResolvedValue({}),
+      },
       $queryRaw: jest.fn(async (strings: TemplateStringsArray) => {
         const sql = strings.join('?');
+        if (sql.includes('"grossTotalPen"')) return [{ ...order, salesId: `SALES-${order.id}` }];
         if (sql.includes('fraud_hold')) return [{ fraud_hold: false }];
         // loadPersistedGuideState (lectura de estado ANTES de escribir):
         // refleja la guía/modalidad persistida del pedido. Sin UPDATE aún,
@@ -271,8 +301,11 @@ describe('main 91033bf portado — delivery_mode efectivo y PIN Olva courier_bra
 
     expect(res.carrier).toBe('olva');
     expect(res.securityCode).toBe('2212');
-    const args = prisma.$executeRaw.mock.calls[0].slice(1);
-    expect(args[2]).toBe('2212'); // shipping_security_code persistido
+    // Contract §4.2: sin escritura legada; el PIN vive en pickupPin (§2.2).
+    expect(prisma.$executeRaw).not.toHaveBeenCalled();
+    expect(typedShipmentWrite(prisma)).toEqual(
+      expect.objectContaining({ pickupPin: '2212', courierVerificationCode: null }),
+    );
   });
 
   it('RegisterGuideFlowAction ignora el PIN de Olva Domicilio (siempre null)', async () => {
@@ -293,8 +326,10 @@ describe('main 91033bf portado — delivery_mode efectivo y PIN Olva courier_bra
     });
 
     expect(res.securityCode).toBeUndefined();
-    const args = prisma.$executeRaw.mock.calls[0].slice(1);
-    expect(args[2]).toBeNull();
+    expect(prisma.$executeRaw).not.toHaveBeenCalled();
+    expect(typedShipmentWrite(prisma)).toEqual(
+      expect.objectContaining({ pickupPin: null, courierVerificationCode: null }),
+    );
   });
 
   it('EmitGuideFlowAction usa el delivery_mode persistido (shipping_override): un RT 49 con título RECOJO emite courier, no recojo', async () => {

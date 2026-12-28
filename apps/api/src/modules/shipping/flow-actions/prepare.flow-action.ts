@@ -52,26 +52,23 @@ export class PrepareFlowAction {
       );
     }
 
-    // Solo columnas de flujo — jamás `state` (fiscal, terminal).
-    // Nota: responsibleName/responsibleAt son camelCase en Postgres → entre "comillas".
-    await this.prisma.$executeRaw`
-      UPDATE orders_journal
-         SET "responsibleName" = ${name},
-             "responsibleAt" = NOW(),
-             shipping_flow_state = ${SALES_FLOW_STATES.PREPARED}
-       WHERE id = ${orderId}::uuid
-    `;
-    // Fase 4: los MISMOS hechos en el modelo tipado (espejo §4.2); el
-    // read-back de abajo sigue en el legado (kept: fecha/hora REAL persistida).
-    await writeTypedState(this.prisma, orderId, { groups: ['prepared', 'flowState'] });
+    // Solo hechos de flujo — jamás `state` (fiscal, terminal). La escritura
+    // es 100% tipada: las columnas `responsibleName`/`responsibleAt`/
+    // `shipping_flow_state` son de la lista dropeada del contract (§4.2) y ya
+    // no se escriben en `orders_journal`.
+    const preparedAt = new Date();
+    await writeTypedState(this.prisma, orderId, {
+      groups: ['prepared', 'flowState'],
+      values: {
+        preparedBy: name,
+        preparedAt,
+        flowState: SALES_FLOW_STATES.PREPARED,
+      },
+    });
 
     // Lectura de vuelta: la fecha/hora REAL persistida (no el eco del request)
-    const rows: any[] = await this.prisma.$queryRaw`
-      SELECT "responsibleName", "responsibleAt", shipping_flow_state
-        FROM orders_journal
-       WHERE id = ${orderId}::uuid
-    `;
-    const saved = rows?.[0] ?? {};
+    // desde el modelo tipado (misma fuente que la escritura de arriba).
+    const saved = await this.readPersistedPrepared(orderId);
     const responsibleAt = new Date(saved.responsibleAt ?? Date.now()).toISOString();
 
     await this.audit.write({
@@ -100,5 +97,29 @@ export class PrepareFlowAction {
       responsibleAt,
       ...(customerNotification ? { customerNotification } : {}),
     };
+  }
+
+  /** Read-back tipado: nombre/fecha/hora REALES persistidos en
+   * `order_shipments` (premisa HU-010: nunca el eco del request). */
+  private async readPersistedPrepared(
+    orderId: string,
+  ): Promise<{ responsibleName: string | null; responsibleAt: Date | string | null }> {
+    try {
+      const journal = await this.prisma.orderJournal.findFirst({
+        where: { id: orderId },
+        select: { salesId: true },
+      });
+      if (!journal) return { responsibleName: null, responsibleAt: null };
+      const typed = await this.prisma.order.findUnique({
+        where: { salesId: journal.salesId },
+        select: { shipment: { select: { preparedBy: true, preparedAt: true } } },
+      });
+      return {
+        responsibleName: typed?.shipment?.preparedBy ?? null,
+        responsibleAt: typed?.shipment?.preparedAt ?? null,
+      };
+    } catch {
+      return { responsibleName: null, responsibleAt: null };
+    }
   }
 }

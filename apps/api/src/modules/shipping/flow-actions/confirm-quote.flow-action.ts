@@ -199,66 +199,50 @@ export class ConfirmQuoteFlowAction {
       );
     }
 
-    // Only flow/contact columns — never the terminal fiscal `state`.
-    // The single UPDATE also keeps legacy quote callers (without an address)
-    // working while requiring the corrected address for new shipping quotes.
-    if (courier === 'olva' && olvaDeliveryType === 'O') {
-      await this.prisma.$executeRaw`
-        UPDATE orders_journal
-           SET shipping_carrier = ${courier},
-               shipping_flow_state = ${SALES_FLOW_STATES.QUOTE_CONFIRMED},
-               quote_bulto = ${bulto},
-               quote_zona = ${zona},
-               quote_tariff_pen = ${tariffPen},
-               customer_address = CASE
-                 WHEN ${effectiveDeliveryAddress} <> '' THEN ${effectiveDeliveryAddress}
-                 ELSE customer_address
-               END,
-               delivery_mode = 'courier_branch',
-               delivery_courier = 'olva',
-               delivery_branch_id = ${olvaOfficeId},
-               delivery_branch_name = ${olvaOfficeName || null},
-               delivery_branch_address = ${olvaOfficeAddress || null}
-         WHERE id = ${orderId}::uuid
-      `;
-    } else if (courier === 'olva' && olvaDeliveryType === 'D') {
-      await this.prisma.$executeRaw`
-        UPDATE orders_journal
-           SET shipping_carrier = ${courier},
-               shipping_flow_state = ${SALES_FLOW_STATES.QUOTE_CONFIRMED},
-               quote_bulto = ${bulto},
-               quote_zona = ${zona},
-               quote_tariff_pen = ${tariffPen},
-               customer_address = CASE
-                 WHEN ${effectiveDeliveryAddress} <> '' THEN ${effectiveDeliveryAddress}
-                 ELSE customer_address
-               END,
-               delivery_mode = 'home_delivery',
-               delivery_courier = 'olva',
-               delivery_branch_id = NULL,
-               delivery_branch_name = NULL,
-               delivery_branch_address = NULL
-         WHERE id = ${orderId}::uuid
-      `;
-    } else {
-      await this.prisma.$executeRaw`
-        UPDATE orders_journal
-           SET shipping_carrier = ${courier},
-               shipping_flow_state = ${SALES_FLOW_STATES.QUOTE_CONFIRMED},
-               quote_bulto = ${bulto},
-               quote_zona = ${zona},
-               quote_tariff_pen = ${tariffPen},
-               customer_address = CASE
-                 WHEN ${deliveryAddress} <> '' THEN ${deliveryAddress}
-                 ELSE customer_address
-               END
-         WHERE id = ${orderId}::uuid
-      `;
+    // Escritura 100% tipada (§4.2): las tres variantes escriben SOLO el
+    // modelo tipado — `shipping_carrier`/`shipping_flow_state`/`quote_*`/
+    // `customer_address`/`delivery_*` son columnas dropeadas del contract y
+    // esta ruta ya no toca `orders_journal`. Los campos que la variante no
+    // cambia (distrito/provincia/rama/agencia) conservan la fila tipada viva
+    // — el mismo resultado que el CASE/COALESCE del legado en pre-cambio.
+    const destinationPatch: Record<string, unknown> = {};
+    if (effectiveDeliveryAddress) destinationPatch.address = effectiveDeliveryAddress;
+    if (olvaDeliveryType === 'O') {
+      // Rama de agencia nueva: id/name/address; department/found se
+      // conservan de la rama viva (o nacen con los defaults §4.1).
+      destinationPatch.branch = {
+        id: olvaOfficeId,
+        name: olvaOfficeName || null,
+        address: olvaOfficeAddress || null,
+      };
+    } else if (olvaDeliveryType === 'D') {
+      // Domicilio: la agencia se limpia (§4.1 conserva `found` de la rama
+      // viva, como hacía el legado al no tocar `delivery_branch_found`).
+      destinationPatch.branch = { id: null, name: null, address: null, department: null };
     }
-
-    // Fase 4: la MISMA cotización en el modelo tipado (espejo §4.2).
     await writeTypedState(this.prisma, orderId, {
-      groups: ['flowState', 'carrier', 'quote', 'destination', 'deliveryMode'],
+      groups: [
+        'flowState', 'carrier', 'quote', 'destination',
+        ...(olvaDeliveryType ? ['deliveryMode' as const] : []),
+      ],
+      values: {
+        flowState: SALES_FLOW_STATES.QUOTE_CONFIRMED,
+        carrier: courier,
+        quote: {
+          bulto,
+          zona,
+          tariffPen,
+          // El legado solo escribía `delivery_courier` en las variantes
+          // Olva; en Shalom/recojo la clave se conserva de la fila viva.
+          ...(olvaDeliveryType ? { courier } : {}),
+        },
+        destination: destinationPatch,
+        ...(olvaDeliveryType === 'O'
+          ? { deliveryMode: 'courier_branch' }
+          : olvaDeliveryType === 'D'
+            ? { deliveryMode: 'home_delivery' }
+            : {}),
+      },
     });
 
     await this.audit.write({

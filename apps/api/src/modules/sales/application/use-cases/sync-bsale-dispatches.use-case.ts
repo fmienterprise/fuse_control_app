@@ -399,55 +399,70 @@ export class SyncBsaleDispatchesUseCase {
 
     const closed = await this.store.transaction(
       async (tx) => {
-        if (expectedDocumentId !== null) {
-          const currentIdentity = await tx.orderJournal.findUnique({
-            where: { id: order.id },
-            select: { bsaleDocumentId: true },
-          });
-          if (Number(currentIdentity?.bsaleDocumentId) !== expectedDocumentId) return false;
-        }
         if (source === 'BSALE_EXTERNAL' && (await findCompletionRelation(shipping, tx))) {
           return false;
         }
+        // Fase 4/contract §4.2: el CAS del UPDATE legado retirado (sus
+        // predicados mezclaban keep-list y columnas dropeadas, inexistentes
+        // en un esquema post-DROP) se evalúa sobre las DOS caras: keep-list
+        // (`state`/`errorCode`/`bsaleDocumentId`) y estado de flujo tipado.
+        const identity = (await tx.orderJournal.findUnique({
+          where: { id: order.id },
+          select: { state: true, errorCode: true, bsaleDocumentId: true },
+        } as any)) as any;
+        if (!identity) return false;
+        if (
+          expectedDocumentId !== null &&
+          Number(identity.bsaleDocumentId) !== expectedDocumentId
+        ) {
+          return false;
+        }
+        if (String(identity.errorCode ?? '') === 'BSALE_VOIDED') return false;
+        if (
+          ['FAILED', 'ANULADO', 'CANCELED', 'CANCELLED', 'CANCELLED_NO_STOCK'].includes(
+            String(identity.state ?? ''),
+          )
+        ) {
+          return false;
+        }
+        const typedState = await tx.order.findUnique({
+          where: { salesId: order.salesId },
+          select: {
+            shipment: {
+              select: {
+                flowState: true,
+                guideNumber: true,
+                dispatchSerial: true,
+                deliveryMode: true,
+              },
+            },
+          },
+        });
+        const shipment = typedState?.shipment ?? null;
+        const currentFlow = String(shipment?.flowState ?? '');
+        if (currentFlow === 'DISPATCHED' || currentFlow === 'DELIVERED_STORE') return false;
         let nextFlow = initialFlow;
         if (
           order?.delivery_mode === undefined &&
           order?.deliveryMode === undefined &&
-          typeof (tx as any).order?.findUnique === 'function'
+          shipment?.deliveryMode
         ) {
-          try {
-            // Fase 3: delivery_mode vive en `order_shipments` (tipado); esta
-            // lectura ocurre ANTES del UPDATE del propio tx (espejo sincronizado).
-            const typed: any = await (tx as any).order.findUnique({
-              where: { salesId: (order as any).salesId },
-              select: { shipment: { select: { deliveryMode: true } } },
-            });
-            const dm = typed?.shipment?.deliveryMode ?? null;
-            if (dm) {
-              nextFlow = targetFlowFor({ ...order, delivery_mode: dm }) ?? initialFlow;
-            }
-          } catch {
-            // Fallback a initialFlow si el modelo tipado no está disponible en mocks
-          }
+          // Fase 3: delivery_mode vive en `order_shipments` (tipado); esta
+          // lectura ocurre ANTES de la escritura del propio tx.
+          nextFlow = targetFlowFor({ ...order, delivery_mode: shipment.deliveryMode }) ?? initialFlow;
         }
-        const updated = await tx.executeRaw`
-          UPDATE orders_journal
-             SET shipping_flow_state = ${nextFlow},
-                 shipping_guide_number = COALESCE(NULLIF(shipping_guide_number, ''), ${guideSerial}),
-                 shipping_dispatch_serial = COALESCE(NULLIF(shipping_dispatch_serial, ''), ${guideSerial}),
-                 shipping_dispatch_retry = FALSE
-           WHERE id = ${order.id}::uuid
-             AND COALESCE(shipping_flow_state, '') NOT IN ('DISPATCHED', 'DELIVERED_STORE')
-             AND COALESCE("errorCode", '') <> 'BSALE_VOIDED'
-             AND state::text NOT IN ('FAILED', 'ANULADO', 'CANCELED', 'CANCELLED', 'CANCELLED_NO_STOCK')
-             AND (${expectedDocumentId}::int IS NULL OR "bsaleDocumentId" = ${expectedDocumentId})
-        `;
-        if (updated !== 1) return false;
-
-        // Fase 4: el MISMO cierre en el modelo tipado (espejo §4.2), dentro
-        // del MISMO tx y solo cuando el CAS del legado aplicó.
+        const existingGuide = String(shipment?.guideNumber ?? '').trim();
+        const existingSerial = String(shipment?.dispatchSerial ?? '').trim();
+        // Escritura 100% tipada (§4.2): COALESCE(NULLIF(…)) sobre la fila
+        // TIPADA viva (misma semántica que producía el SQL sobre el legado).
         await writeTypedState(tx as unknown as TypedWriteDb, order.id, {
           groups: ['flowState', 'guide', 'dispatch'],
+          values: {
+            flowState: nextFlow,
+            guideNumber: existingGuide || guideSerial,
+            dispatchSerial: existingSerial || guideSerial,
+            dispatchRetry: false,
+          },
         });
 
         await tx.auditLog.create({

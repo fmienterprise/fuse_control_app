@@ -6,6 +6,47 @@ import {
 } from './shipment-mapper.harness';
 
 /**
+ * Fase 4/contract §4.2: la elección de entrega vive en el satélite tipado
+ * (`deliveryMode` + `destination.branch` + `quote`). El doble del harness
+ * proyecta los fixtures legacy al modelo para que `loadDeliveryChoices`
+ * (hoy tipado) reciba la MISMA data de siempre.
+ */
+const withTypedDeliveryChoices = (prisma: any, orders: any[], deliveryChoices: any[]) => {
+  const baseFindMany = prisma.order.findMany;
+  prisma.order.findMany = jest.fn(async (args: any) => {
+    const rows = await baseFindMany(args);
+    for (const choice of deliveryChoices ?? []) {
+      const order = orders.find((candidate: any) => candidate.id === choice.id);
+      const row = (rows ?? []).find((candidate: any) => candidate.salesId === order?.salesId);
+      if (!row) continue;
+      row.shipment = {
+        ...(row.shipment ?? {}),
+        deliveryMode: choice.delivery_mode ?? null,
+        destination: {
+          ...(row.shipment?.destination ?? {}),
+          branch: choice.delivery_branch_id
+            ? {
+                id: choice.delivery_branch_id,
+                name: choice.delivery_branch_name ?? null,
+                address: choice.delivery_branch_address ?? null,
+                department: choice.delivery_branch_department ?? null,
+                found: choice.delivery_branch_found ?? null,
+              }
+            : null,
+        },
+        quote: {
+          ...(row.shipment?.quote ?? {}),
+          courier: choice.delivery_courier ?? null,
+          choiceConflict: choice.delivery_choice_conflict === true,
+        },
+      };
+    }
+    return rows;
+  });
+  return prisma;
+};
+
+/**
  * T23 — destino REAL en el listado (GET /api/shipping/shipments).
  *
  * El listado viejo asignaba el destino por POSICIÓN de la lista
@@ -230,31 +271,37 @@ describe('listShipments — honestidad de courier (T28): jamás fabrica guía/PI
   });
 
   it('Olva Tienda/Agente (delivery_mode = courier_branch) conserva clave de recojo y muestra oficina destino', async () => {
-    const prisma = makePrisma([makeOrder('#1772')], {
-      guides: [
-        {
-          id: 'uuid-#1772',
-          shipping_carrier: 'olva',
-          shipping_guide_number: '3508744-26',
-          shipping_security_code: '2212',
-          shipping_flow_state: 'GUIDE_EMITTED',
-        },
-      ],
-      carriers: [{ id: 'uuid-#1772', shipping_carrier: 'olva' }],
-      deliveryChoices: [
-        {
-          id: 'uuid-#1772',
-          delivery_mode: 'courier_branch',
-          delivery_courier: 'olva',
-          delivery_branch_id: '755',
-          delivery_branch_name: 'OLVA REAL PLAZA SANTA CLARA',
-          delivery_branch_address: 'AV. NICOLAS AYLLON 8694',
-          delivery_branch_department: null,
-          delivery_choice_conflict: false,
-          delivery_branch_found: true,
-        },
-      ],
-    });
+    const orders = [makeOrder('#1772')];
+    const deliveryChoices = [
+      {
+        id: 'uuid-#1772',
+        delivery_mode: 'courier_branch',
+        delivery_courier: 'olva',
+        delivery_branch_id: '755',
+        delivery_branch_name: 'OLVA REAL PLAZA SANTA CLARA',
+        delivery_branch_address: 'AV. NICOLAS AYLLON 8694',
+        delivery_branch_department: null,
+        delivery_choice_conflict: false,
+        delivery_branch_found: true,
+      },
+    ];
+    const prisma = withTypedDeliveryChoices(
+      makePrisma(orders, {
+        guides: [
+          {
+            id: 'uuid-#1772',
+            shipping_carrier: 'olva',
+            shipping_guide_number: '3508744-26',
+            shipping_security_code: '2212',
+            shipping_flow_state: 'GUIDE_EMITTED',
+          },
+        ],
+        carriers: [{ id: 'uuid-#1772', shipping_carrier: 'olva' }],
+        deliveryChoices,
+      }),
+      orders,
+      deliveryChoices,
+    );
     const service = new ShipmentMapperService(
       prisma,
       sourceFor({ '#1772': { city: 'ATE', province: 'LIMA' } }) as any,

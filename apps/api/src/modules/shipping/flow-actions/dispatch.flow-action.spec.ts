@@ -35,6 +35,14 @@ function makePrisma(order: Record<string, any> | null, extra: Record<string, any
     shipping_dispatch_serial: extra.shipping_dispatch_serial ?? null,
     shipping_dispatch_retry: extra.shipping_dispatch_retry ?? false,
   };
+  // Fase 4/contract §4.2: las escrituras son 100% tipadas — el satélite
+  // del doble refleja los MISMOS hechos que antes simulaba el UPDATE.
+  const applyShipmentData = (data: any) => {
+    if (!data) return;
+    if ('flowState' in data) state.shipping_flow_state = data.flowState ?? null;
+    if ('dispatchSerial' in data) state.shipping_dispatch_serial = data.dispatchSerial ?? null;
+    if ('dispatchRetry' in data) state.shipping_dispatch_retry = data.dispatchRetry ?? null;
+  };
 
   const prisma: any = {
     $queryRaw: jest.fn(async (strings: TemplateStringsArray) => {
@@ -122,11 +130,19 @@ function makePrisma(order: Record<string, any> | null, extra: Record<string, any
       update: jest.fn().mockResolvedValue({}),
       upsert: jest.fn().mockImplementation(async (args: any) => ({ id: 'typed-dispatch', ...args?.create })),
     },
+    // Fase 4/contract §4.2: las escrituras son 100% tipadas — el satélite
+    // del doble refleja los MISMOS hechos que antes simulaba el UPDATE.
     orderShipment: {
       findMany: jest.fn().mockResolvedValue([]),
       findUnique: jest.fn().mockResolvedValue(null),
-      update: jest.fn().mockResolvedValue({}),
-      upsert: jest.fn().mockImplementation(async (args: any) => ({ ...args?.create })),
+      update: jest.fn().mockImplementation(async ({ data }: any) => {
+        applyShipmentData(data);
+        return {};
+      }),
+      upsert: jest.fn().mockImplementation(async (args: any) => {
+        applyShipmentData(args?.create);
+        return { ...args?.create };
+      }),
     },
     $executeRaw: jest.fn(async (strings: TemplateStringsArray, ...args: any[]) => {
       const sql = strings.join('?');

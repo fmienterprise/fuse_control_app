@@ -198,18 +198,22 @@ export class ConvertSalesOrderToShippingUseCase {
 
     try {
       if (typeof (this.data as any).$executeRaw === 'function') {
-        await (this.data as any).$executeRaw`
-          UPDATE orders_journal
-             SET customer_address = ${trimmedAddress},
-                 customer_district = COALESCE(${trimmedDistrict}, customer_district),
-                 customer_province = COALESCE(${trimmedProvince}, customer_province),
-                 shipping_carrier = COALESCE(${shippingCarrier}, shipping_carrier)
-           WHERE id = ${order.id}::uuid
-        `;
-        // Fase 4: los MISMOS datos de envío (resueltos por el COALESCE del
-        // legado) en destination/carrier del modelo tipado (§4.2).
+        // Escritura 100% tipada (§4.2): dirección/distrito/provincia →
+        // `destination` y courier → `carrier` del satélite; las columnas
+        // dropeadas (`customer_address`/`customer_district`/
+        // `customer_province`/`shipping_carrier`) ya no se escriben en
+        // `orders_journal`. Los campos no provistos conservan el valor vivo
+        // (mismo resultado que el COALESCE/CASE del legado de antes).
         await writeTypedState(this.data as unknown as TypedWriteDb, order.id, {
           groups: ['destination', 'carrier'],
+          values: {
+            ...(shippingCarrier ? { carrier: shippingCarrier } : {}),
+            destination: {
+              address: trimmedAddress,
+              ...(trimmedDistrict ? { district: trimmedDistrict } : {}),
+              ...(trimmedProvince ? { province: trimmedProvince } : {}),
+            },
+          },
         });
       }
     } catch {

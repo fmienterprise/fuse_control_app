@@ -112,14 +112,27 @@ describe('S35-API — Detección WAF Olva + snapshot desde extensión FUSE × Ol
     });
     expect(res.eventsCount).toBeGreaterThanOrEqual(2);
     expect(typeof res.syncedAt).toBe('string');
+    // Contract §4.2: shipping_tracking_snapshot es columna dropeada — el
+    // legado solo conserva el pisón de keep-list `updatedAt`; el snapshot
+    // vive en order_shipments.tracking_snapshot (JSONB tipado).
     expect(prisma.$executeRaw).toHaveBeenCalledTimes(1);
     const sql = String(prisma.$executeRaw.mock.calls[0][0].join('?'));
-    expect(sql).toContain('shipping_tracking_snapshot');
-    const savedJson = JSON.parse(prisma.$executeRaw.mock.calls[0][1]);
-    expect(savedJson).toMatchObject({
-      trackingNumber: '3287402-26',
-      status: 'Recepcionado',
-      source: 'fuse_x_olva_extension',
-    });
+    expect(sql).toContain('"updatedAt"');
+    expect(sql).not.toContain('shipping_tracking_snapshot');
+    const typedWrites = [
+      ...prisma.orderShipment.upsert.mock.calls.map((c: any) => c[0].create),
+      ...prisma.orderShipment.update.mock.calls.map((c: any) => c[0].data),
+    ];
+    expect(typedWrites).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          trackingSnapshot: expect.objectContaining({
+            trackingNumber: '3287402-26',
+            status: 'Recepcionado',
+            source: 'fuse_x_olva_extension',
+          }),
+        }),
+      ]),
+    );
   });
 });

@@ -3,14 +3,18 @@ import { DeliverStoreFlowAction } from './deliver-store.flow-action';
 import { DispatchFlowAction } from './dispatch.flow-action';
 import {
   FlowOrderOverrides,
-  argsOf,
   makeAudit,
   makeOrder,
   makePrisma,
-  sqlOf,
   typedFromFlowOrder,
   user,
 } from './sales-flow-actions.harness';
+
+/** Escrituras al satélite tipado en orden cronológico (§4.2). */
+const typedShipmentWrites = (prisma: any): any[] => [
+  ...(prisma.orderShipment?.upsert?.mock?.calls ?? []).map((c: any) => c[0].create),
+  ...(prisma.orderShipment?.update?.mock?.calls ?? []).map((c: any) => c[0].data),
+];
 
 describe('DispatchFlowAction (HU-010/HU-011) — POST /api/sales/orders/:orderId/dispatch', () => {
   let prisma: ReturnType<typeof makePrisma>;
@@ -91,13 +95,16 @@ describe('DispatchFlowAction (HU-010/HU-011) — POST /api/sales/orders/:orderId
       user,
     );
 
-    const sql = sqlOf(prisma.$executeRaw);
-    expect(sql).toContain('shipping_flow_state');
-    expect(sql).toContain('responsibleName');
-    expect(sql).not.toMatch(/SET\s+state\s*=/);
-    expect(argsOf(prisma.$executeRaw)).toEqual(
-      expect.arrayContaining(['DISPATCHED', 'Farid']),
+    // Contract §4.2: sin escritura legada (shipping_flow_state/responsible*
+    // son dropeadas); el estado fiscal jamás se toca.
+    expect(prisma.$executeRaw).not.toHaveBeenCalled();
+    const writes = typedShipmentWrites(prisma);
+    expect(writes).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ flowState: 'DISPATCHED', preparedBy: 'Farid' }),
+      ]),
     );
+    expect(writes.every((write) => !('state' in write))).toBe(true);
 
     expect(audit.write).toHaveBeenCalledWith(
       expect.objectContaining({
@@ -192,6 +199,7 @@ describe('DispatchFlowAction — retención por contracargo (HU-007 CA-5)', () =
         findUnique: jest.fn().mockImplementation(async () =>
           order
             ? {
+                id: `typed-${order.id}`,
                 ...typedFromFlowOrder(order),
                 isFraudHeld: held,
                 fraudHoldMeta: held ? { reason: 'Contracargo confirmado' } : null,
@@ -199,14 +207,21 @@ describe('DispatchFlowAction — retención por contracargo (HU-007 CA-5)', () =
             : null,
         ),
         findMany: jest.fn().mockResolvedValue([]),
+        update: jest.fn().mockResolvedValue({}),
+        upsert: jest.fn().mockResolvedValue({}),
       },
-      orderShipment: { findMany: jest.fn().mockResolvedValue([]) },
+      orderShipment: {
+        findMany: jest.fn().mockResolvedValue([]),
+        findUnique: jest.fn().mockResolvedValue(null),
+        update: jest.fn().mockResolvedValue({}),
+        upsert: jest.fn().mockResolvedValue({}),
+      },
       orderObservation: { findMany: jest.fn().mockResolvedValue([]) },
       auditLog: { findMany: jest.fn().mockResolvedValue([]) },
     };
     prisma.$queryRaw.mockImplementation(async (strings: TemplateStringsArray) => {
       const sql = strings.join('?');
-      if (sql.includes('SELECT id')) return order ? [{ ...order }] : [];
+      if (sql.includes('SELECT id')) return order ? [{ ...order, salesId: 'SALES-HELD' }] : [];
       if (sql.includes('responsibleAt')) {
         return [{ ...order, responsibleAt: new Date('2026-11-24T15:00:00.000Z') }];
       }
@@ -248,7 +263,11 @@ describe('DispatchFlowAction — retención por contracargo (HU-007 CA-5)', () =
     const result = await action.execute('uuid-#1727', { responsibleName: 'Samir' }, user);
 
     expect(result.shippingFlowState).toBe('DISPATCHED');
-    expect(sqlOf(prisma.$executeRaw)).toContain('shipping_flow_state');
+    expect(typedShipmentWrites(prisma)).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ flowState: 'DISPATCHED', preparedBy: 'Samir' }),
+      ]),
+    );
     expect(audit.write).toHaveBeenCalledWith(
       expect.objectContaining({ actionCode: 'ORDER_DISPATCHED' }),
     );
@@ -322,13 +341,17 @@ describe('BSale real dispatch via createDocumentShipping (POST /v1/shippings.jso
 
     expect(result.success).toBe(true);
     expect(result.dispatchSerial).toBe('DC01-5158');
-    // Dos UPDATE: estado de flujo + persistencia del DC01 (nunca `state` fiscal).
-    expect(prisma.$executeRaw).toHaveBeenCalledTimes(2);
-    const serialSql = sqlOf(prisma.$executeRaw, 1);
-    expect(serialSql).toContain('shipping_dispatch_serial');
-    expect(argsOf(prisma.$executeRaw, 1)).toEqual(
-      expect.arrayContaining(['DC01-5158', 'uuid-#1748']),
+    // Contract §4.2: sin escritura legada; el correlativo DC01 y el estado
+    // de flujo viven en el satélite tipado (nunca `state` fiscal).
+    expect(prisma.$executeRaw).not.toHaveBeenCalled();
+    const writes = typedShipmentWrites(prisma);
+    expect(writes).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ flowState: 'DISPATCHED', preparedBy: 'Samir' }),
+        expect.objectContaining({ dispatchSerial: 'DC01-5158', dispatchRetry: false }),
+      ]),
     );
+    expect(writes.every((write) => !('state' in write))).toBe(true);
     expect(audit.write).toHaveBeenCalledWith(
       expect.objectContaining({
         actionCode: 'BSALE_SHIPPING_CREATED',

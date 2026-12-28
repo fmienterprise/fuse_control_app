@@ -10,6 +10,7 @@ import { sumShippingServiceLines } from '../../../domain/shipping-service-totals
 // F5 hallazgo #3 — el pago del flete (umbral de envío gratis incluido) lo
 // resuelve el dominio de envíos; el listado solo lo expone en el DTO.
 import { decideShippingPayment } from '../../../../shipping/domain/free-shipping';
+import { splitSocialHandle } from '../../dual-write-orders.service';
 
 /**
  * Fase 3 (S2) — inverso de `mapCourierCodes` (dual-write-orders.service.ts):
@@ -36,9 +37,12 @@ export function inverseCourierCodes(shipment: any): {
 /**
  * Fase 3 — proyecta una fila tipada `orders` (+ `order_shipments`) a la forma
  * legada del enriquecimiento de flujo (MISMAS claves que el SQL plano que
- * reemplaza), para que el DTO no cambie ni un byte. Lo que el modelo tipado no
- * puede reconstruir (par social §2.1, branch.found §4.1) lo aporta la lectura
- * mínima que permanece en el legado.
+ * reemplaza), para que el DTO no cambie ni un byte.
+ *
+ * Fase 4 (contract §4.2): TODO el par sale del modelo tipado — par social
+ * §2.1 (`customerSocialHandle` descompuesto con la convención de `@`) y
+ * `branch.found` §4.1 (NULL legado → false tipado, matiz aceptado). La
+ * lectura mínima sobre las columnas dropeadas se retiró (42703 post-DROP).
  */
 export function flowRowFromTypedOrder(row: any): Record<string, any> {
   const shipment = row?.shipment ?? null;
@@ -47,6 +51,7 @@ export function flowRowFromTypedOrder(row: any): Record<string, any> {
   const meta = row?.fraudHoldMeta ?? null;
   const branch = destination?.branch ?? null;
   const codes = inverseCourierCodes(shipment);
+  const social = splitSocialHandle(row?.customerSocialHandle ?? null);
   return {
     shipping_flow_state: shipment?.flowState ?? null,
     shipping_carrier: shipment?.carrier ?? null,
@@ -76,12 +81,12 @@ export function flowRowFromTypedOrder(row: any): Record<string, any> {
     delivery_branch_department: branch?.department ?? null,
     delivery_choice_source: quote?.choiceSource ?? null,
     delivery_choice_conflict: quote?.choiceConflict === true,
-    delivery_branch_found: null,
+    delivery_branch_found: branch?.found ?? null,
     delivery_address2_raw: destination?.address2Raw ?? null,
     delivery_latitude: destination?.coords?.lat ?? null,
     delivery_longitude: destination?.coords?.lng ?? null,
-    customer_instagram: null,
-    seller_name: null,
+    customer_instagram: social.customerInstagram,
+    seller_name: social.sellerName,
   };
 }
 
@@ -245,6 +250,7 @@ export class GetSalesOrdersUseCase {
             fraudHoldMeta: true,
             customerPhone: true,
             salesChannel: true,
+            customerSocialHandle: true,
             shipment: {
               select: {
                 flowState: true,
@@ -271,30 +277,11 @@ export class GetSalesOrdersUseCase {
         // Sin modelo tipado disponible: los pedidos responden sin datos de flujo.
       }
     }
-    // Columnas cuyo par legado NO es invertible desde el modelo tipado:
-    // §2.1 `customer_social_handle` = customer_instagram ?? seller_name (el
-    // par se pierde) y §4.1 `branch.found` (NULL legado → false tipado, y el
-    // front distingue `=== false`). Se siguen leyendo del legado en una
-    // lectura mínima para conservar el DTO byte a byte hasta la Fase 4.
-    let legacyRows: any[] = [];
-    if (typeof data.$queryRaw === 'function') {
-      try {
-        legacyRows = await data.$queryRaw`
-          SELECT id, seller_name, customer_instagram, delivery_branch_found
-            FROM orders_journal
-        `;
-      } catch {
-        legacyRows = [];
-      }
-    }
-    for (const legacy of legacyRows ?? []) {
-      if (!legacy?.id) continue;
-      const f = flowById.get(legacy.id) ?? {};
-      f.seller_name = legacy.seller_name ?? null;
-      f.customer_instagram = legacy.customer_instagram ?? null;
-      f.delivery_branch_found = legacy.delivery_branch_found ?? null;
-      flowById.set(legacy.id, f);
-    }
+    // Fase 4 (contract §4.2): el par social §2.1 y `branch.found` §4.1 ya
+    // salen de `flowRowFromTypedOrder` (modelo tipado); la lectura mínima
+    // sobre las columnas dropeadas (`seller_name`/`customer_instagram`/
+    // `delivery_branch_found`) se retiró — en un esquema post-DROP esa
+    // SELECT fallaba con 42703.
 
     // Enriquecimiento en lote: nombre, talla, SKU y stock real en BSale Of. 3
     // para que el detalle (/sales/view) muestre disponibilidad sin abrir modales.

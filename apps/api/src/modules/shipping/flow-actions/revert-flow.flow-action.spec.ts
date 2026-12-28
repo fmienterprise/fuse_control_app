@@ -1,12 +1,12 @@
 import { BadRequestException } from '@nestjs/common';
 import { RevertFlowAction } from './revert-flow.flow-action';
-import { applyUpdateToFixture } from './sales-flow-actions.harness';
+import { applyUpdateToFixture, typedFromFlowOrder } from './sales-flow-actions.harness';
 
 /**
- * revert-flow: el UPDATE del legado (limpia el flujo) corre en una sola
- * transacción; el guard de pedido ya despachado rechaza con 400.
- * Fase 4: dentro de la MISMA transacción el estado se replica al modelo
- * tipado (writeTypedState §4.2) con los valores que el UPDATE persistió.
+ * revert-flow: la limpieza del flujo es 100% tipada (contract §4.2 — las
+ * columnas del SET son dropeadas) dentro de una sola transacción; el guard
+ * de pedido ya despachado rechaza con 400 y `orders_journal` solo conserva
+ * el pisón de keep-list `updatedAt`.
  */
 
 const ORDER_ID = 'f8eb8791-f285-4007-afbb-c9b56a828c9f';
@@ -50,12 +50,19 @@ function makeDeps(order: any) {
       return 1;
     }),
     $transaction: jest.fn(async (cb: (tx: any) => Promise<any>) => cb(prisma)),
-    // Fase 4: superficie tipada del espejo writeTypedState.
+    // Fase 4: superficie tipada del espejo writeTypedState + puente legado.
+    orderJournal: {
+      findFirst: jest.fn().mockImplementation(async () =>
+        order ? { ...order, salesId: 'SALES-REVERT' } : null,
+      ),
+    },
     order: {
       findUnique: jest
         .fn()
         .mockImplementation(async () =>
-          order ? { id: 'typed-revert', salesId: 'SALES-REVERT' } : null,
+          order
+            ? { id: 'typed-revert', ...typedFromFlowOrder(order), salesId: 'SALES-REVERT' }
+            : null,
         ),
       update: jest.fn().mockResolvedValue({}),
       upsert: jest.fn().mockImplementation(async (args: any) => ({
@@ -86,7 +93,10 @@ describe('RevertFlowAction — revierte el flujo de envío en una transacción',
 
     expect(result.success).toBe(true);
     expect(result.previousFlowState).toBe('QUOTE_CONFIRMED');
-    expect(executedSql.some((sql) => sql.includes('shipping_flow_state = NULL'))).toBe(true);
+    // Contract §4.2: el legado solo recibe el pisón de keep-list `updatedAt`.
+    const legacySql = executedSql.join('\n');
+    expect(legacySql).not.toMatch(/shipping_flow_state|shipping_carrier|quote_bulto/);
+    expect(legacySql).toContain('"updatedAt"');
     expect(prisma.$transaction).toHaveBeenCalledTimes(1);
     // Fase 4: la MISMA limpieza se replica al modelo tipado dentro del tx.
     expect(prisma.orderShipment.upsert).toHaveBeenCalledWith(

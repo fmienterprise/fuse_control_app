@@ -1,7 +1,14 @@
 import { Injectable } from '@nestjs/common';
 import { isOrderUuid } from '../domain/order-ref';
 import { findOrderInWindow, persistGuideRecord } from '../flow-actions/guide-persistence';
-import { writeTypedState } from '../../sales/application/dual-write-orders.service';
+import {
+  emptyToNull,
+  inverseCourierCodes,
+  mapCourierCodes,
+  writeTypedState,
+  TypedWriteDb,
+  TypedWriteValues,
+} from '../../sales/application/dual-write-orders.service';
 import {
   DeliveryBranchChange,
   FraudHoldChange,
@@ -136,26 +143,53 @@ export class PrismaShippingDataAdapter implements ShippingDataPort {
   }
 
   async findShippingDocumentRow(orderId: string): Promise<any | null> {
-    let row: any = null;
+    // Fase 4/contract §4.2: carrier/guía/OSE/documento salen del satélite
+    // tipado (misma forma legada); la referencia histórica que solo vive en
+    // `shipping_document_url` (DB-02) se lee como respaldo best-effort.
+    try {
+      const pair = await this.loadTypedByLegacy({
+        where: { id: orderId },
+        shipmentSelect: {
+          carrier: true,
+          guideNumber: true,
+          courierOseId: true,
+          documentStorageKey: true,
+        },
+      });
+      if (!pair) return null;
+      const shipment = pair.typed?.shipment ?? null;
+      const documentUrl =
+        shipment?.documentStorageKey ?? (await this.loadLegacyDocumentUrl(orderId));
+      return {
+        shipping_carrier: shipment?.carrier ?? null,
+        shipping_guide_number: shipment?.guideNumber ?? null,
+        shipping_ose_id: shipment?.courierOseId ?? null,
+        shipping_document_url: documentUrl,
+      };
+    } catch {
+      return null;
+    }
+  }
+
+  /** DB-02 — respaldo de la referencia documental histórica (data:/URL
+   * courier sin migrar). Best-effort: ausente en un esquema post-DROP. */
+  private async loadLegacyDocumentUrl(orderId: string): Promise<string | null> {
     try {
       const rows: any[] = await this.prisma.$queryRaw`
-        SELECT shipping_carrier, shipping_guide_number, shipping_ose_id, shipping_document_url
-          FROM orders_journal
-         WHERE id = ${orderId}::uuid
+        SELECT shipping_document_url FROM orders_journal WHERE id = ${orderId}::uuid
       `;
-      row = rows?.[0] ?? null;
+      return rows?.[0]?.shipping_document_url ?? null;
     } catch {
-      row = null;
+      return null;
     }
-    return row;
   }
 
   async persistOseId(orderId: string, oseId: number): Promise<void> {
-    await this.prisma.$executeRaw`
-      UPDATE orders_journal SET shipping_ose_id = ${String(oseId)} WHERE id = ${orderId}::uuid
-    `;
-    // Fase 4: el MISMO OSE id en el modelo tipado (espejo §4.2).
-    await writeTypedState(this.prisma, orderId, { groups: ['emission'] });
+    // Escritura 100% tipada (§4.2): `shipping_ose_id` es columna dropeada.
+    await writeTypedState(this.prisma, orderId, {
+      groups: ['emission'],
+      values: { courierOseId: String(oseId) },
+    });
   }
 
   async findOrderRef(idOrOrderNumber: string): Promise<ShippingOrderRef | null> {
@@ -174,46 +208,81 @@ export class PrismaShippingDataAdapter implements ShippingDataPort {
   }
 
   async applyFraudHold(orderId: string, change: FraudHoldChange): Promise<void> {
+    // Escritura 100% tipada (§4.2): las 6 columnas `fraud_hold*` son
+    // dropeadas; `orders_journal` solo conserva el pisón de keep-list
+    // `updatedAt` de siempre.
     if (change.held) {
-      await this.prisma.$executeRaw`
-        UPDATE orders_journal
-           SET fraud_hold = TRUE,
-               fraud_hold_reason = ${change.reason},
-               fraud_hold_by = ${change.actor},
-               fraud_hold_at = NOW(),
-               fraud_hold_released_by = NULL,
-               fraud_hold_released_at = NULL,
-               "updatedAt" = NOW()
-         WHERE id = ${orderId}::uuid
-      `;
+      await writeTypedState(this.prisma, orderId, {
+        groups: ['fraud'],
+        values: {
+          isFraudHeld: true,
+          // Reemplazo completo (como el UPDATE anterior): retención nueva
+          // limpia cualquier liberación previa.
+          fraudHoldMeta: {
+            reason: emptyToNull(change.reason),
+            heldBy: emptyToNull(change.actor),
+            heldAt: new Date(),
+            releasedBy: null,
+            releasedAt: null,
+          },
+        },
+      });
     } else {
-      await this.prisma.$executeRaw`
-        UPDATE orders_journal
-           SET fraud_hold = FALSE,
-               fraud_hold_released_by = ${change.actor},
-               fraud_hold_released_at = NOW(),
-               "updatedAt" = NOW()
-         WHERE id = ${orderId}::uuid
-      `;
+      // Liberación: conserva los datos de la retención viva y agrega el
+      // liberador/fecha (el legado congelado ya no es la fuente).
+      const current = await this.loadTypedFraudMeta(orderId);
+      await writeTypedState(this.prisma, orderId, {
+        groups: ['fraud'],
+        values: {
+          isFraudHeld: false,
+          fraudHoldMeta: {
+            reason: current?.reason ?? null,
+            heldBy: current?.heldBy ?? null,
+            heldAt: current?.heldAt ?? null,
+            releasedBy: emptyToNull(change.actor),
+            releasedAt: new Date(),
+          },
+        },
+      });
     }
-    // Fase 4: el MISMO estado de retención en el modelo tipado
-    // (orders.isFraudHeld + fraud_hold_meta §4.2).
-    await writeTypedState(this.prisma, orderId, { groups: ['fraud'] });
+    await this.prisma.$executeRaw`
+      UPDATE orders_journal
+         SET "updatedAt" = NOW()
+       WHERE id = ${orderId}::uuid
+    `;
+  }
+
+  /** Meta de retención tipada actual (puente legado → `orders`). */
+  private async loadTypedFraudMeta(orderId: string): Promise<Record<string, any> | null> {
+    try {
+      const pair = await this.loadTypedByLegacy({
+        where: { id: orderId },
+        orderSelect: { fraudHoldMeta: true },
+      });
+      return pair?.typed?.fraudHoldMeta ?? null;
+    } catch {
+      return null;
+    }
   }
 
   async getFraudHold(orderId: string): Promise<Record<string, any>> {
-    // Fase 3 — LECTURA QUE PERMANECE EN EL LEGADO: `fraud-hold.use-case`
-    // ejecuta `applyFraudHold` (UPDATE orders_journal) y DESPUÉS lee el
-    // estado persistido ANTES del espejo (`dualWrite.syncOrder` corre al
-    // final); leer el modelo tipado aquí devolvería el estado PREVIO a la
-    // escritura (mismo motivo que las lecturas de vuelta de prepare/emit-guide).
-    const persistedRows: any[] = await this.prisma.$queryRaw`
-      SELECT fraud_hold, fraud_hold_reason, fraud_hold_by, fraud_hold_at,
-             fraud_hold_released_by, fraud_hold_released_at
-        FROM orders_journal
-       WHERE id = ${orderId}::uuid
-    `;
-    return persistedRows?.[0] ?? {};
+    // Fase 4/contract §4.2 — LECTURA TIPADA: `fraud_hold*` son columnas
+    // dropeadas; el estado vivo es `orders.isFraudHeld` + `fraud_hold_meta`
+    // (misma forma legada que consumen fraud-hold.use-case).
+    const pair = await this.loadTypedByLegacy({
+      where: { id: orderId },
+      orderSelect: { isFraudHeld: true, fraudHoldMeta: true },
+    });
+    if (!pair) return {};
+    const meta = pair.typed?.fraudHoldMeta ?? null;
+    return {
+      fraud_hold: pair.typed?.isFraudHeld === true,
+      fraud_hold_reason: meta?.reason ?? null,
+      fraud_hold_by: meta?.heldBy ?? null,
+      fraud_hold_at: meta?.heldAt ?? null,
+      fraud_hold_released_by: meta?.releasedBy ?? null,
+      fraud_hold_released_at: meta?.releasedAt ?? null,
+    };
   }
 
   async findCarrierSwitchRow(idOrOrderNumber: string): Promise<any | null> {
@@ -238,13 +307,16 @@ export class PrismaShippingDataAdapter implements ShippingDataPort {
   }
 
   async setShippingCarrier(orderId: string, carrier: string): Promise<void> {
+    // Escritura 100% tipada (§4.2): `shipping_carrier` es columna dropeada.
+    await writeTypedState(this.prisma, orderId, {
+      groups: ['carrier'],
+      values: { carrier },
+    });
     await this.prisma.$executeRaw`
       UPDATE orders_journal
-         SET shipping_carrier = ${carrier},
-             "updatedAt" = NOW()
+         SET "updatedAt" = NOW()
        WHERE id = ${orderId}::uuid
     `;
-    await writeTypedState(this.prisma, orderId, { groups: ['carrier'] });
   }
 
   async findClaveOrder(orderNumber: string): Promise<any | null> {
@@ -282,13 +354,37 @@ export class PrismaShippingDataAdapter implements ShippingDataPort {
   }
 
   async setShalomClave(orderId: string, shalomClave: string): Promise<void> {
-    await this.prisma.$executeRaw`
-      UPDATE orders_journal
-         SET shipping_shalom_clave = ${shalomClave}
-       WHERE id = ${orderId}::uuid
-    `;
-    // Fase 4: la clave vive en pickupPin (códigos courier §2.2).
-    await writeTypedState(this.prisma, orderId, { groups: ['codes'] });
+    // Escritura 100% tipada (§4.2): `shipping_shalom_clave` es columna
+    // dropeada. Los códigos se RECALCULAN (§2.2) sobre la seguridad y el
+    // courier vivos del satélite — el mismo resultado que producía
+    // mapCourierCodes sobre el par legado security/clave recién escrito.
+    const shipment = await this.loadTypedShipmentCodes(orderId);
+    const codes = mapCourierCodes({
+      shipping_security_code: inverseCourierCodes(shipment).security,
+      shipping_shalom_clave: shalomClave,
+      shipping_carrier: shipment?.carrier ?? null,
+    } as any);
+    await writeTypedState(this.prisma, orderId, {
+      groups: ['codes'],
+      values: {
+        courierVerificationCode: codes.courierVerificationCode,
+        pickupPin: codes.pickupPin,
+      },
+    });
+  }
+
+  /** Fila tipada mínima (carrier + códigos + quote) para recalcular hechos
+   * derivados (§2.2) sin depender del legado congelado. */
+  private async loadTypedShipmentCodes(orderId: string): Promise<any | null> {
+    try {
+      const pair = await this.loadTypedByLegacy({
+        where: { id: orderId },
+        shipmentSelect: { carrier: true, courierVerificationCode: true, pickupPin: true },
+      });
+      return pair?.typed?.shipment ?? null;
+    } catch {
+      return null;
+    }
   }
 
   async findPrefillRow(orderId: string): Promise<any | null> {
@@ -402,40 +498,71 @@ export class PrismaShippingDataAdapter implements ShippingDataPort {
   }
 
   async applyDeliveryBranch(orderId: string, branch: DeliveryBranchChange): Promise<void> {
-    await this.prisma.$executeRaw`
-      UPDATE orders_journal
-         SET shipping_security_code = COALESCE(${branch.securityCode}, shipping_security_code),
-             delivery_mode = 'courier_branch',
-             delivery_courier = 'olva',
-             delivery_branch_id = ${branch.officeId},
-             delivery_branch_name = ${branch.officeName || null},
-             delivery_branch_address = ${branch.officeAddress || null}
-       WHERE id = ${orderId}::uuid
-    `;
+    // Escritura 100% tipada (§4.2): las 6 columnas del UPDATE anterior
+    // (`shipping_security_code`/`delivery_*`) son dropeadas.
+    const shipment = await this.loadTypedShipmentCodes(orderId);
+    const values: TypedWriteValues = {
+      deliveryMode: 'courier_branch',
+      quote: { courier: 'olva' },
+      destination: {
+        branch: {
+          id: branch.officeId,
+          name: branch.officeName || null,
+          address: branch.officeAddress || null,
+        },
+      },
+    };
+    if (branch.securityCode) {
+      // COALESCE(nueva, existente) del legado → se recalcula el par §2.2
+      // con la seguridad nueva y la clave/courier vivos.
+      const codes = mapCourierCodes({
+        shipping_security_code: branch.securityCode,
+        shipping_shalom_clave: inverseCourierCodes(shipment).clave,
+        shipping_carrier: shipment?.carrier ?? null,
+      } as any);
+      values.courierVerificationCode = codes.courierVerificationCode;
+      values.pickupPin = codes.pickupPin;
+    }
     await writeTypedState(this.prisma, orderId, {
       groups: ['codes', 'deliveryMode', 'quote', 'destination'],
+      values,
     });
   }
 
   async applySecurityCode(orderId: string, securityCode: string | null): Promise<void> {
-    await this.prisma.$executeRaw`
-      UPDATE orders_journal
-         SET shipping_security_code = COALESCE(${securityCode}, shipping_security_code)
-       WHERE id = ${orderId}::uuid
-    `;
-    await writeTypedState(this.prisma, orderId, { groups: ['codes'] });
+    // Escritura 100% tipada (§4.2): `shipping_security_code` es columna
+    // dropeada. Sin código nuevo no hay hecho que cambiar (el COALESCE del
+    // legado era un no-op) — se reescribe el par vivo, sin tocar nada.
+    const values: TypedWriteValues = {};
+    if (securityCode) {
+      const shipment = await this.loadTypedShipmentCodes(orderId);
+      const codes = mapCourierCodes({
+        shipping_security_code: securityCode,
+        shipping_shalom_clave: inverseCourierCodes(shipment).clave,
+        shipping_carrier: shipment?.carrier ?? null,
+      } as any);
+      values.courierVerificationCode = codes.courierVerificationCode;
+      values.pickupPin = codes.pickupPin;
+    }
+    await writeTypedState(this.prisma, orderId, { groups: ['codes'], values });
   }
 
   async applyQuoteTariffIfEmpty(orderId: string, amount: string): Promise<void> {
-    await this.prisma.$executeRaw`
-      UPDATE orders_journal
-         SET quote_tariff_pen = ${amount}
-       WHERE id = ${orderId}::uuid
-         AND (quote_tariff_pen IS NULL OR TRIM(quote_tariff_pen) = '')
-    `;
-    // Espejo desde el legado: si el WHERE no aplicó, el valor legado sigue si
-    // siendo el tipado se relee idéntico (nunca pisa una tarifa ya escrita).
-    await writeTypedState(this.prisma, orderId, { groups: ['quote'] });
+    // Escritura 100% tipada (§4.2): `quote_tariff_pen` es columna dropeada.
+    // La condición «solo si está vacía» se evalúa sobre el BLOQUE tipado
+    // vivo (la verdad del modelo); con tarifa ya escrita no se toca nada —
+    // el mismo no-op que producía el WHERE sobre el legado.
+    const pair = await this.loadTypedByLegacy({
+      where: { id: orderId },
+      shipmentSelect: { quote: true },
+    });
+    const tariff = pair?.typed?.shipment?.quote?.tariffPen;
+    const isEmpty = tariff === null || tariff === undefined || String(tariff).trim() === '';
+    if (!isEmpty) return;
+    await writeTypedState(this.prisma, orderId, {
+      groups: ['quote'],
+      values: { quote: { tariffPen: amount } },
+    });
   }
 
   async findGuideRow(orderId: string): Promise<any | null> {
@@ -458,12 +585,17 @@ export class PrismaShippingDataAdapter implements ShippingDataPort {
   }
 
   async saveTrackingSnapshot(orderId: string, snapshotJson: string): Promise<void> {
+    // Escritura 100% tipada (§4.2): `shipping_tracking_snapshot` es columna
+    // dropeada; el JSON se persiste igual (parseado, como lo devolvía el
+    // re-read del legado).
+    await writeTypedState(this.prisma, orderId, {
+      groups: ['tracking'],
+      values: { trackingSnapshot: JSON.parse(snapshotJson) },
+    });
     await this.prisma.$executeRaw`
       UPDATE orders_journal
-         SET shipping_tracking_snapshot = ${snapshotJson}::jsonb,
-             "updatedAt" = NOW()
+         SET "updatedAt" = NOW()
        WHERE id = ${orderId}::uuid
     `;
-    await writeTypedState(this.prisma, orderId, { groups: ['tracking'] });
   }
 }

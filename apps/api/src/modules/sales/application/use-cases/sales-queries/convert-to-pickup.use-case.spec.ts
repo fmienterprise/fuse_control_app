@@ -90,10 +90,10 @@ describe('ConvertSalesOrderToPickupUseCase — espejo tipado Fase 4 (writeTypedS
     });
 
     expect(result.documentTypeId).toBe(49);
-    // Legado: la escritura best-effort se conserva idéntica (dual documentado).
-    const legacySql = data.$executeRaw.mock.calls[0][0].join('?');
-    expect(legacySql).toContain('SET shipping_carrier = NULL');
-    // Tipado: el espejo lleva el MISMO valor persistido.
+    // Contract §4.2: sin escritura legada — shipping_carrier es columna
+    // dropeada; el vaciado vive 100% en el tipado.
+    expect(data.$executeRaw).not.toHaveBeenCalled();
+    // Tipado: el satélite lleva el MISMO valor persistido.
     expect(data.orderShipment.upsert).toHaveBeenCalledWith(
       expect.objectContaining({
         create: expect.objectContaining({ carrier: null }),

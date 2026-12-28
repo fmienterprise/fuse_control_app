@@ -33,11 +33,43 @@ describe('ShippingController — courier document status (S11)', () => {
       storage?: DocumentStorageService;
     } = {},
   ) => {
+    const orders = opts.orders ?? [{ id: 'order-1', orderNumber: ORDER }];
     const prisma = {
       orderJournal: {
-        findMany: jest
-          .fn()
-          .mockResolvedValue(opts.orders ?? [{ id: 'order-1', orderNumber: ORDER }]),
+        findMany: jest.fn().mockResolvedValue(orders),
+        // Fase 4/contract §4.2: puente legado → satélite tipado (findShippingDocumentRow
+        // lee carrier/guía/OSE del modelo tipado).
+        findFirst: jest.fn().mockImplementation((args: any) => {
+          const match = orders.find(
+            (order: any) =>
+              (args?.where?.id !== undefined && order?.id === args.where.id) ||
+              (args?.where?.orderNumber !== undefined &&
+                order?.orderNumber === args.where.orderNumber),
+          );
+          return Promise.resolve(match ? { ...match, salesId: 'SALES-DOC-1' } : null);
+        }),
+      },
+      order: {
+        findUnique: jest.fn().mockImplementation(async () =>
+          row
+            ? {
+                id: 'typed-doc-1',
+                salesId: 'SALES-DOC-1',
+                shipment: {
+                  carrier: (row as any).shipping_carrier ?? null,
+                  guideNumber: (row as any).shipping_guide_number ?? null,
+                  courierOseId: (row as any).shipping_ose_id ?? null,
+                  // La referencia documental vive en el tipado cuando es
+                  // `shipping-docs/…`; el resto sale del respaldo legado (DB-02).
+                  documentStorageKey:
+                    typeof (row as any).shipping_document_url === 'string' &&
+                    (row as any).shipping_document_url.startsWith('shipping-docs/')
+                      ? (row as any).shipping_document_url
+                      : null,
+                },
+              }
+            : null,
+        ),
       },
       $queryRaw: jest.fn().mockResolvedValue(row ? [row] : []),
       $executeRaw: jest.fn().mockResolvedValue(1),

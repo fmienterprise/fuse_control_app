@@ -237,7 +237,13 @@ export class SalesBsalePollingScheduler {
           FROM orders_journal
          WHERE "bsaleDocumentId" IS NOT NULL
            AND NOT (state = 'FAILED' AND "errorCode" = 'BSALE_VOIDED')
-           AND COALESCE(shipping_flow_state, '') NOT IN ('DISPATCHED', 'DELIVERED_STORE')
+           AND NOT EXISTS (
+             SELECT 1
+               FROM orders o
+               JOIN order_shipments s ON s.order_id = o.id
+              WHERE o.sales_id = orders_journal."salesId"
+                AND s.flow_state IN ('DISPATCHED', 'DELIVERED_STORE')
+           )
          ORDER BY "bsaleDocumentId" ASC
          OFFSET ${this.sweepOffset} LIMIT ${batch}
       `;

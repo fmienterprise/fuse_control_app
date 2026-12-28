@@ -7,8 +7,8 @@
  * superficie pública.
  */
 import { Logger, Optional } from '@nestjs/common';
-import { DispatchSyncPort, emptySql, sql } from '../ports/dispatch-sync.port';
-import { writeTypedState, TypedWriteDb } from '../dual-write-orders.service';
+import { DispatchSyncPort } from '../ports/dispatch-sync.port';
+import { writeTypedState, emptyToNull, TypedWriteDb } from '../dual-write-orders.service';
 import {
   BsaleShippingReader,
   BsaleShippingRecord,
@@ -183,22 +183,30 @@ export class DispatchRecoverySync {
       if (await findCompletionRelation(shipping, this.store)) continue;
       const guide = String(shipping.guideSerial);
       const done = await this.store.transaction(async (tx) => {
-        const updated = await tx.executeRaw`
-          UPDATE orders_journal
-             SET ${isNoGuide ? sql`shipping_guide_number = ${guide},` : emptySql}
-                 shipping_dispatch_serial = COALESCE(NULLIF(shipping_dispatch_serial, ''), ${guide}),
-                 shipping_dispatch_retry = FALSE
-           WHERE id = ${order.id}::uuid
-            ${isNoGuide
-              ? sql`AND (shipping_guide_number IS NULL OR shipping_guide_number = '')`
-              : sql`AND shipping_guide_number IS NOT NULL AND shipping_guide_number <> '' AND (shipping_dispatch_serial IS NULL OR shipping_dispatch_serial = '')`}
-            AND shipping_flow_state = 'DISPATCHED'
-        `;
-        if (updated !== 1) return false;
-        // Fase 4: el MISMO backfill en el modelo tipado (espejo §4.2), dentro
-        // del MISMO tx y solo cuando el CAS del legado aplicó.
+        // CAS tipado (reemplaza al WHERE del UPDATE legado retirado): sus
+        // predicados usaban columnas dropeadas (`shipping_guide_number` /
+        // `shipping_dispatch_serial` / `shipping_flow_state`), inexistentes
+        // en un esquema post-DROP. Misma condición, ahora sobre la fila
+        // TIPADA viva.
+        const shipment = await this.loadShipmentState(tx, order.id);
+        if (!shipment || String(shipment.flowState ?? '') !== 'DISPATCHED') return false;
+        const currentGuide = String(shipment.guideNumber ?? '').trim();
+        const currentSerial = String(shipment.dispatchSerial ?? '').trim();
+        const guideConditionOk = isNoGuide
+          ? currentGuide === ''
+          : currentGuide !== '' && currentSerial === '';
+        if (!guideConditionOk) return false;
+        // Escritura 100% tipada (§4.2): COALESCE(NULLIF(…)) sobre la fila
+        // tipada viva; el grupo `guide` solo se pide cuando la guía cambia.
         await writeTypedState(tx as unknown as TypedWriteDb, order.id, {
           groups: ['guide', 'dispatch'],
+          values: {
+            // isNoGuide → la guía nueva; si ya existía se conserva igual que
+            // el COALESCE(NULLIF(…)) del legado (valor vigente, sin cambios).
+            guideNumber: isNoGuide ? emptyToNull(guide) : currentGuide,
+            dispatchSerial: currentSerial || emptyToNull(guide),
+            dispatchRetry: false,
+          },
         });
         await tx.auditLog.create({
           data: {
@@ -560,16 +568,21 @@ export class DispatchRecoverySync {
 
         await this.store.transaction(async (tx) => {
           if (dispatchSerial) {
-            await tx.executeRaw`
-              UPDATE orders_journal
-                 SET shipping_dispatch_serial = COALESCE(NULLIF(shipping_dispatch_serial, ''), ${dispatchSerial}),
-                     shipping_dispatch_retry = FALSE
-               WHERE id = ${order.id}::uuid
-                 AND shipping_flow_state = 'DISPATCHED'
-            `;
-            await writeTypedState(tx as unknown as TypedWriteDb, order.id, {
-              groups: ['dispatch'],
-            });
+            // CAS tipado (flujo DISPATCHED) + escritura 100% tipada (§4.2):
+            // `shipping_dispatch_serial`/`shipping_dispatch_retry` son
+            // dropeadas. Sin CAS no se escribe (el UPDATE legado no aplicaba
+            // y el espejo de antes era un no-op sobre valores sin cambiar).
+            const shipment = await this.loadShipmentState(tx, order.id);
+            if (shipment && String(shipment.flowState ?? '') === 'DISPATCHED') {
+              const currentSerial = String(shipment.dispatchSerial ?? '').trim();
+              await writeTypedState(tx as unknown as TypedWriteDb, order.id, {
+                groups: ['dispatch'],
+                values: {
+                  dispatchSerial: currentSerial || dispatchSerial,
+                  dispatchRetry: false,
+                },
+              });
+            }
             await this.ensureObservation(
               tx,
               order.id,
@@ -626,18 +639,42 @@ export class DispatchRecoverySync {
     observation = `Despacho BSale ${dispatchSerial} recuperado y vinculado en reintento automático.`,
   ): Promise<void> {
     await this.store.transaction(async (tx) => {
-      await tx.executeRaw`
-        UPDATE orders_journal
-           SET shipping_dispatch_serial = COALESCE(NULLIF(shipping_dispatch_serial, ''), ${dispatchSerial}),
-               shipping_dispatch_retry = FALSE
-         WHERE id = ${orderId}::uuid
-           AND shipping_flow_state IN ('DISPATCHED', 'DELIVERED_STORE')
-      `;
-      await writeTypedState(tx as unknown as TypedWriteDb, orderId, {
-        groups: ['dispatch'],
-      });
+      // CAS tipado (flujo final) + escritura 100% tipada (§4.2): sin CAS no
+      // se escribe (el UPDATE legado no aplicaba → espejo no-op de antes).
+      const shipment = await this.loadShipmentState(tx, orderId);
+      const flow = String(shipment?.flowState ?? '');
+      if (shipment && (flow === 'DISPATCHED' || flow === 'DELIVERED_STORE')) {
+        const currentSerial = String(shipment.dispatchSerial ?? '').trim();
+        await writeTypedState(tx as unknown as TypedWriteDb, orderId, {
+          groups: ['dispatch'],
+          values: {
+            dispatchSerial: currentSerial || dispatchSerial,
+            dispatchRetry: false,
+          },
+        });
+      }
       await this.ensureObservation(tx, orderId, observation);
     });
+  }
+
+  /** Estado tipado del satélite (puente legado → `orders` por salesId). */
+  private async loadShipmentState(tx: any, orderId: string): Promise<any | null> {
+    try {
+      const journal = await tx?.orderJournal?.findUnique?.({
+        where: { id: orderId },
+        select: { salesId: true },
+      } as any);
+      if (!journal) return null;
+      const typed = await tx?.order?.findUnique?.({
+        where: { salesId: journal.salesId },
+        select: {
+          shipment: { select: { flowState: true, guideNumber: true, dispatchSerial: true } },
+        },
+      });
+      return typed?.shipment ?? null;
+    } catch {
+      return null;
+    }
   }
 
   async ensureObservation(store: Store, orderId: string, text: string): Promise<void> {

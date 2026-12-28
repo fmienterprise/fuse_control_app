@@ -111,7 +111,26 @@ export function olvaTypedStores(opts: { orders: any[]; queryRawRows?: any[] }): 
     customerPhone: row.customer_phone ?? null,
   }));
   const typedShipment = prefillRow ? typedFromLegacyRow(prefillRow) : null;
+  // Fase 4/contract §4.2: las escrituras de guía son 100% tipadas — el
+  // satélite captura los hechos (los specs los observan en lugar del UPDATE).
+  const typedShipmentWrites: Array<{ create?: any; data?: any }> = [];
+  const mergedShipment = () => ({
+    ...typedShipment,
+    ...typedShipmentWrites.reduce((acc, write) => ({ ...acc, ...(write.create ?? write.data) }), {}),
+  });
   return {
+    typedShipmentWrites,
+    // Re-lecturas SQL crudas (writeTypedState §4.2 + filas legadas de
+    // prefill/routing): la fila COMPLETA se resuelve por id con salesId.
+    $queryRaw: jest.fn().mockImplementation(async (strings: any, ...values: any[]) => {
+      const sql = String(strings?.join?.('?') ?? strings);
+      if (sql.includes('FROM orders_journal WHERE id =')) {
+        const all = [...orders, ...queryRawRows.filter((row: any) => row?.id)];
+        const match = all.find((order: any) => order?.id === values[0]);
+        return match ? [{ ...match, salesId: match.salesId ?? `SALES-${match.id}` }] : [];
+      }
+      return queryRawRows;
+    }),
     orderJournal: {
       findMany: jest.fn().mockImplementation((args: any) =>
         Promise.resolve(args?.where?.id?.not ? candidateJournal : orders),
@@ -124,26 +143,46 @@ export function olvaTypedStores(opts: { orders: any[]; queryRawRows?: any[] }): 
       findUnique: jest.fn().mockImplementation((args: any) => {
         const salesId = args?.where?.salesId;
         const candidate = candidateOrders.find((row) => row.salesId === salesId);
-        if (candidate) return Promise.resolve(candidate);
+        if (candidate) {
+          return Promise.resolve({ id: `typed-${salesId}`, ...candidate, shipment: mergedShipment() });
+        }
         const base = orders.find((order: any) => order?.salesId === salesId);
         if (!base) return Promise.resolve(null);
         return Promise.resolve({
+          id: `typed-${salesId}`,
           salesId,
           customerPhone: prefillRow ? prefillRow.customer_phone ?? null : base.customer_phone ?? null,
-          shipment: typedShipment,
+          shipment: mergedShipment(),
         });
       }),
       findMany: jest.fn().mockImplementation((args: any) => {
         const inSalesIds: string[] = args?.where?.salesId?.in ?? [];
         return Promise.resolve(candidateOrders.filter((row) => inSalesIds.includes(row.salesId)));
       }),
+      update: jest.fn().mockResolvedValue({}),
+      upsert: jest.fn().mockResolvedValue({ id: 'typed-olva' }),
     },
-    orderShipment: { findMany: jest.fn().mockResolvedValue([]) },
+    orderShipment: {
+      findMany: jest.fn().mockResolvedValue([]),
+      findUnique: jest.fn().mockResolvedValue(null),
+      update: jest.fn().mockImplementation(async ({ data }: any) => {
+        typedShipmentWrites.push({ data });
+        return {};
+      }),
+      upsert: jest.fn().mockImplementation(async (args: any) => {
+        typedShipmentWrites.push({ create: args?.create });
+        return { ...args?.create };
+      }),
+    },
   };
 }
 
 const typedPrisma = (row: Record<string, unknown> | null) => ({
-  $queryRaw: jest.fn().mockResolvedValue(row ? [row] : []),
+  // Fase 4/contract §4.2: la re-lectura de writeTypedState necesita la fila
+  // legada CON salesId (puente al modelo tipado).
+  $queryRaw: jest.fn().mockResolvedValue(
+    row ? [{ ...row, salesId: (row.salesId as string) ?? 'SALES-1' }] : [],
+  ),
   orderJournal: {
     findFirst: jest.fn().mockResolvedValue(
       row
@@ -161,12 +200,21 @@ const typedPrisma = (row: Record<string, unknown> | null) => ({
     findUnique: jest.fn().mockResolvedValue(
       row
         ? {
+            id: `typed-${(row.id as string) ?? 'ord-1'}`,
             salesId: 'SALES-1',
             customerPhone: (row.customer_phone as string) ?? null,
             shipment: typedFromLegacyRow(row),
           }
         : null,
     ),
+    update: jest.fn().mockResolvedValue({}),
+    upsert: jest.fn().mockResolvedValue({ id: 'typed-clave' }),
+  },
+  // Escritura tipada (§4.2): los specs la observan en lugar del UPDATE SQL.
+  orderShipment: {
+    findUnique: jest.fn().mockResolvedValue(null),
+    update: jest.fn().mockResolvedValue({}),
+    upsert: jest.fn().mockResolvedValue({}),
   },
 });
 

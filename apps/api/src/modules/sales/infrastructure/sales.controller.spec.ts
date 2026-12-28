@@ -116,6 +116,9 @@ describe('SalesController.getOrders — fusión de columnas de flujo (T15/T17)',
           },
           customerPhone: '987654321',
           salesChannel: 'WhatsApp',
+          // §2.1: el par social se consolida en UN campo tipado (el overlay
+          // legado seller_name/customer_instagram se retiró en la Fase 4).
+          customerSocialHandle: 'samir',
           shipment: {
             flowState: 'DISPATCHED',
             deliveryMode: null,
@@ -1420,7 +1423,18 @@ describe('SalesController.convertToShipping — conversión RT (49) a Envío (50
       lines: [],
     };
     const { controller, prisma } = makeController(emittedRt);
-    prisma.$queryRaw = jest.fn().mockResolvedValue([{ shipping_flow_state: 'DISPATCHED' }]);
+    // Contract §4.2: el estado de flujo vive en el satélite tipado (el guard
+    // de anulación lo lee de order_shipments vía el puente salesId).
+    prisma.orderJournal.findFirst = jest
+      .fn()
+      .mockResolvedValue({ ...emittedRt, salesId: emittedRt.salesId });
+    prisma.order = {
+      findUnique: jest.fn().mockResolvedValue({
+        id: 'typed-rt-disp',
+        salesId: emittedRt.salesId,
+        shipment: { flowState: 'DISPATCHED' },
+      }),
+    };
 
     await expect(
       controller.convertToShipping(
@@ -1990,6 +2004,8 @@ describe('SalesController.getOrderById — T17 detalle individual + shippingShal
           fraudHoldMeta: null,
           customerPhone: '987654321',
           salesChannel: 'Instagram',
+          // §2.1: par social consolidado en el modelo tipado.
+          customerSocialHandle: '@samir.fuse',
           shipment: {
             flowState: 'EMITTED_GUIDE',
             deliveryMode: null,
@@ -2272,18 +2288,37 @@ describe('SalesController.updateCustomer (T18 / S18 — edición de datos del pe
         findFirst: jest.fn().mockResolvedValue(baseOrder),
         update: jest.fn(),
       },
-      $queryRaw: jest.fn().mockResolvedValue([
-        {
-          customer_phone: '987654321',
-          customer_address: 'Av. Los Olivos 100',
-          customer_district: 'Los Olivos',
-          customer_province: 'Lima',
-          sales_channel: 'WhatsApp',
-          seller_name: 'previo',
-        },
-      ]),
+      $queryRaw: jest.fn().mockImplementation(async (strings: TemplateStringsArray) => {
+        const sql = strings.join('?');
+        // Fila COMPLETA que relee writeTypedState (contract §4.2).
+        if (sql.includes('FROM orders_journal WHERE id =')) {
+          return [{ ...baseOrder, salesId: (baseOrder as any).salesId ?? 'SALES-T32' }];
+        }
+        return [
+          {
+            customer_phone: '987654321',
+            customer_address: 'Av. Los Olivos 100',
+            customer_district: 'Los Olivos',
+            customer_province: 'Lima',
+            sales_channel: 'WhatsApp',
+            seller_name: 'previo',
+          },
+        ];
+      }),
       $executeRaw: jest.fn().mockResolvedValue(1),
       auditLog: { create: jest.fn().mockResolvedValue({ id: 'audit-t32' }) },
+      order: {
+        findUnique: jest.fn().mockResolvedValue(null),
+        update: jest.fn().mockResolvedValue({}),
+        upsert: jest
+          .fn()
+          .mockImplementation(async (args: any) => ({ id: 'typed-t32', ...args?.create })),
+      },
+      orderShipment: {
+        findUnique: jest.fn().mockResolvedValue(null),
+        update: jest.fn().mockResolvedValue({}),
+        upsert: jest.fn().mockResolvedValue({}),
+      },
     };
     const controller = buildController(prisma, {} as any, {} as any, {} as any);
 
@@ -2296,10 +2331,21 @@ describe('SalesController.updateCustomer (T18 / S18 — edición de datos del pe
       actor,
     );
 
+    // Contract §4.2: el legado SOLO conserva la keep-list customer_phone;
+    // sales_channel/seller_name son columnas dropeadas.
     expect(prisma.$executeRaw).toHaveBeenCalledTimes(1);
     const sql = prisma.$executeRaw.mock.calls[0][0].join('?');
-    expect(sql).toContain('sales_channel');
-    expect(sql).toContain('seller_name');
+    expect(sql).toContain('customer_phone');
+    expect(sql).not.toMatch(/sales_channel|seller_name/);
+    // Tipado: social con los MISMOS valores (§2.1).
+    expect(prisma.order.upsert).toHaveBeenCalledWith(
+      expect.objectContaining({
+        create: expect.objectContaining({
+          salesChannel: 'TikTok',
+          customerSocialHandle: '@usuario.tiktok',
+        }),
+      }),
+    );
     expect(res.salesChannel).toBe('TikTok');
     expect(res.sellerName).toBe('@usuario.tiktok');
     expect(res.customerPhone).toBe('987654321');

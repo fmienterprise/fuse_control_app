@@ -38,7 +38,6 @@ function makeController(opts?: {
   const prisma = {
     ...olvaTypedStores({ orders, queryRawRows }),
     $executeRaw: jest.fn().mockResolvedValue(1),
-    $queryRaw: jest.fn().mockResolvedValue(queryRawRows),
   };
   const audit = opts?.audit ?? { write: jest.fn().mockResolvedValue(null) };
 
@@ -479,17 +478,19 @@ describe('ShippingController — Olva Chrome extension endpoints (S8 / T8a)', ()
         pickupPin: null,
       });
 
-      // 1st $executeRaw: persistGuideRecord UPDATE; 2nd $executeRaw: quote_tariff_pen UPDATE
-      expect(prisma.$executeRaw).toHaveBeenCalledTimes(2);
-      const firstCallArgs = prisma.$executeRaw.mock.calls[0];
-      expect(firstCallArgs).toContain('olva');
-      expect(firstCallArgs).toContain('46001234-26');
-      expect(firstCallArgs.join('|')).toMatch(LABEL_REF_RE);
-      expect(firstCallArgs.join('|')).not.toContain('data:');
-      expect(firstCallArgs).toContain('olva_extension');
-
-      const secondCallArgs = prisma.$executeRaw.mock.calls[1];
-      expect(secondCallArgs).toContain('7.50');
+      // Contract §4.2: guía/documento/emisión y tarifa viven en el satélite.
+      expect(prisma.$executeRaw).not.toHaveBeenCalled();
+      const writes = prisma.orderShipment.upsert.mock.calls.map((c: any) => c[0].create);
+      expect(writes).toEqual(expect.arrayContaining([
+        expect.objectContaining({
+          carrier: 'olva', guideNumber: '46001234-26', emissionSource: 'olva_extension',
+          documentStorageKey: expect.stringMatching(LABEL_REF_RE),
+        }),
+        expect.objectContaining({ quote: expect.objectContaining({ tariffPen: '7.50' }) }),
+      ]));
+      // DB-02: jamás un data: URI en la persistencia.
+      expect(writes.map((w: any) => String(w.documentStorageKey ?? '')).join('|'))
+        .not.toContain('data:');
 
       expect(audit.write).toHaveBeenCalledWith({
         userId: 'user-1',
@@ -535,29 +536,23 @@ describe('ShippingController — Olva Chrome extension endpoints (S8 / T8a)', ()
         pickupPin: '7391',
       });
 
-      const sqls = prisma.$executeRaw.mock.calls.map((c: any[]) =>
-        Array.isArray(c[0]) ? c[0].join('?') : String(c[0]),
-      );
-      const pinAndBranchIdx = sqls.findIndex(
-        (s) => s.includes('COALESCE') && s.includes('shipping_security_code') && s.includes('courier_branch'),
-      );
-      expect(pinAndBranchIdx).toBeGreaterThanOrEqual(0);
-      const branchArgs = prisma.$executeRaw.mock.calls[pinAndBranchIdx].slice(1);
-      expect(branchArgs).toEqual(
-        expect.arrayContaining([
-          '7391',
-          '755',
-          'OLVA REAL PLAZA SANTA CLARA',
-          'AV. NICOLAS AYLLON 8694',
-        ]),
-      );
-
+      // Contract §4.2: PIN (§2.2) y oficina (§4.1) en el satélite tipado.
+      expect(prisma.$executeRaw).not.toHaveBeenCalled();
+      const pinWrites = prisma.orderShipment.upsert.mock.calls.map((c: any) => c[0].create);
+      expect(pinWrites).toEqual(expect.arrayContaining([
+        expect.objectContaining({
+          deliveryMode: 'courier_branch', pickupPin: '7391',
+          quote: expect.objectContaining({ courier: 'olva' }),
+          destination: expect.objectContaining({ branch: expect.objectContaining({
+            id: '755', name: 'OLVA REAL PLAZA SANTA CLARA',
+            address: 'AV. NICOLAS AYLLON 8694',
+          }) }),
+        }),
+      ]));
       expect(audit.write).toHaveBeenCalledWith(
         expect.objectContaining({
           actionCode: 'OLVA_GUIDE_ATTACHED_FROM_EXTENSION',
-          payloadDiff: expect.objectContaining({
-            hasPickupPin: true,
-          }),
+          payloadDiff: expect.objectContaining({ hasPickupPin: true }),
         }),
       );
     });
@@ -616,7 +611,11 @@ describe('ShippingController — Olva Chrome extension endpoints (S8 / T8a)', ()
       expect(res.redirected).toBeUndefined();
       expect(res.staged).toBeUndefined();
       expect(res.orderNumber).toBe('#1750');
-      expect(prisma.$executeRaw.mock.calls[0]).toContain(BASE_ORDER.id);
+      // Contract §4.2: la guía se escribe contra el pedido RESUELTO.
+      expect(prisma.$executeRaw).not.toHaveBeenCalled();
+      expect(prisma.order.findUnique).toHaveBeenCalledWith(
+        expect.objectContaining({ where: { salesId: BASE_ORDER.salesId } }),
+      );
     });
 
     it('rutea el rótulo al pedido que corresponde cuando el destinatario no coincide', async () => {
@@ -638,8 +637,11 @@ describe('ShippingController — Olva Chrome extension endpoints (S8 / T8a)', ()
       expect(res.redirectedFrom).toBe('#1750');
       expect(res.orderNumber).toBe('TK09-1095');
       expect(res.hasPdf).toBe(true);
-      // El UPDATE de persistGuideRecord apunta al pedido correcto
-      expect(prisma.$executeRaw.mock.calls[0]).toContain(other.id);
+      // Contract §4.2: persistGuideRecord apunta al pedido correcto.
+      expect(prisma.$executeRaw).not.toHaveBeenCalled();
+      expect(prisma.order.findUnique).toHaveBeenCalledWith(
+        expect.objectContaining({ where: { salesId: `SALES-${other.id}` } }),
+      );
       expect(audit.write).toHaveBeenCalledWith(
         expect.objectContaining({ targetRef: other.id, actionCode: 'OLVA_GUIDE_ATTACHED_FROM_EXTENSION' }),
       );

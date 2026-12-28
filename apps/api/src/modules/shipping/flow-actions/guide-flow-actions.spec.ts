@@ -93,11 +93,9 @@ describe('EmitGuideFlowAction — emisión real de guía por courier', () => {
 
     const [, details] = olva.createShipmentWithDetails.mock.calls[0];
     expect(details.destination.street).toBe('Mz A Lt 5, Puente Piedra, Lima');
-    const addressUpdate = prisma.$executeRaw.mock.calls.find((call) =>
-      String(call[0]).includes('customer_address'),
-    );
-    expect(addressUpdate?.[1]).toBe('Mz A Lt 5, Puente Piedra, Lima');
-    // Fase 4: la MISMA dirección se replica a destination.address (tipado).
+    // Contract §4.2: customer_address es dropeada — sin escritura legada.
+    expect(prisma.$executeRaw).not.toHaveBeenCalled();
+    // Fase 4: la dirección vive en destination.address (tipado).
     expect(prisma.orderShipment.upsert).toHaveBeenCalledWith(
       expect.objectContaining({
         create: expect.objectContaining({
@@ -393,17 +391,10 @@ describe('EmitGuideFlowAction — emisión real de guía por courier', () => {
   it('persiste lo que devolvió la courier (columnas shipping_*) con source=courier_api', async () => {
     await action.execute('#1727', { id: 'u1', email: 'a@b.c', fullName: 'X', role: 'ADMIN' } as any);
 
-    expect(prisma.$executeRaw).toHaveBeenCalledTimes(1);
-    const sql = prisma.$executeRaw.mock.calls[0][0].join('?');
-    expect(sql).toContain('shipping_guide_number');
-    expect(sql).toContain('shipping_emission_source');
-    const args = prisma.$executeRaw.mock.calls[0].slice(1);
-    expect(args).toEqual(expect.arrayContaining(['olva', '01439999-26', 'courier_api']));
-    // [carrier, guide, security, shalomClave, document, source, oseId, orderId]: Olva nunca
-    // persiste un PIN ni clave Shalom (envío a domicilio — el concepto no existe).
-    expect(args[2]).toBeNull();
-    expect(args[3]).toBeNull();
-    // Fase 4: la MISMA guía se replica al modelo tipado (espejo §4.2).
+    // Contract §4.2: sin escritura legada (las columnas son dropeadas);
+    // Olva nunca persiste un PIN ni clave Shalom (envío a domicilio).
+    expect(prisma.$executeRaw).not.toHaveBeenCalled();
+    // Fase 4: la MISMA guía vive en el satélite tipado (espejo §4.2).
     expect(prisma.orderShipment.upsert).toHaveBeenCalledWith(
       expect.objectContaining({
         create: expect.objectContaining({
@@ -500,12 +491,21 @@ describe('EmitGuideFlowAction — emisión real de guía por courier', () => {
     });
 
     expect(result.success).toBe(true);
-    expect(prisma.$executeRaw).toHaveBeenCalledTimes(1);
-    const args = prisma.$executeRaw.mock.calls[0].slice(1);
-    // [carrier, guide, security, document, source, oseId, orderId]
-    const oseArg = args[args.length - 2];
-    expect(oseArg).toBe('106620694');
-    expect(typeof oseArg).toBe('string'); // columna TEXT → el UPDATE nunca falla por tipo
+    // Contract §4.2: sin escritura legada; el OSE id vive en el satélite
+    // tipado como TEXTO (courierOseId String → nunca falla por tipo).
+    expect(prisma.$executeRaw).not.toHaveBeenCalled();
+    const writes = [
+      ...(prisma.orderShipment.upsert?.mock?.calls ?? []).map((c: any) => c[0].create),
+      ...(prisma.orderShipment.update?.mock?.calls ?? []).map((c: any) => c[0].data),
+    ];
+    expect(writes).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ courierOseId: '106620694' }),
+      ]),
+    );
+    expect(
+      writes.find((write: any) => 'courierOseId' in write)?.courierOseId,
+    ).toEqual(expect.any(String));
   });
 
   it('SIN FUSE_SENDER_* configurados → 400 honesto ANTES de tocar ninguna courier (cero remitente inventado)', async () => {

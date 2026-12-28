@@ -90,6 +90,7 @@ export class GetSalesOrderDetailUseCase {
             fraudHoldMeta: true,
             customerPhone: true,
             salesChannel: true,
+            customerSocialHandle: true,
             shipment: {
               select: {
                 flowState: true,
@@ -113,29 +114,9 @@ export class GetSalesOrderDetailUseCase {
         flowRow = {};
       }
     }
-    // §2.1 (par social customer_instagram/seller_name, un solo
-    // customer_social_handle tipado) y §4.1 (branch.found NULL → false) no son
-    // invertibles desde el modelo tipado: esa lectura mínima permanece en el
-    // legado para conservar el DTO byte a byte hasta la Fase 4.
-    if (typeof data.$queryRaw === 'function') {
-      try {
-        const rows = await data.$queryRaw`
-          SELECT seller_name, customer_instagram, delivery_branch_found
-            FROM orders_journal
-           WHERE id = ${order.id}::uuid
-           LIMIT 1
-        `;
-        const legacy = Array.isArray(rows) ? rows[0] : null;
-        if (legacy) {
-          flowRow.seller_name = legacy.seller_name ?? null;
-          flowRow.customer_instagram = legacy.customer_instagram ?? null;
-          flowRow.delivery_branch_found = legacy.delivery_branch_found ?? null;
-        }
-      } catch {
-        // Base sin esas columnas: los campos responden como ausentes (null).
-      }
-    }
-
+    // Fase 4 (contract §4.2): el par social §2.1 y `branch.found` §4.1 salen
+    // de `flowRowFromTypedOrder` (modelo tipado); la lectura mínima sobre
+    // las columnas dropeadas se retiró (42703 en un esquema post-DROP).
     const lines = Array.isArray(order.lines) ? order.lines : [];
 
     // Auditoría L17 hallazgo #5 — revisión y faltante server-owned

@@ -14,7 +14,12 @@ import {
   validateCustomerName,
 } from '../../../domain/customer-name.rules';
 import { SalesOrderLookupService } from './sales-order-lookup.service';
-import { writeTypedState, TypedWriteDb } from '../../dual-write-orders.service';
+import {
+  emptyToNull,
+  splitSocialHandle,
+  writeTypedState,
+  TypedWriteDb,
+} from '../../dual-write-orders.service';
 
 export interface UpdateCustomerBody {
   customerName?: string;
@@ -129,21 +134,74 @@ export class UpdateSalesCustomerUseCase {
       );
     }
 
-    let prevContact: Record<string, any> = {};
+    // ── Lectura previa (audit «previous» + respuesta) ──────────────────────
+    // keep-list (`customer_phone`) + el decomiso §2.1 de `customer_instagram`
+    // se leen del legado (mejor esfuerzo: en un esquema post-DROP la columna
+    // dropeada ya no existe y responde NULL); los hechos dropeados
+    // (address/district/province/sales_channel/seller_name) salen del
+    // modelo tipado, que es la verdad viva desde la Fase 4.
+    let legacyContact: Record<string, any> = {};
     if (typeof (this.data as any).$queryRaw === 'function') {
       try {
         const rows = await (this.data as any).$queryRaw`
-          SELECT customer_phone, customer_address, customer_district, customer_province,
-                 sales_channel, seller_name
+          SELECT customer_phone, customer_instagram
             FROM orders_journal
            WHERE id = ${order.id}::uuid
            LIMIT 1
         `;
-        if (Array.isArray(rows) && rows[0]) prevContact = rows[0];
+        if (Array.isArray(rows) && rows[0]) legacyContact = rows[0];
       } catch {
-        prevContact = {};
+        try {
+          const rows = await (this.data as any).$queryRaw`
+            SELECT customer_phone
+              FROM orders_journal
+             WHERE id = ${order.id}::uuid
+             LIMIT 1
+          `;
+          if (Array.isArray(rows) && rows[0]) legacyContact = rows[0];
+        } catch {
+          legacyContact = {};
+        }
       }
     }
+    let typedPrev: any = null;
+    try {
+      const journal = await this.data.orderJournal.findFirst({
+        where: { id: order.id },
+        select: { salesId: true },
+      });
+      if (journal && typeof this.data.order?.findUnique === 'function') {
+        typedPrev = await this.data.order.findUnique({
+          where: { salesId: journal.salesId },
+          select: {
+            salesChannel: true,
+            customerSocialHandle: true,
+            shipment: { select: { destination: true } },
+          },
+        });
+      }
+    } catch {
+      typedPrev = null;
+    }
+    const useTypedPrev = typedPrev !== null;
+    const prevDestination = typedPrev?.shipment?.destination ?? null;
+    const prevSocial = splitSocialHandle(typedPrev?.customerSocialHandle ?? null);
+    const prevContact: Record<string, any> = {
+      customer_phone: legacyContact.customer_phone ?? null,
+      customer_address: useTypedPrev
+        ? (prevDestination?.address ?? null)
+        : (legacyContact.customer_address ?? null),
+      customer_district: useTypedPrev
+        ? (prevDestination?.district ?? null)
+        : (legacyContact.customer_district ?? null),
+      customer_province: useTypedPrev
+        ? (prevDestination?.province ?? null)
+        : (legacyContact.customer_province ?? null),
+      sales_channel: useTypedPrev
+        ? (typedPrev.salesChannel ?? null)
+        : (legacyContact.sales_channel ?? null),
+      seller_name: useTypedPrev ? prevSocial.sellerName : (legacyContact.seller_name ?? null),
+    };
 
     const prismaData: Record<string, any> = {};
     if (normalizedName !== undefined) prismaData.customerName = normalizedName;
@@ -165,20 +223,38 @@ export class UpdateSalesCustomerUseCase {
       (hasPhone || hasAddress || hasDistrict || hasProvince || hasSalesChannel || hasSellerName) &&
       typeof (this.data as any).$executeRaw === 'function'
     ) {
+      // keep-list: `customer_phone` sigue escribiéndose en `orders_journal`
+      // (no se dropea). Los hechos dropeados viajan 100% tipados abajo.
       await (this.data as any).$executeRaw`
         UPDATE orders_journal
-           SET customer_phone = CASE WHEN ${hasPhone} THEN ${nextPhone} ELSE customer_phone END,
-               customer_address = CASE WHEN ${hasAddress} THEN ${nextAddress} ELSE customer_address END,
-               customer_district = CASE WHEN ${hasDistrict} THEN ${nextDistrict} ELSE customer_district END,
-               customer_province = CASE WHEN ${hasProvince} THEN ${nextProvince} ELSE customer_province END,
-               sales_channel = CASE WHEN ${hasSalesChannel} THEN ${nextSalesChannel} ELSE sales_channel END,
-               seller_name = CASE WHEN ${hasSellerName} THEN ${nextSellerName} ELSE seller_name END
+           SET customer_phone = CASE WHEN ${hasPhone} THEN ${nextPhone} ELSE customer_phone END
          WHERE id = ${order.id}::uuid
       `;
-      // Fase 4: los MISMOS contactos/redes (resueltos por el CASE del legado)
-      // en destination/social del modelo tipado (espejo §4.2).
+      // §4.2: destination/social del modelo tipado con los MISMOS valores que
+      // producía el CASE/COALESCE del legado. Los campos NO provistos
+      // conservan la fila tipada viva (equivalente post-cambio al legado
+      // congelado en pre-cambio, donde ambas coincidían por paridad).
       await writeTypedState(this.data as unknown as TypedWriteDb, order.id, {
         groups: ['destination', 'social'],
+        values: {
+          destination: {
+            ...(hasAddress ? { address: nextAddress } : {}),
+            ...(hasDistrict ? { district: nextDistrict } : {}),
+            ...(hasProvince ? { province: nextProvince } : {}),
+          },
+          ...(hasSalesChannel ? { salesChannel: nextSalesChannel } : {}),
+          // §2.1: el handle tipado es instagram ?? seller_name; para que la
+          // edición del operador produzca el MISMO handle que antes se
+          // recompone con el instagram legado (si existe) y, en su defecto,
+          // con el nuevo seller_name. Post-DROP (sin instagram legado) el
+          // handle es el nuevo seller_name — documentado como límite.
+          ...(hasSellerName
+            ? {
+                customerSocialHandle:
+                  emptyToNull(legacyContact.customer_instagram) ?? nextSellerName,
+              }
+            : {}),
+        },
       });
     }
 

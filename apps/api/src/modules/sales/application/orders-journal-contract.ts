@@ -366,6 +366,125 @@ export function generateContractGuardSql(): string {
   return lines.join('\n');
 }
 
+// --- §4.2 — helpers puros del espejo tipado (writeTypedState) ---
+// Mapeadores puros SIN lógica de escritura (§2.1/§2.2/DB-02/§4.1); el
+// escritor los importa desde aquí vía el re-export de dual-write-orders.
+
+export function splitSocialHandle(handle: string | null | undefined): {
+  sellerName: string | null;
+  customerInstagram: string | null;
+} {
+  const value = emptyToNull(handle);
+  if (value === null) return { sellerName: null, customerInstagram: null };
+  // §2.1: el handle consolidado ES el «usuario» visible (seller_name puede
+  // empezar por `@`); `customer_instagram` se clasifica por la convención
+  // instagram-lleva-@ — jamás se inventa un valor ausente del handle.
+  return {
+    sellerName: value,
+    customerInstagram: value.startsWith('@') ? value : null,
+  };
+}
+
+/** §2.2 inverso (§4.2): recupera el par `security`/`clave` de los
+ * consolidados tipados `courierVerificationCode`/`pickupPin` — mismas ramas
+ * que `mapCourierCodes`, en el orden inverso (consumidores: read-backs de
+ * guía y snapshot del flujo). */
+export function inverseCourierCodes(shipment: {
+  courierVerificationCode?: string | null;
+  pickupPin?: string | null;
+  carrier?: string | null;
+} | null | undefined): { security: string | null; clave: string | null } {
+  const cvc = shipment?.courierVerificationCode ?? null;
+  const pin = shipment?.pickupPin ?? null;
+  const carrier = shipment?.carrier ?? null;
+  if (cvc !== null) return { security: cvc, clave: pin };
+  if (pin === null) return { security: null, clave: null };
+  if (carrier === 'shalom') return { security: null, clave: pin };
+  if (/^[0-9]{4}$/.test(String(pin))) return { security: pin, clave: null };
+  return { security: null, clave: pin };
+}
+
+/**
+ * Hechos documentales (§4.2) para `documentStorageKey`/`documentSha256`:
+ * `shipping-docs/…` conserva la referencia y deriva el sha del filename;
+ * `/api/…`/`https://…` la referencia ES la URL (único hogar tras retirar la
+ * escritura legada); `data:` NO se persiste (invariante DB-02 de Fase 1).
+ */
+export function documentRefFacts(url: string | null | undefined): {
+  storageKey: string | null;
+  sha256: string | null;
+} {
+  const value = emptyToNull(url);
+  if (!value || value.startsWith('data:')) return { storageKey: null, sha256: null };
+  if (!value.startsWith(SHIPPING_DOCS_PREFIX)) return { storageKey: value, sha256: null };
+  const fileName = value.slice(SHIPPING_DOCS_PREFIX.length).split('/').pop() ?? '';
+  const sha = fileName.endsWith('.pdf') ? fileName.slice(0, -4) : '';
+  return { storageKey: value, sha256: /^[0-9a-f]{64}$/i.test(sha) ? sha : null };
+}
+
+/** Forma §4.1 de un bloque `quote` recién creado (claves de buildQuote). */
+export const QUOTE_DEFAULTS: Record<string, unknown> = {
+  bulto: null,
+  zona: null,
+  tariffPen: null,
+  courier: null,
+  carrierHint: null,
+  choiceSource: null,
+  choiceConflict: false,
+};
+
+/** Forma §4.1 de un bloque `destination` recién creado (claves de buildDestination). */
+export const DESTINATION_DEFAULTS: Record<string, unknown> = {
+  address: null,
+  address2Raw: null,
+  district: null,
+  province: null,
+  region: null,
+  zip: null,
+  coords: null,
+  branch: null,
+};
+
+/**
+ * `destination.branch` en una escritura explícita: merge sobre la rama viva
+ * (conserva `found`/`department`); sin rama base se crea con los defaults
+ * §4.1 (`found:false` con datos de agencia; `null` cuando la limpieza lo
+ * pide — el legado con `delivery_branch_found` NULL no creaba rama).
+ */
+export function resolveBranch(baseBranch: any, partial: any): Record<string, unknown> | null {
+  if (partial === null) return null;
+  if (baseBranch) return { ...baseBranch, ...partial };
+  const branch = {
+    id: partial.id ?? null,
+    name: partial.name ?? null,
+    address: partial.address ?? null,
+    department: partial.department ?? null,
+    found: partial.found ?? false,
+  };
+  // `found` provisto como booleano cuenta como dato (el legado creaba rama
+  // con `delivery_branch_found` FALSE sin agencia); un `found` NULL/null
+  // ausente solo cuenta si hay datos de agencia — idéntico a buildDestination.
+  const foundProvided = partial.found !== undefined && partial.found !== null;
+  const hasData =
+    branch.id !== null || branch.name !== null || branch.address !== null ||
+    branch.department !== null || foundProvided;
+  return hasData ? branch : null;
+}
+
+/** Misma regla que `buildQuote` (§4.1): sin dato y sin conflicto → sin bloque. */
+export function hasQuoteData(quote: Record<string, unknown>): boolean {
+  const textKeys = ['bulto', 'zona', 'tariffPen', 'courier', 'carrierHint', 'choiceSource'] as const;
+  return (
+    textKeys.some((key) => quote[key] !== null && quote[key] !== undefined) ||
+    quote.choiceConflict === true
+  );
+}
+
+/** Misma regla que `buildDestination` (§4.1): sin ningún dato → sin bloque. */
+export function hasDestinationData(destination: Record<string, unknown>): boolean {
+  return Object.values(destination).some((value) => value !== null && value !== undefined);
+}
+
 // --- Comparación campo por campo (paridad + decisión de skip del backfill) ---
 
 export type ComparisonStatus = 'match' | 'mismatch' | 'missing' | 'excluded';

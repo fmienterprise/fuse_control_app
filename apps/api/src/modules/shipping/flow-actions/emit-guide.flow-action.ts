@@ -173,13 +173,12 @@ export class EmitGuideFlowAction {
     const overrideAddress = String(override?.destinationAddress ?? '').trim();
     if (overrideAddress && carrier === 'olva') {
       try {
-        await this.prisma.$executeRaw`
-          UPDATE orders_journal
-             SET customer_address = ${overrideAddress}
-           WHERE id = ${order.id}::uuid
-        `;
-        // Fase 4: la MISMA dirección en el modelo tipado (destination §4.2).
-        await writeTypedState(this.prisma, order.id, { groups: ['destination'] });
+        // Escritura 100% tipada (§4.2): `customer_address` es columna
+        // dropeada; la dirección corregida vive en `destination.address`.
+        await writeTypedState(this.prisma, order.id, {
+          groups: ['destination'],
+          values: { destination: { address: overrideAddress } },
+        });
       } catch {
         // Columna opcional en esquemas antiguos
       }
@@ -189,16 +188,30 @@ export class EmitGuideFlowAction {
     let persistedCustomerDistrict: string | null = null;
     let persistedCustomerProvince: string | null = null;
     try {
-      const contactRows: any[] = await this.prisma.$queryRaw`
-        SELECT customer_phone, customer_address, customer_district, customer_province
+      // Teléfono: keep-list — se sigue escribiendo/leyendo en `orders_journal`
+      // (y es la única fuente VIVA: update-customer lo edita ahí).
+      // Dirección/distrito/provincia: §4.2 — salen del satélite tipado (la
+      // verdad viva desde la Fase 4; las columnas dropeadas ya no se leen).
+      const phoneRows: any[] = await this.prisma.$queryRaw`
+        SELECT customer_phone
           FROM orders_journal
          WHERE id = ${order.id}::uuid
       `;
-      const row = contactRows?.[0];
-      const rawPhone = String(row?.customer_phone ?? '').trim();
-      const rawAddr = String(row?.customer_address ?? '').trim();
-      const rawDist = String(row?.customer_district ?? '').trim();
-      const rawProv = String(row?.customer_province ?? '').trim();
+      const rawPhone = String(phoneRows?.[0]?.customer_phone ?? '').trim();
+      const journal = await this.prisma.orderJournal.findFirst({
+        where: { id: order.id },
+        select: { salesId: true },
+      });
+      const typed = journal
+        ? await this.prisma.order.findUnique({
+            where: { salesId: journal.salesId },
+            select: { shipment: { select: { destination: true } } },
+          })
+        : null;
+      const destination: any = typed?.shipment?.destination ?? null;
+      const rawAddr = String(destination?.address ?? '').trim();
+      const rawDist = String(destination?.district ?? '').trim();
+      const rawProv = String(destination?.province ?? '').trim();
       if (rawPhone) persistedCustomerPhone = rawPhone;
       if (rawAddr) persistedCustomerAddress = rawAddr;
       if (rawDist) persistedCustomerDistrict = rawDist;

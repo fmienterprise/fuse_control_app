@@ -2,14 +2,15 @@ import { BadRequestException, NotFoundException } from '@nestjs/common';
 import { ConfirmQuoteFlowAction } from './confirm-quote.flow-action';
 import { PrepareFlowAction } from './prepare.flow-action';
 import { DeliverStoreFlowAction } from './deliver-store.flow-action';
-import {
-  argsOf,
-  makeAudit,
-  makeOrder,
-  makePrisma,
-  sqlOf,
-  user,
-} from './sales-flow-actions.harness';
+import { makeAudit, makeOrder, makePrisma, user } from './sales-flow-actions.harness';
+
+/** Último `create` del satélite tipado (§4.2 — la escritura es 100% tipada). */
+const typedCreateOf = (prisma: any): any =>
+  prisma.orderShipment.upsert.mock.calls[prisma.orderShipment.upsert.mock.calls.length - 1]?.[0]
+    ?.create ?? {};
+/** Sentencias legadas ejecutadas por la ruta (guard §4.2). */
+const legacySqlOf = (prisma: any): string =>
+  prisma.$executeRaw.mock.calls.map((c: any[]) => c[0].join('?')).join('\n');
 
 describe('ConfirmQuoteFlowAction — POST /api/sales/orders/:orderId/confirm-quote', () => {
   let prisma: ReturnType<typeof makePrisma>;
@@ -35,18 +36,22 @@ describe('ConfirmQuoteFlowAction — POST /api/sales/orders/:orderId/confirm-quo
       user,
     );
 
-    expect(prisma.$executeRaw).toHaveBeenCalledTimes(1);
-    const sql = sqlOf(prisma.$executeRaw);
-    expect(sql).toContain('shipping_flow_state');
-    expect(sql).toContain('shipping_carrier');
-    expect(sql).toContain('quote_bulto');
-    expect(sql).toContain('quote_zona');
-    expect(sql).toContain('quote_tariff_pen');
-    expect(argsOf(prisma.$executeRaw)).toEqual(
-      expect.arrayContaining(['QUOTE_CONFIRMED', 'olva', 'caja_xs', 'lima', 'S/ 13.00 – 16.00']),
+    // Contract §4.2: sin escritura legada (las columnas son dropeadas).
+    expect(legacySqlOf(prisma)).toBe('');
+    const typed = typedCreateOf(prisma);
+    expect(typed).toEqual(
+      expect.objectContaining({
+        flowState: 'QUOTE_CONFIRMED',
+        carrier: 'olva',
+        quote: expect.objectContaining({
+          bulto: 'caja_xs',
+          zona: 'lima',
+          tariffPen: 'S/ 13.00 – 16.00',
+        }),
+      }),
     );
     // Jamás se toca el estado fiscal
-    expect(sql).not.toMatch(/SET\s+state\s*=/);
+    expect(typed).not.toHaveProperty('state');
 
     expect(result).toEqual({
       success: true,
@@ -69,8 +74,12 @@ describe('ConfirmQuoteFlowAction — POST /api/sales/orders/:orderId/confirm-quo
 
     expect(result.shippingFlowState).toBe('QUOTE_CONFIRMED');
     expect(result.carrier).toBe('recojo');
-    expect(argsOf(prisma.$executeRaw)).toEqual(
-      expect.arrayContaining(['recojo', 'S/ 0.00']),
+    expect(typedCreateOf(prisma)).toEqual(
+      expect.objectContaining({
+        flowState: 'QUOTE_CONFIRMED',
+        carrier: 'recojo',
+        quote: expect.objectContaining({ bulto: 'recojo', tariffPen: 'S/ 0.00' }),
+      }),
     );
   });
 
@@ -154,8 +163,12 @@ describe('ConfirmQuoteFlowAction — POST /api/sales/orders/:orderId/confirm-quo
     );
 
     expect(result.success).toBe(true);
-    expect(prisma.$executeRaw).toHaveBeenCalledTimes(1);
-    expect(sqlOf(prisma.$executeRaw)).toContain('ELSE customer_address');
+    // Sin dirección nueva: la dirección persistida se conserva (el CASE del
+    // legado) — hoy la gana la fila tipada viva.
+    expect(legacySqlOf(prisma)).toBe('');
+    expect(typedCreateOf(prisma).destination).toEqual(
+      expect.objectContaining({ address: 'Av. Persistida 456, Puente Piedra' }),
+    );
   });
 
   it('persiste deliveryAddress corregida en customer_address para la emisión de guía (S4)', async () => {
@@ -172,13 +185,11 @@ describe('ConfirmQuoteFlowAction — POST /api/sales/orders/:orderId/confirm-quo
     );
 
     expect(result.success).toBe(true);
-    expect(prisma.$executeRaw).toHaveBeenCalledTimes(1);
-    const sql = sqlOf(prisma.$executeRaw);
-    expect(sql).toContain('customer_address');
-    expect(argsOf(prisma.$executeRaw)).toEqual(
-      expect.arrayContaining([
-        'Urbanización Manzanilla Block F9, Cercado de Lima, Lima',
-      ]),
+    expect(legacySqlOf(prisma)).toBe('');
+    expect(typedCreateOf(prisma).destination).toEqual(
+      expect.objectContaining({
+        address: 'Urbanización Manzanilla Block F9, Cercado de Lima, Lima',
+      }),
     );
   });
 
@@ -199,19 +210,19 @@ describe('ConfirmQuoteFlowAction — POST /api/sales/orders/:orderId/confirm-quo
     );
 
     expect(result.success).toBe(true);
-    expect(prisma.$executeRaw).toHaveBeenCalledTimes(1);
-    const sql = sqlOf(prisma.$executeRaw);
-    expect(sql).toContain("delivery_mode = 'courier_branch'");
-    expect(sql).toContain("delivery_courier = 'olva'");
-    expect(sql).toContain('delivery_branch_id');
-    expect(sql).toContain('delivery_branch_name');
-    expect(sql).toContain('delivery_branch_address');
-    expect(argsOf(prisma.$executeRaw)).toEqual(
-      expect.arrayContaining([
-        '755',
-        'OLVA REAL PLAZA SANTA CLARA',
-        'AV. NICOLAS AYLLON 8694',
-      ]),
+    expect(legacySqlOf(prisma)).toBe('');
+    expect(typedCreateOf(prisma)).toEqual(
+      expect.objectContaining({
+        deliveryMode: 'courier_branch',
+        quote: expect.objectContaining({ courier: 'olva' }),
+        destination: expect.objectContaining({
+          branch: expect.objectContaining({
+            id: '755',
+            name: 'OLVA REAL PLAZA SANTA CLARA',
+            address: 'AV. NICOLAS AYLLON 8694',
+          }),
+        }),
+      }),
     );
   });
 
@@ -251,13 +262,14 @@ describe('ConfirmQuoteFlowAction — POST /api/sales/orders/:orderId/confirm-quo
     );
 
     expect(result.success).toBe(true);
-    expect(prisma.$executeRaw).toHaveBeenCalledTimes(1);
-    const sql = sqlOf(prisma.$executeRaw);
-    expect(sql).toContain("delivery_mode = 'home_delivery'");
-    expect(sql).toContain("delivery_courier = 'olva'");
-    expect(sql).toContain('delivery_branch_id = NULL');
-    expect(sql).toContain('delivery_branch_name = NULL');
-    expect(sql).toContain('delivery_branch_address = NULL');
+    expect(legacySqlOf(prisma)).toBe('');
+    expect(typedCreateOf(prisma)).toEqual(
+      expect.objectContaining({
+        deliveryMode: 'home_delivery',
+        quote: expect.objectContaining({ courier: 'olva' }),
+        destination: expect.objectContaining({ branch: null }),
+      }),
+    );
   });
 });
 
@@ -290,13 +302,19 @@ describe('PrepareFlowAction (HU-010) — POST /api/sales/orders/:orderId/prepare
   it('persiste responsable (nombre + fecha/hora reales) y shipping_flow_state=PREPARED', async () => {
     const result = await action.execute('uuid-#1725', { preparedByName: '  Farid  ' }, user);
 
-    expect(prisma.$executeRaw).toHaveBeenCalledTimes(1);
-    const sql = sqlOf(prisma.$executeRaw);
-    expect(sql).toContain('responsibleName');
-    expect(sql).toContain('responsibleAt');
-    expect(argsOf(prisma.$executeRaw)).toEqual(expect.arrayContaining(['PREPARED', 'Farid']));
+    // Contract §4.2: sin escritura legada (responsibleName/responsibleAt/
+    // shipping_flow_state son dropeadas).
+    expect(legacySqlOf(prisma)).toBe('');
+    const typed = typedCreateOf(prisma);
+    expect(typed).toEqual(
+      expect.objectContaining({
+        flowState: 'PREPARED',
+        preparedBy: 'Farid',
+        preparedAt: expect.any(Date),
+      }),
+    );
     // Estado fiscal intacto
-    expect(sql).not.toMatch(/SET\s+state\s*=/);
+    expect(typed).not.toHaveProperty('state');
 
     expect(result.success).toBe(true);
     expect(result.responsibleName).toBe('Farid');
@@ -377,10 +395,10 @@ describe('DeliverStoreFlowAction (HU-008/HU-011) — POST /api/sales/orders/:ord
       user,
     );
 
-    const sql = sqlOf(prisma.$executeRaw);
-    expect(sql).toContain('shipping_flow_state');
-    expect(argsOf(prisma.$executeRaw)).toContain('DELIVERED_STORE');
-    expect(sql).not.toMatch(/SET\s+state\s*=/);
+    expect(legacySqlOf(prisma)).toBe('');
+    const typed = typedCreateOf(prisma);
+    expect(typed).toEqual(expect.objectContaining({ flowState: 'DELIVERED_STORE' }));
+    expect(typed).not.toHaveProperty('state');
 
     expect(audit.write).toHaveBeenCalledWith(
       expect.objectContaining({
@@ -433,7 +451,10 @@ describe('DeliverStoreFlowAction (HU-008/HU-011) — POST /api/sales/orders/:ord
     expect(result.success).toBe(true);
     expect(result.shippingFlowState).toBe('DELIVERED_STORE');
     expect(result.reflection).toBe('pending');
-    expect(prisma.$executeRaw).toHaveBeenCalledTimes(1);
+    expect(legacySqlOf(prisma)).toBe('');
+    expect(typedCreateOf(prisma)).toEqual(
+      expect.objectContaining({ flowState: 'DELIVERED_STORE' }),
+    );
 
     expect(audit.write).toHaveBeenCalledWith(
       expect.objectContaining({

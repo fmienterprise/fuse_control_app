@@ -1,6 +1,14 @@
 import { BadRequestException } from '@nestjs/common';
 import { ConfirmQuoteFlowAction } from './confirm-quote.flow-action';
-import { argsOf, makeAudit, makeOrder, makePrisma, user } from './sales-flow-actions.harness';
+import { makeAudit, makeOrder, makePrisma, user } from './sales-flow-actions.harness';
+
+/** Sentencias legadas ejecutadas por la ruta (para el guard §4.2). */
+const legacySqlOf = (prisma: any): string =>
+  prisma.$executeRaw.mock.calls.map((c: any[]) => c[0].join('?')).join('\n');
+
+/** Tarifa persistida en el satélite tipado (§4.2 — la escritura es tipada). */
+const typedTariffOf = (prisma: any): any =>
+  prisma.orderShipment.upsert.mock.calls.map((c: any) => c[0].create?.quote?.tariffPen);
 
 /**
  * F5 hallazgo #2 — frontera de confianza de confirm-quote (T15).
@@ -50,10 +58,9 @@ describe('ConfirmQuoteFlowAction — tarifa derivada en el servidor (F5 hallazgo
       zona: 'lima',
       tariffPen: 'S/ 13.00 – 16.00',
     });
-    expect(argsOf(prisma.$executeRaw)).toEqual(
-      expect.arrayContaining(['S/ 13.00 – 16.00']),
-    );
-    // Fase 4: el espejo tipado recibe los MISMOS hechos de la cotización.
+    // Contract §4.2: la cotización ya no se escribe en columnas dropeadas.
+    expect(legacySqlOf(prisma)).not.toMatch(/quote_tariff_pen|shipping_carrier/);
+    // Fase 4: el satélite tipado recibe los MISMOS hechos de la cotización.
     expect(prisma.orderShipment.upsert).toHaveBeenCalledWith(
       expect.objectContaining({
         create: expect.objectContaining({
@@ -91,8 +98,9 @@ describe('ConfirmQuoteFlowAction — tarifa derivada en el servidor (F5 hallazgo
     );
 
     expect(result.quote.tariffPen).toBe('S/ 12.00');
-    expect(argsOf(prisma.$executeRaw)).toEqual(expect.arrayContaining(['S/ 12.00']));
-    expect(argsOf(prisma.$executeRaw)).not.toEqual(expect.arrayContaining(['S/ 1.00']));
+    expect(typedTariffOf(prisma)).toContain('S/ 12.00');
+    expect(typedTariffOf(prisma)).not.toContain('S/ 1.00');
+    expect(legacySqlOf(prisma)).not.toMatch(/quote_tariff_pen/);
     expect(audit.write).toHaveBeenCalledWith(
       expect.objectContaining({
         payloadDiff: expect.objectContaining({ tariffPen: 'S/ 12.00' }),
@@ -130,6 +138,7 @@ describe('ConfirmQuoteFlowAction — tarifa derivada en el servidor (F5 hallazgo
     ).rejects.toThrow(BadRequestException);
 
     expect(prisma.$executeRaw).not.toHaveBeenCalled();
+    expect(prisma.orderShipment.upsert).not.toHaveBeenCalled();
     expect(audit.write).not.toHaveBeenCalled();
   });
 
@@ -146,9 +155,7 @@ describe('ConfirmQuoteFlowAction — tarifa derivada en el servidor (F5 hallazgo
     );
 
     expect(result.quote.tariffPen).toBe('S/ 13.00 – 16.00');
-    expect(argsOf(prisma.$executeRaw)).toEqual(
-      expect.arrayContaining(['S/ 13.00 – 16.00']),
-    );
+    expect(typedTariffOf(prisma)).toContain('S/ 13.00 – 16.00');
     expect(audit.write).toHaveBeenCalledWith(
       expect.objectContaining({
         payloadDiff: expect.objectContaining({ tariffPen: 'S/ 13.00 – 16.00' }),
@@ -167,7 +174,7 @@ describe('ConfirmQuoteFlowAction — tarifa derivada en el servidor (F5 hallazgo
     );
 
     expect(result.quote.tariffPen).toBe('S/ 0.00');
-    expect(argsOf(prisma.$executeRaw)).toEqual(expect.arrayContaining(['S/ 0.00']));
+    expect(typedTariffOf(prisma)).toContain('S/ 0.00');
   });
 
   it('bulto sin tarifa oficial publicada para el courier → BadRequest y nada se persiste', async () => {
@@ -186,6 +193,7 @@ describe('ConfirmQuoteFlowAction — tarifa derivada en el servidor (F5 hallazgo
     ).rejects.toThrow(BadRequestException);
 
     expect(prisma.$executeRaw).not.toHaveBeenCalled();
+    expect(prisma.orderShipment.upsert).not.toHaveBeenCalled();
     expect(audit.write).not.toHaveBeenCalled();
   });
 
@@ -203,9 +211,7 @@ describe('ConfirmQuoteFlowAction — tarifa derivada en el servidor (F5 hallazgo
     );
 
     expect(result.quote.tariffPen).toBe('S/ 18.00 – 22.00');
-    expect(argsOf(prisma.$executeRaw)).toEqual(
-      expect.arrayContaining(['S/ 18.00 – 22.00']),
-    );
+    expect(typedTariffOf(prisma)).toContain('S/ 18.00 – 22.00');
   });
 
   it('espejo tipado: la sucursal Olva (courier_branch) llega a destination.branch con la MISMA oficina', async () => {
@@ -294,6 +300,7 @@ describe('ConfirmQuoteFlowAction — alcance Olva Lima/Callao en el servidor (L1
       confirm({ courier: 'olva', bulto: 'caja_xs', zona: 'lima' }),
     ).rejects.toThrow(/OLVA_SCOPE_LIMA_CALLAO/);
     expect(prisma.$executeRaw).not.toHaveBeenCalled();
+    expect(prisma.orderShipment.upsert).not.toHaveBeenCalled();
     expect(audit.write).not.toHaveBeenCalled();
   });
 
@@ -310,7 +317,7 @@ describe('ConfirmQuoteFlowAction — alcance Olva Lima/Callao en el servidor (L1
     const result = await confirm({ courier: 'olva', bulto: 'caja_xs', zona: 'lima' });
 
     expect(result.quote.tariffPen).toBe('S/ 13.00 – 16.00');
-    expect(argsOf(prisma.$executeRaw)).toEqual(expect.arrayContaining(['S/ 13.00 – 16.00']));
+    expect(typedTariffOf(prisma)).toContain('S/ 13.00 – 16.00');
   });
 
   it('zona=provincia → sin restricción: destino de provincia se confirma (cobertura nacional)', async () => {

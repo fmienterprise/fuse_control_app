@@ -97,9 +97,11 @@ describe('ShippingController — updateShalomClave (T29 / S25)', () => {
       },
       updateMock,
     );
-    prisma.$executeRaw.mockImplementation(async () => {
+    // Contract §4.2: la persistencia es 100% tipada — el satélite del doble
+    // registra el «db» (antes el UPDATE SQL legado).
+    prisma.orderShipment.upsert.mockImplementation(async () => {
       callOrder.push('db');
-      return 1;
+      return {};
     });
 
     const res = await controller.updateShalomClave('#1744', user, { shalomClave: '4827' });
@@ -111,9 +113,15 @@ describe('ShippingController — updateShalomClave (T29 / S25)', () => {
       '4827',
       expect.objectContaining({ emissionDate: null, destinatarioDocument: null }),
     );
-    expect(prisma.$executeRaw).toHaveBeenCalledTimes(1);
-    const args = prisma.$executeRaw.mock.calls[0].slice(1);
-    expect(args).toContain('4827');
+    expect(prisma.$executeRaw).not.toHaveBeenCalled();
+    expect(prisma.orderShipment.upsert).toHaveBeenCalledWith(
+      expect.objectContaining({
+        create: expect.objectContaining({
+          pickupPin: '4827',
+          courierVerificationCode: 'PTT7',
+        }),
+      }),
+    );
     expect(res).toMatchObject({
       success: true,
       guideNumber: '106612405',

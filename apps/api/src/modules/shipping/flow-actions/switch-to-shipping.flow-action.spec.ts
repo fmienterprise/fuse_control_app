@@ -1,12 +1,12 @@
 import { BadRequestException } from '@nestjs/common';
 import { SwitchToShippingFlowAction } from './switch-to-shipping.flow-action';
-import { applyUpdateToFixture } from './sales-flow-actions.harness';
+import { applyUpdateToFixture, typedFromFlowOrder } from './sales-flow-actions.harness';
 
 /**
- * switch-to-shipping: el UPDATE del legado (delivery_mode=shipping_override)
- * y la auditoría corren en el MISMO tx; el guard de pedido anulado rechaza
- * con 400. Fase 4: dentro de ese MISMO tx el cambio se replica al modelo
- * tipado (writeTypedState §4.2) con los valores que el UPDATE persistió.
+ * switch-to-shipping: el cambio es 100% tipado (contract §4.2 — las
+ * columnas del SET son dropeadas) y la auditoría corre en el MISMO tx; el
+ * guard de pedido anulado rechaza con 400 y `orders_journal` solo conserva
+ * el pisón de keep-list `updatedAt`.
  */
 
 const ORDER_ID = 'f8eb8791-f285-4007-afbb-c9b56a828c9f';
@@ -41,12 +41,23 @@ function makeDeps(order: any) {
       return 1;
     }),
     $transaction: jest.fn(async (cb: (tx: any) => Promise<any>) => cb(prisma)),
-    // Fase 4: superficie tipada del espejo writeTypedState.
+    // Fase 4: superficie tipada del espejo writeTypedState + puente legado.
+    orderJournal: {
+      findFirst: jest.fn().mockImplementation(async () =>
+        order ? { ...order, salesId: 'SALES-SWITCH-SHIPPING' } : null,
+      ),
+    },
     order: {
       findUnique: jest
         .fn()
         .mockImplementation(async () =>
-          order ? { id: 'typed-switch-shipping', salesId: 'SALES-SWITCH-SHIPPING' } : null,
+          order
+            ? {
+                id: 'typed-switch-shipping',
+                ...typedFromFlowOrder(order),
+                salesId: 'SALES-SWITCH-SHIPPING',
+              }
+            : null,
         ),
       update: jest.fn().mockResolvedValue({}),
       upsert: jest.fn().mockImplementation(async (args: any) => ({
@@ -65,7 +76,7 @@ function makeDeps(order: any) {
 }
 
 describe('SwitchToShippingFlowAction — cambia el pedido a envío con override', () => {
-  it('UPDATE legado fija shipping_override y audita en el MISMO tx', async () => {
+  it('fija shipping_override en el modelo tipado y audita en el MISMO tx (legado intacto)', async () => {
     const { prisma, audit, executedSql } = makeDeps(makeOrder());
     const action = new SwitchToShippingFlowAction(prisma, audit);
 
@@ -77,7 +88,12 @@ describe('SwitchToShippingFlowAction — cambia el pedido a envío con override'
 
     expect(result.success).toBe(true);
     expect(result.deliveryMode).toBe('shipping_override');
-    expect(executedSql.some((sql) => sql.includes('delivery_mode'))).toBe(true);
+    // Contract §4.2: el legado solo recibe el pisón de keep-list `updatedAt`.
+    const legacyWrites = executedSql
+      .filter((sql) => sql.includes('UPDATE orders_journal'))
+      .join('\n');
+    expect(legacyWrites).not.toMatch(/delivery_mode|shipping_flow_state|customer_address/);
+    expect(legacyWrites).toContain('"updatedAt"');
     // Auditoría transaccional (INSERT audit_logs en el MISMO tx, no audit.write).
     expect(executedSql.some((sql) => sql.includes('INSERT INTO audit_logs'))).toBe(true);
     expect(prisma.$transaction).toHaveBeenCalledTimes(1);

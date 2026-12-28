@@ -65,6 +65,9 @@ const makeDeps = (order: any, executeRows = 1, withTransaction = false) => {
                 shopifyOrderId: order.shopifyOrderId ?? null,
                 documentTypeId: order.documentTypeId ?? null,
                 bsaleDocumentId: order.bsaleDocumentId ?? null,
+                state: order.state ?? null,
+                errorCode: order.errorCode ?? null,
+                bsaleSerialNumber: order.bsaleSerialNumber ?? null,
                 salesId: 'SALES-REVERT',
               }
             : null,

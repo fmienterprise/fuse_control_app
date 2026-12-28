@@ -45,15 +45,46 @@ describe('persisted carrier hint regression probes', () => {
   });
 
   it('uses COALESCE for every contact assignment including the hint', async () => {
+    // Contract §4.2: el legado SOLO conserva la keep-list customer_phone con
+    // su COALESCE; address/district/hint son columnas dropeadas y el relleno
+    // («solo se rellena lo vacío») se resuelve en destination/quote tipados.
     const $executeRaw = jest.fn().mockResolvedValue(1);
-    await new PrismaOrderJournalRepository({ $executeRaw } as any).saveContactFields('j1', {
+    const $queryRaw = jest.fn(async () => [{ id: 'j1', salesId: 'SALES-j1' }]);
+    const order = {
+      findUnique: jest.fn().mockResolvedValue(null),
+      update: jest.fn().mockResolvedValue({}),
+      upsert: jest.fn().mockImplementation(async (args: any) => ({
+        id: 'typed-hint',
+        ...args?.create,
+      })),
+    };
+    const orderShipment = {
+      findUnique: jest.fn().mockResolvedValue(null),
+      update: jest.fn().mockResolvedValue({}),
+      upsert: jest.fn().mockImplementation(async (args: any) => ({ ...args?.create })),
+    };
+    await new PrismaOrderJournalRepository({
+      $executeRaw,
+      $queryRaw,
+      order,
+      orderShipment,
+    } as any).saveContactFields('j1', {
       customerCarrierHint: 'OLVA',
     });
     const [strings, ...values] = $executeRaw.mock.calls[0];
     const sql = strings.join('?');
-    expect(sql).toContain('customer_carrier_hint = COALESCE(customer_carrier_hint');
-    expect(sql.match(/customer_carrier_hint\s*=/g)).toHaveLength(1);
-    expect(values).toEqual([null, null, null, 'OLVA', 'j1']);
+    expect(sql).toContain('customer_phone = COALESCE(customer_phone');
+    expect(sql).not.toContain('customer_carrier_hint');
+    expect(sql.match(/customer_phone\s*=/g)).toHaveLength(1);
+    expect(values).toEqual([null, 'j1']);
+    // El hint persistido llega al quote tipado con el MISMO valor.
+    expect(orderShipment.upsert).toHaveBeenCalledWith(
+      expect.objectContaining({
+        create: expect.objectContaining({
+          quote: expect.objectContaining({ carrierHint: 'OLVA' }),
+        }),
+      }),
+    );
   });
 
   it('ignores address2 (plain address line), resolves persisted hint, then variant 454', async () => {

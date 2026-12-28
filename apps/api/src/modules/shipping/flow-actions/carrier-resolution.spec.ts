@@ -58,6 +58,9 @@ const makeWindow = (orders: any[]) => orders;
  * y la confirmación de persistGuideRecord devuelve lo que escribió el UPDATE.
  */
 const makePrisma = (orders: any[], persistedCarrier: string | null) => {
+  // Contract §4.2: las escrituras de guía son 100% tipadas — el satélite
+  // captura los hechos (el eco del $executeRaw legado ya no recibe el UPDATE).
+  const typedShipment: Record<string, any> = {};
   const prisma: any = {
     orderJournal: {
       findMany: jest.fn().mockResolvedValue(makeWindow(orders)),
@@ -68,6 +71,7 @@ const makePrisma = (orders: any[], persistedCarrier: string | null) => {
     },
     order: {
       findUnique: jest.fn().mockResolvedValue({
+        id: 'typed-carrier',
         salesId: 'SALES-CARRIER',
         isFraudHeld: false,
         fraudHoldMeta: null,
@@ -76,16 +80,35 @@ const makePrisma = (orders: any[], persistedCarrier: string | null) => {
           guideNumber: null,
           quote: null,
           destination: null,
+          ...typedShipment,
         },
       }),
       findMany: jest.fn().mockResolvedValue([]),
+      update: jest.fn().mockResolvedValue({}),
+      upsert: jest.fn().mockResolvedValue({ id: 'typed-carrier' }),
     },
-    orderShipment: { findMany: jest.fn().mockResolvedValue([]) },
+    orderShipment: {
+      findMany: jest.fn().mockResolvedValue([]),
+      findUnique: jest.fn().mockResolvedValue(null),
+      update: jest.fn().mockImplementation(async ({ data }: any) => {
+        Object.assign(typedShipment, data);
+        return {};
+      }),
+      upsert: jest.fn().mockImplementation(async (args: any) => {
+        Object.assign(typedShipment, args?.create);
+        return { ...args?.create };
+      }),
+    },
     $executeRaw: jest.fn().mockResolvedValue(1),
     $queryRaw: jest.fn(),
   };
   prisma.$queryRaw.mockImplementation(async (strings: any, ...values: any[]) => {
     const sql = String(strings?.join?.('?') ?? strings);
+    // Fila COMPLETA que relee writeTypedState (puente por salesId).
+    if (sql.includes('FROM orders_journal WHERE id =')) {
+      const match = orders.find((order: any) => order.id === values[0]);
+      return match ? [{ ...match, salesId: 'SALES-CARRIER' }] : [];
+    }
     // Confirmación de persistGuideRecord (única query con shipping_ose_id):
     // trae lo que escribió el último UPDATE.
     if (sql.includes('shipping_ose_id')) {
@@ -321,9 +344,17 @@ describe('RegisterGuideFlowAction — registra con la courier del pedido (T19b)'
 
     expect(result.success).toBe(true);
     expect(result.carrier).toBe('olva');
-    const upd = prisma.$executeRaw.mock.calls[0];
-    // shipping_carrier persistido debe ser olva
-    expect(upd[1]).toBe('olva');
+    // Contract §4.2: shipping_carrier/guía son dropeadas — sin escritura
+    // legada; la courier persistida debe quedar en el satélite tipado.
+    expect(prisma.$executeRaw).not.toHaveBeenCalled();
+    expect(prisma.orderShipment.upsert).toHaveBeenCalledWith(
+      expect.objectContaining({
+        create: expect.objectContaining({
+          carrier: 'olva',
+          guideNumber: '46003610-26',
+        }),
+      }),
+    );
   });
 
   it('si el request pide otra courier que la persistida → 400 y NO persiste nada', async () => {

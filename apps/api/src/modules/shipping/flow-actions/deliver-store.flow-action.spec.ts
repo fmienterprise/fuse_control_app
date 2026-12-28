@@ -1,11 +1,11 @@
 import { DeliverStoreFlowAction } from './deliver-store.flow-action';
-import { argsOf, makeAudit, makeOrder, makePrisma, user } from './sales-flow-actions.harness';
+import { makeAudit, makeOrder, makePrisma, user } from './sales-flow-actions.harness';
 
 /**
- * Fase 4 (T6) — espejo tipado de deliver-store: la ruta sigue escribiendo
- * `shipping_flow_state` en el legado (lectura kept-on-legacy) Y lo replica a
- * `order_shipments.flow_state` con el MISMO valor, creando la fila tipada si
- * no existe (semántica idempotente del backfill §4.2).
+ * Fase 4 (contract §4.2) — deliver-store escribe 100% tipado:
+ * `order_shipments.flow_state` lleva el hecho; `shipping_flow_state` es
+ * columna dropeada y ya no se toca en `orders_journal` (se crea la fila
+ * tipada si no existe — semántica idempotente del backfill §4.2).
  */
 describe('DeliverStoreFlowAction — espejo tipado Fase 4 (writeTypedState)', () => {
   let prisma: ReturnType<typeof makePrisma>;
@@ -23,13 +23,14 @@ describe('DeliverStoreFlowAction — espejo tipado Fase 4 (writeTypedState)', ()
   const deliver = () =>
     action.execute('uuid-#1725', { dniVerified: true, confirmed: true }, user);
 
-  it('persiste shipping_flow_state en el legado (como hasta hoy) Y en order_shipments con el MISMO valor', async () => {
+  it('persiste shipping_flow_state en order_shipments con el MISMO valor (sin tocar el legado)', async () => {
     const result = await deliver();
 
     expect(result.shippingFlowState).toBe('DELIVERED_STORE');
-    // Legado: la escritura SQL plana se conserva idéntica (dual documentado).
-    expect(argsOf(prisma.$executeRaw)).toEqual(expect.arrayContaining(['DELIVERED_STORE']));
-    // Tipado: el espejo lleva el mismo valor persistido.
+    // Contract §4.2: ninguna sentencia legada escribe la columna dropeada.
+    const legacySql = prisma.$executeRaw.mock.calls.map((c: any[]) => c[0].join('?')).join('\n');
+    expect(legacySql).not.toMatch(/shipping_flow_state/);
+    // Tipado: el satélite lleva el mismo valor persistido.
     expect(prisma.orderShipment.upsert).toHaveBeenCalledWith(
       expect.objectContaining({
         where: { orderId: expect.any(String) },

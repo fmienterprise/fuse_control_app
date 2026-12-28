@@ -1,13 +1,13 @@
 import { ForbiddenException, BadRequestException } from '@nestjs/common';
 import { VoidDispatchAndRevertFlowAction } from './void-dispatch-and-revert.flow-action';
-import { applyUpdateToFixture } from './sales-flow-actions.harness';
+import { applyUpdateToFixture, typedFromFlowOrder } from './sales-flow-actions.harness';
 
 /**
- * void-dispatch-and-revert: anula DC01 en BSale y revierte orders_journal en
- * una sola operación; guard de rol (403) y fail-closed cuando BSale rechaza
- * la anulación (400, sin escribir nada).
- * Fase 4: dentro de la MISMA transacción la reversión se replica al modelo
- * tipado (writeTypedState §4.2) con los valores que el UPDATE persistió.
+ * void-dispatch-and-revert: anula DC01 en BSale y revierte el flujo en una
+ * sola operación; guard de rol (403) y fail-closed cuando BSale rechaza
+ * la anulación (400, sin escribir nada). La reversión es 100% tipada
+ * (contract §4.2); `orders_journal` solo conserva el pisón de keep-list
+ * `updatedAt`.
  */
 const ORDER_ID = 'f8eb8791-f285-4007-afbb-c9b56a828c9f';
 
@@ -57,12 +57,17 @@ const makeDeps = (order: any, withTransaction = true) => {
       applyUpdateToFixture(strings.join('?'), args, order);
       return 1;
     }),
-    // Fase 4: superficie tipada del espejo writeTypedState.
+    // Fase 4: superficie tipada del espejo writeTypedState + puente legado.
+    orderJournal: {
+      findFirst: jest.fn().mockImplementation(async () =>
+        order ? { ...order, salesId: 'SALES-VOID' } : null,
+      ),
+    },
     order: {
       findUnique: jest
         .fn()
         .mockImplementation(async () =>
-          order ? { id: 'typed-void', salesId: 'SALES-VOID' } : null,
+          order ? { id: 'typed-void', ...typedFromFlowOrder(order), salesId: 'SALES-VOID' } : null,
         ),
       update: jest.fn().mockResolvedValue({}),
       upsert: jest.fn().mockImplementation(async (args: any) => ({
@@ -101,8 +106,13 @@ describe('VoidDispatchAndRevertFlowAction — anula DC01 y revierte el flujo (fa
 
     expect(res.success).toBe(true);
     expect(erp.voidDocumentShipping).toHaveBeenCalledTimes(1);
-    const updateSql = prisma.$executeRaw.mock.calls[0][0].join('?');
-    expect(updateSql).toContain('UPDATE orders_journal');
+    // Contract §4.2: el legado solo recibe el pisón de keep-list `updatedAt`.
+    const legacyWrites = prisma.$executeRaw.mock.calls
+      .map((c: any[]) => c[0].join('?'))
+      .filter((sql: string) => sql.includes('UPDATE orders_journal'))
+      .join('\n');
+    expect(legacyWrites).toContain('"updatedAt"');
+    expect(legacyWrites).not.toMatch(/shipping_flow_state|shipping_dispatch_serial|quote_bulto/);
     // Fase 4: la MISMA reversión se replica al modelo tipado dentro del tx.
     expect(prisma.orderShipment.upsert).toHaveBeenCalledWith(
       expect.objectContaining({

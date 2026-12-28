@@ -102,12 +102,11 @@ describe('UpdateSalesCustomerUseCase — espejo tipado Fase 4 (writeTypedState)'
       user: { id: 'u1', fullName: 'Samir Admin', role: 'Ow' } as any,
     });
 
-    // Legado: la escritura SQL plana se conserva idéntica (dual documentado).
+    // Contract §4.2: el legado SOLO conserva la keep-list customer_phone;
+    // address/district/sales_channel/seller_name son dropeadas.
     const legacySql = data.$executeRaw.mock.calls[0][0].join('?');
-    expect(legacySql).toContain('customer_address');
-    expect(legacySql).toContain('customer_district');
-    expect(legacySql).toContain('sales_channel');
-    expect(legacySql).toContain('seller_name');
+    expect(legacySql).toContain('customer_phone');
+    expect(legacySql).not.toMatch(/customer_address|customer_district|sales_channel|seller_name/);
     // Tipado: destination + social con los MISMOS valores.
     expect(data.orderShipment.upsert).toHaveBeenCalledWith(
       expect.objectContaining({

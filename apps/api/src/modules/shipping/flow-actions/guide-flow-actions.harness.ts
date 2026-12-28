@@ -61,6 +61,10 @@ const forwardCodes = (security: any, clave: any, carrier: any) => {
 };
 
 export const makePrisma = (orders: any[]) => {
+  // Fase 4/contract §4.2: las escrituras de guía son 100% tipadas — el
+  // satélite del doble captura los hechos (el eco del $executeRaw viejo ya
+  // no recibe el UPDATE de persistGuideRecord).
+  const typedShipment: Record<string, any> = {};
   const prisma: any = {
     orderJournal: {
       findMany: jest.fn().mockResolvedValue(orders),
@@ -85,9 +89,14 @@ export const makePrisma = (orders: any[]) => {
     order: {
       findUnique: jest.fn().mockImplementation(async () => {
         const upd = prisma.$executeRaw.mock.calls[prisma.$executeRaw.mock.calls.length - 1];
-        if (!upd) return null;
-        const carrier = upd[1] ?? null;
-        const codes = forwardCodes(upd[3] ?? null, upd[4] ?? null, carrier);
+        const carrier = typedShipment.carrier ?? upd?.[1] ?? null;
+        const codes = forwardCodes(
+          'courierVerificationCode' in typedShipment
+            ? typedShipment.courierVerificationCode
+            : (upd?.[3] ?? null),
+          'pickupPin' in typedShipment ? typedShipment.pickupPin : (upd?.[4] ?? null),
+          carrier,
+        );
         return {
           id: 'typed-guide-echo',
           salesId: 'SALES-ECHO',
@@ -96,10 +105,12 @@ export const makePrisma = (orders: any[]) => {
           shipment: {
             flowState: null,
             carrier,
-            guideNumber: upd[2] ?? null,
+            guideNumber:
+              'guideNumber' in typedShipment ? typedShipment.guideNumber : (upd?.[2] ?? null),
             ...codes,
             quote: null,
             destination: null,
+            ...typedShipment,
           },
         };
       }),
@@ -113,17 +124,32 @@ export const makePrisma = (orders: any[]) => {
     orderShipment: {
       findMany: jest.fn().mockResolvedValue([]),
       findUnique: jest.fn().mockResolvedValue(null),
-      update: jest.fn().mockResolvedValue({}),
-      upsert: jest.fn().mockImplementation(async (args: any) => ({ ...args?.create })),
+      update: jest.fn().mockImplementation(async ({ data }: any) => {
+        Object.assign(typedShipment, data);
+        return {};
+      }),
+      upsert: jest.fn().mockImplementation(async (args: any) => {
+        Object.assign(typedShipment, args?.create);
+        return { ...args?.create };
+      }),
     },
     $executeRaw: jest.fn().mockResolvedValue(1),
     $queryRaw: jest.fn(),
   };
   // Lee de vuelta lo que el último UPDATE persistió (simula SELECT real)
-  prisma.$queryRaw.mockImplementation(async (strings?: TemplateStringsArray) => {
+  prisma.$queryRaw.mockImplementation(async (strings?: TemplateStringsArray, ...args: any[]) => {
+    const sql = strings?.join('?') ?? '';
+    // Fase 4/contract §4.2: la fila COMPLETA que relee writeTypedState (y el
+    // respaldo documental DB-02) se resuelve contra la ventana de órdenes —
+    // ya no depende de un UPDATE legado previo (las escrituras son tipadas).
+    if (sql.includes('FROM orders_journal WHERE id =')) {
+      const match = orders.find((order: any) => order.id === args[0]);
+      return match
+        ? [{ ...match, salesId: match.salesId ?? `SALES-${match.orderNumber}` }]
+        : [];
+    }
     const upd = prisma.$executeRaw.mock.calls[prisma.$executeRaw.mock.calls.length - 1];
     if (!upd) return [];
-    const sql = strings?.join('?') ?? '';
     const out: any = {
       shipping_carrier: upd[1],
       shipping_guide_number: upd[2],
@@ -150,6 +176,9 @@ export const makePrisma = (orders: any[]) => {
  * volver a descargar, por eso el registro manual jamás debe pisarlo con null.
  */
 export const makeStatefulPrisma = (orders: any[], initial: Record<string, unknown> = {}) => {
+  // Fase 4/contract §4.2: `row` es la fila LEGADA (congelada — ya no se
+  // escribe); `typed` captura los hechos que las rutas escriben hoy.
+  const typed: Record<string, any> = {};
   const row: any = {
     shipping_carrier: null,
     shipping_guide_number: null,
@@ -168,13 +197,16 @@ export const makeStatefulPrisma = (orders: any[], initial: Record<string, unknow
       ),
     },
     order: {
-      // Fase 3: la lectura tipada refleja el MISMO estado que el $queryRaw
-      // anterior (la fila que el UPDATE persistió).
+      // Fase 4: la lectura tipada refleja el estado TIPADO escrito (con
+      // respaldo en la fila legada congelada para los valores históricos).
       findUnique: jest.fn().mockImplementation(async () => {
+        const carrier = 'carrier' in typed ? typed.carrier : row.shipping_carrier;
         const codes = forwardCodes(
-          row.shipping_security_code,
-          row.shipping_shalom_clave,
-          row.shipping_carrier,
+          'courierVerificationCode' in typed
+            ? typed.courierVerificationCode
+            : row.shipping_security_code,
+          'pickupPin' in typed ? typed.pickupPin : row.shipping_shalom_clave,
+          carrier,
         );
         return {
           id: 'typed-guide-state',
@@ -183,13 +215,20 @@ export const makeStatefulPrisma = (orders: any[], initial: Record<string, unknow
           fraudHoldMeta: null,
           shipment: {
             flowState: null,
-            carrier: row.shipping_carrier,
-            guideNumber: row.shipping_guide_number,
+            carrier,
+            guideNumber:
+              'guideNumber' in typed ? typed.guideNumber : row.shipping_guide_number,
             ...codes,
             quote: null,
             destination: null,
-            courierOseId: row.shipping_ose_id ?? null,
-            emittedAt: row.shipping_emitted_at ?? null,
+            documentStorageKey:
+              'documentStorageKey' in typed
+                ? typed.documentStorageKey
+                : row.shipping_document_url,
+            courierOseId: 'courierOseId' in typed ? typed.courierOseId : (row.shipping_ose_id ?? null),
+            emittedAt: 'emittedAt' in typed ? typed.emittedAt : (row.shipping_emitted_at ?? null),
+            emissionSource:
+              'emissionSource' in typed ? typed.emissionSource : row.shipping_emission_source,
           },
         };
       }),
@@ -203,8 +242,14 @@ export const makeStatefulPrisma = (orders: any[], initial: Record<string, unknow
     orderShipment: {
       findMany: jest.fn().mockResolvedValue([]),
       findUnique: jest.fn().mockResolvedValue(null),
-      update: jest.fn().mockResolvedValue({}),
-      upsert: jest.fn().mockImplementation(async (args: any) => ({ ...args?.create })),
+      update: jest.fn().mockImplementation(async ({ data }: any) => {
+        Object.assign(typed, data);
+        return {};
+      }),
+      upsert: jest.fn().mockImplementation(async (args: any) => {
+        Object.assign(typed, args?.create);
+        return { ...args?.create };
+      }),
     },
     // persistGuideRecord → [carrier, guide, security, shalomClave, document, source, oseId, orderId]
     $executeRaw: jest.fn(async (_tpl: unknown, ...values: any[]) => {

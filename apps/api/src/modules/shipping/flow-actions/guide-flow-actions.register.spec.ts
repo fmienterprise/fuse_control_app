@@ -12,6 +12,15 @@ import {
   makeStatefulPrisma,
 } from './guide-flow-actions.harness';
 
+/** Último dato escrito al satélite tipado (§4.2 — escritura 100% tipada). */
+const typedShipmentWrite = (prisma: any): any => {
+  const updates = prisma.orderShipment?.update?.mock?.calls ?? [];
+  const upserts = prisma.orderShipment?.upsert?.mock?.calls ?? [];
+  if (updates.length > 0) return updates[updates.length - 1][0].data;
+  if (upserts.length > 0) return upserts[upserts.length - 1][0].create;
+  return {};
+};
+
 beforeEach(() => applySenderEnv());
 afterEach(() => clearSenderEnv());
 
@@ -40,13 +49,19 @@ describe('RegisterGuideFlowAction — registro manual de guía emitida en el por
       user,
     );
 
-    expect(prisma.$executeRaw).toHaveBeenCalledTimes(1);
-    const sql = prisma.$executeRaw.mock.calls[0][0].join('?');
-    expect(sql).toContain('shipping_guide_number');
-    expect(sql).toContain('shipping_shalom_clave');
-    expect(sql).toContain('shipping_emission_source');
-    const args = prisma.$executeRaw.mock.calls[0].slice(1);
-    expect(args).toEqual(expect.arrayContaining(['shalom', '103149077', 'HC7N', '4827', 'manual_operator']));
+    // Contract §4.2: sin escritura legada (las columnas son dropeadas) — la
+    // guía/PIN/códigos/documento viven en el satélite tipado.
+    expect(prisma.$executeRaw).not.toHaveBeenCalled();
+    expect(typedShipmentWrite(prisma)).toEqual(
+      expect.objectContaining({
+        carrier: 'shalom',
+        guideNumber: '103149077',
+        courierVerificationCode: 'HC7N',
+        pickupPin: '4827',
+        emissionSource: 'manual_operator',
+        documentStorageKey: 'https://fileserver.shalomcontrol.com/rotulo/x.pdf',
+      }),
+    );
 
     expect(audit.write).toHaveBeenCalledWith(
       expect.objectContaining({
@@ -75,12 +90,11 @@ describe('RegisterGuideFlowAction — registro manual de guía emitida en el por
       { guideNumber: '103149077', securityCode: 'HC7N', shalomClave: '4827' },
       user,
     );
-    // T19b: 1 lectura de guía/documento (legada, conservada por
-    // shipping_document_url) + 1 confirmación de persistencia (legada) +
-    // 1 relectura de la fila COMPLETA para el espejo tipado (Fase 4,
-    // writeTypedState) = 3 lecturas SQL crudas; el guard antifraude y el
-    // courier persistido salen del modelo tipado (Fase 3).
-    expect(prisma.$queryRaw).toHaveBeenCalledTimes(3);
+    // T19b/contract §4.2: 1 lectura de respaldo del documento legado
+    // (DB-02) + 1 relectura de la fila COMPLETA para writeTypedState = 2
+    // lecturas SQL crudas; el guard antifraude, la confirmación de
+    // persistencia y el courier salen del modelo tipado (Fase 3/4).
+    expect(prisma.$queryRaw).toHaveBeenCalledTimes(2);
     expect(prisma.order.findUnique).toHaveBeenCalled();
     expect(result.guideNumber).toBe('103149077'); // valor leído de la BD, no del eco del request
     expect(result.securityCode).toBe('HC7N');
@@ -97,11 +111,17 @@ describe('RegisterGuideFlowAction — registro manual de guía emitida en el por
     expect(result.carrier).toBe('olva');
     expect(result.guideNumber).toBe('46003610-26');
     expect(result.securityCode).toBeFalsy();
-    expect(prisma.$executeRaw).toHaveBeenCalledTimes(1);
-    const args = prisma.$executeRaw.mock.calls[0].slice(1);
-    // [carrier, guide, security, document, source, oseId, orderId]
-    expect(args[0]).toBe('olva');
-    expect(args[2]).toBeNull(); // shipping_security_code queda NULL, nunca fabricado
+    // Contract §4.2: sin escritura legada; el satélite lleva carrier/guía y
+    // NINGÚN PIN (nunca fabricado).
+    expect(prisma.$executeRaw).not.toHaveBeenCalled();
+    expect(typedShipmentWrite(prisma)).toEqual(
+      expect.objectContaining({
+        carrier: 'olva',
+        guideNumber: '46003610-26',
+        courierVerificationCode: null,
+        pickupPin: null,
+      }),
+    );
     expect(audit.write).toHaveBeenCalledWith(
       expect.objectContaining({ actionCode: 'GUIDE_REGISTERED_MANUALLY' }),
     );
@@ -118,8 +138,10 @@ describe('RegisterGuideFlowAction — registro manual de guía emitida en el por
 
     expect(result.success).toBe(true);
     expect(result.securityCode).toBeFalsy(); // nunca «1234»
-    const args = prisma.$executeRaw.mock.calls[0].slice(1);
-    expect(args[2]).toBeNull(); // el PIN enviado para Olva no se persiste
+    // El PIN enviado para Olva no se persiste (cero datos fabricados).
+    expect(typedShipmentWrite(prisma)).toEqual(
+      expect.objectContaining({ courierVerificationCode: null, pickupPin: null }),
+    );
     expect(JSON.stringify(result)).not.toContain('1234');
   });
 
@@ -180,7 +202,8 @@ describe('RegisterGuideFlowAction — registro manual de guía emitida en el por
     expect(ok.success).toBe(true);
     expect(ok.securityCode).toBe('P7H7');
     expect(ok.shalomClave).toBe('4827');
-    expect(prisma.$executeRaw).toHaveBeenCalledTimes(1);
+    expect(prisma.$executeRaw).not.toHaveBeenCalled();
+    expect(prisma.orderShipment.upsert).toHaveBeenCalledTimes(1);
 
     // Mal formado → BadRequest (400) con mensaje honesto, sin tocar la BD
     for (const bad of ['P7H', 'P7H77', 'P-7H', 'PIN 7', 'PIN']) {
@@ -192,7 +215,7 @@ describe('RegisterGuideFlowAction — registro manual de guía emitida en el por
       ).rejects.toThrow(/PIN/);
     }
     // solo el intento válido llegó a persistirse
-    expect(prisma.$executeRaw).toHaveBeenCalledTimes(1);
+    expect(prisma.orderShipment.upsert).toHaveBeenCalledTimes(1);
     expect(audit.write).toHaveBeenCalledTimes(1);
   });
 
@@ -218,10 +241,12 @@ describe('RegisterGuideFlowAction — registro manual de guía emitida en el por
       olvaUser,
     );
 
-    expect(statePrisma.$executeRaw).toHaveBeenCalledTimes(1);
-    const args = statePrisma.$executeRaw.mock.calls[0].slice(1);
-    expect(args[3]).toBeNull(); // shipping_shalom_clave queda null para Olva
-    expect(args[4]).toBe(KEPT_DOC); // shipping_document_url NO se pisó con null
+    // Contract §4.2: sin escritura legada — el PDF NO se pisó con null
+    // (read-back: tipado sin data: → respaldo legado DB-02 conserva el valor).
+    expect(statePrisma.$executeRaw).not.toHaveBeenCalled();
+    expect(typedShipmentWrite(statePrisma)).toEqual(
+      expect.objectContaining({ pickupPin: null, documentStorageKey: null }),
+    );
     expect(result.documentUrl).toBe(KEPT_DOC);
   });
 
@@ -239,8 +264,8 @@ describe('RegisterGuideFlowAction — registro manual de guía emitida en el por
       olvaUser,
     );
 
-    const args = statePrisma.$executeRaw.mock.calls[0].slice(1);
-    expect(args[4]).toBe(KEPT_DOC); // el PDF sobrevive aunque la guía esté oculta
+    // El PDF sobrevive aunque la guía esté oculta (read-back legado DB-02).
+    expect(statePrisma.$executeRaw).not.toHaveBeenCalled();
     expect(result.documentUrl).toBe(KEPT_DOC);
   });
 
@@ -258,8 +283,12 @@ describe('RegisterGuideFlowAction — registro manual de guía emitida en el por
       olvaUser,
     );
 
-    const args = statePrisma.$executeRaw.mock.calls[0].slice(1);
-    expect(args[4]).toBeNull(); // guía distinta → el PDF viejo ya no corresponde
+    // Guía distinta → el PDF viejo ya no corresponde (el tipado queda limpio
+    // y el read-back NO cae al legado cuando la ruta pidió limpiar).
+    expect(statePrisma.$executeRaw).not.toHaveBeenCalled();
+    expect(typedShipmentWrite(statePrisma)).toEqual(
+      expect.objectContaining({ documentStorageKey: null }),
+    );
     expect(result.documentUrl ?? null).toBeNull();
   });
 });

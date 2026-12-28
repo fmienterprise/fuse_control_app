@@ -59,6 +59,17 @@ export {
   resolveShipmentOriginLabel,
 } from './shipment-mapper.carrier';
 
+/** Elección de entrega P2/P3 (§4.1) proyectada desde el satélite tipado. */
+export interface DeliveryChoice {
+  deliveryMode: string | null;
+  courier: 'shalom' | 'olva' | null;
+  branchId: string | null;
+  branchName: string | null;
+  branchAddress: string | null;
+  branchDepartment: string | null;
+  conflict: boolean;
+  branchFound: boolean | null;
+}
 
 @Injectable()
 export class ShipmentMapperService {
@@ -214,52 +225,51 @@ export class ShipmentMapperService {
   }
 
   /**
-   * Petición P2/P3 — elección de entrega del cliente persistida en la ingesta
-   * (columnas delivery_* añadidas con SQL plano). Manda sobre el hint legado:
-   * precarga courier/agencia y marca conflicto o agencia no encontrada.
+   * Petición P2/P3 — elección de entrega (§4.1) desde el satélite tipado
+   * (contract §4.2: `delivery_*` son dropeadas; mismo filtro `delivery_mode
+   * IS NOT NULL`, misma forma; `branch.found` NULL → false, matiz aceptado).
    */
-  private async loadDeliveryChoices(): Promise<
-    Map<
-      string,
-      {
-        deliveryMode: string | null;
-        courier: 'shalom' | 'olva' | null;
-        branchId: string | null;
-        branchName: string | null;
-        branchAddress: string | null;
-        branchDepartment: string | null;
-        conflict: boolean;
-        branchFound: boolean | null;
-      }
-    >
-  > {
+  private async loadDeliveryChoices(): Promise<Map<string, DeliveryChoice>> {
     try {
-      const rows: any[] = await this.prisma.$queryRaw`
-        SELECT id, delivery_mode, delivery_courier, delivery_branch_id,
-               delivery_branch_name, delivery_branch_address,
-               delivery_branch_department, delivery_choice_conflict,
-               delivery_branch_found
-          FROM orders_journal
-         WHERE delivery_mode IS NOT NULL
-      `;
-      return new Map(
-        rows.map((r) => [
-          r.id,
-          {
-            deliveryMode: r.delivery_mode ?? null,
-            courier:
-              r.delivery_courier === 'shalom' || r.delivery_courier === 'olva'
-                ? r.delivery_courier
-                : null,
-            branchId: r.delivery_branch_id ?? null,
-            branchName: r.delivery_branch_name ?? null,
-            branchAddress: r.delivery_branch_address ?? null,
-            branchDepartment: r.delivery_branch_department ?? null,
-            conflict: r.delivery_choice_conflict === true,
-            branchFound: r.delivery_branch_found ?? null,
-          },
-        ]),
+      const prisma = this.prisma as any;
+      if (
+        typeof prisma?.orderJournal?.findMany !== 'function' ||
+        typeof prisma?.order?.findMany !== 'function'
+      ) return new Map();
+      const journals: any[] = await prisma.orderJournal.findMany({
+        select: { id: true, salesId: true },
+      });
+      const salesIds = (journals ?? []).map((row) => row?.salesId).filter(Boolean);
+      const typedRows: any[] =
+        salesIds.length > 0
+          ? await prisma.order.findMany({
+              where: { salesId: { in: salesIds } },
+              select: { salesId: true, shipment: { select: { deliveryMode: true, destination: true, quote: true } } },
+            })
+          : [];
+      const idBySalesId = new Map(
+        (journals ?? []).map((row) => [String(row?.salesId), String(row?.id)]),
       );
+      const out = new Map<string, DeliveryChoice>();
+      for (const row of typedRows ?? []) {
+        const legacyId = idBySalesId.get(String(row?.salesId));
+        const shipment = row?.shipment ?? null;
+        if (!legacyId || !shipment?.deliveryMode) continue;
+        const branch = (shipment.destination as any)?.branch ?? null;
+        const quote: any = shipment.quote ?? null;
+        const courier = quote?.courier;
+        out.set(legacyId, {
+          deliveryMode: shipment.deliveryMode,
+          courier: courier === 'shalom' || courier === 'olva' ? courier : null,
+          branchId: branch?.id ?? null,
+          branchName: branch?.name ?? null,
+          branchAddress: branch?.address ?? null,
+          branchDepartment: branch?.department ?? null,
+          conflict: quote?.choiceConflict === true,
+          branchFound: branch?.found ?? null,
+        });
+      }
+      return out;
     } catch {
       return new Map();
     }

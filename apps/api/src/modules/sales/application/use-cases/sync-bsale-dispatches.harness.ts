@@ -120,6 +120,27 @@ export function makeHarness({
         : null,
   });
 
+  /**
+   * Fase 4/contract §4.2: las escrituras son 100% tipadas — el satélite del
+   * doble refleja los MISMOS hechos que antes simulaba el UPDATE legado
+   * (los specs leen los MISMOS maps de siempre).
+   */
+  const applyTypedShipmentData = (orderId: string, data: any) => {
+    const order = orders.find((candidate: any) => `typed-${candidate.id}` === orderId);
+    if (!order || !data) return;
+    if ('flowState' in data && data.flowState != null) flows.set(order.id, data.flowState);
+    if ('guideNumber' in data && data.guideNumber != null) {
+      guideNumbers.set(order.id, data.guideNumber);
+    }
+    if ('dispatchSerial' in data && data.dispatchSerial != null) {
+      guides.set(order.id, data.dispatchSerial);
+    }
+    if ('dispatchRetry' in data && data.dispatchRetry !== null && data.dispatchRetry !== undefined) {
+      retryFlags.set(order.id, data.dispatchRetry === true);
+    }
+    if ('deliveryMode' in data) order.delivery_mode = data.deliveryMode ?? null;
+  };
+
   /** Filtro tipo Prisma sobre `orderJournal.findMany` (fiel al WHERE del SQL). */
   const matchesJournalWhere = (order: any, where: any): boolean => {
     if (!where) return true;
@@ -194,7 +215,8 @@ export function makeHarness({
         ...args?.create,
       })),
     },
-    // Fase 4: superficie tipada del espejo writeTypedState.
+    // Fase 4: superficie tipada del espejo writeTypedState (los hechos se
+    // reflejan en el estado del doble — ver applyTypedShipmentData).
     orderShipment: {
       findUnique: jest.fn((args: any) => {
         const order = (orders as any[]).find(
@@ -202,8 +224,14 @@ export function makeHarness({
         );
         return order ? { orderId: args.where.orderId, ...shipmentState(order) } : null;
       }),
-      update: jest.fn().mockResolvedValue({}),
-      upsert: jest.fn().mockImplementation(async (args: any) => ({ ...args?.create })),
+      update: jest.fn().mockImplementation(async (args: any) => {
+        applyTypedShipmentData(args?.where?.orderId, args?.data);
+        return {};
+      }),
+      upsert: jest.fn().mockImplementation(async (args: any) => {
+        applyTypedShipmentData(args?.create?.orderId, args?.create);
+        return { ...args?.create };
+      }),
     },
     auditLog: {
       findMany: jest.fn(({ where }: any) => audits.filter((row) => matchesWhere(row, where))),

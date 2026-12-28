@@ -36,7 +36,7 @@ const makePrisma = (order: any) => {
       queries.push(capture(args));
       if (!order) return [];
       const sql = queries[queries.length - 1].sql;
-      if (sql.includes('FROM orders_journal')) return [order];
+      if (sql.includes('FROM orders_journal')) return [{ ...order, salesId: 'SALES-SWITCH' }];
       return [];
     }),
     // Fase 3 (T5): `findCarrierSwitchRow` lee del modelo tipado (misma data
@@ -57,6 +57,7 @@ const makePrisma = (order: any) => {
       findUnique: jest.fn().mockResolvedValue(
         order
           ? {
+              id: `typed-${order.id}`,
               salesId: 'SALES-SWITCH',
               shipment: {
                 carrier: order.shipping_carrier ?? null,
@@ -66,6 +67,13 @@ const makePrisma = (order: any) => {
             }
           : null,
       ),
+      update: jest.fn().mockResolvedValue({}),
+      upsert: jest.fn().mockResolvedValue({}),
+    },
+    orderShipment: {
+      findUnique: jest.fn().mockResolvedValue(null),
+      update: jest.fn().mockResolvedValue({}),
+      upsert: jest.fn().mockImplementation(async (args: any) => ({ ...args?.create })),
     },
     $executeRaw: jest.fn((...args: any[]) => {
       updates.push(capture(args));
@@ -114,11 +122,18 @@ describe('POST /shipping/shipments/:id/switch-carrier — persiste el courier (T
       message: 'Transportista cambiado exitosamente a Olva Courier',
     });
 
+    // Contract §4.2: shipping_carrier es columna dropeada — el legado solo
+    // conserva el pisón de keep-list `updatedAt`; el courier vive tipado.
     expect(prisma.updates).toHaveLength(1);
     expect(prisma.updates[0].sql).toContain('UPDATE orders_journal');
-    expect(prisma.updates[0].sql).toContain('shipping_carrier');
-    expect(prisma.updates[0].values).toContain('olva');
+    expect(prisma.updates[0].sql).toContain('"updatedAt"');
+    expect(prisma.updates[0].sql).not.toContain('shipping_carrier');
     expect(prisma.updates[0].values).toContain(ORDER_ID);
+    expect(prisma.orderShipment.upsert).toHaveBeenCalledWith(
+      expect.objectContaining({
+        create: expect.objectContaining({ carrier: 'olva' }),
+      }),
+    );
 
     // Auditoría real para el historial de la venta (sin jerga en el texto)
     expect(audit.write).toHaveBeenCalledTimes(1);

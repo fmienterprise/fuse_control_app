@@ -90,24 +90,48 @@ describe('PrismaOrderJournalRepository (HU-004 — allocatedDiscountPen)', () =>
  * ni sustituye NULL por cadena vacía).
  */
 describe('PrismaOrderJournalRepository — contacto real (§7.8)', () => {
-  const journalRow = { id: 'journal-uuid-1', orderNumber: '#1740', state: 'VALIDATED' };
+  const journalRow = {
+    id: 'journal-uuid-1',
+    orderNumber: '#1740',
+    state: 'VALIDATED',
+    salesId: 'SALES-EMIT-1740',
+  };
 
-  it('findPendingEmission fusiona phone/address/district leídos con SQL plano', async () => {
+  it('findPendingEmission fusiona phone (keep-list) con address/district del satélite tipado', async () => {
     const findMany = jest.fn().mockResolvedValue([journalRow]);
+    // keep-list: el teléfono sigue en orders_journal (se escribe ahí).
     const $queryRaw = jest.fn().mockResolvedValue([
-      {
-        id: 'journal-uuid-1',
-        customer_phone: '987654321',
-        customer_address: 'Av. Los Rosales 123',
-        customer_district: 'Los Olivos',
-      },
+      { id: 'journal-uuid-1', customer_phone: '987654321' },
     ]);
-    const repo = new PrismaOrderJournalRepository({ orderJournal: { findMany }, $queryRaw } as any);
+    // §4.2: dirección/distrito/hint/courier salen del modelo tipado.
+    const order = {
+      findMany: jest.fn().mockResolvedValue([
+        {
+          salesId: 'SALES-EMIT-1740',
+          customerSocialHandle: null,
+          shipment: {
+            deliveryMode: null,
+            destination: {
+              address: 'Av. Los Rosales 123',
+              district: 'Los Olivos',
+              province: null,
+            },
+            quote: null,
+          },
+        },
+      ]),
+    };
+    const repo = new PrismaOrderJournalRepository({
+      orderJournal: { findMany },
+      $queryRaw,
+      order,
+    } as any);
 
     const rows = await repo.findPendingEmission();
 
     expect(findMany).toHaveBeenCalledTimes(1);
     expect($queryRaw).toHaveBeenCalledTimes(1);
+    expect(order.findMany).toHaveBeenCalledTimes(1);
     expect(rows[0]).toMatchObject({
       customerPhone: '987654321',
       customerAddress: 'Av. Los Rosales 123',
@@ -127,10 +151,27 @@ describe('PrismaOrderJournalRepository — contacto real (§7.8)', () => {
     expect(rows[0].customerPhone).toBeUndefined();
   });
 
-  it('T23: createOrderWithLines persiste contacto, provincia y cotización recibidos en ingesta', async () => {
+  it('T23: createOrderWithLines persiste contacto (keep-list) y replica provincia/cotización al tipado', async () => {
     const create = jest.fn().mockResolvedValue({ id: 'journal-t23', lines: [] });
     const $executeRaw = jest.fn().mockResolvedValue(1);
-    const repo = new PrismaOrderJournalRepository({ orderJournal: { create }, $executeRaw } as any);
+    const $queryRaw = jest.fn(async () => [{ id: 'journal-t23', salesId: 'SHOPIFY-6190482190' }]);
+    const order = {
+      findUnique: jest.fn().mockResolvedValue(null),
+      update: jest.fn().mockResolvedValue({}),
+      upsert: jest.fn().mockImplementation(async (args: any) => ({ id: 'typed-t23', ...args?.create })),
+    };
+    const orderShipment = {
+      findUnique: jest.fn().mockResolvedValue(null),
+      update: jest.fn().mockResolvedValue({}),
+      upsert: jest.fn().mockImplementation(async (args: any) => ({ ...args?.create })),
+    };
+    const repo = new PrismaOrderJournalRepository({
+      orderJournal: { create },
+      $executeRaw,
+      $queryRaw,
+      order,
+      orderShipment,
+    } as any);
 
     await repo.createOrderWithLines({
       shopifyOrderId: '6190482190',
@@ -152,29 +193,53 @@ describe('PrismaOrderJournalRepository — contacto real (§7.8)', () => {
 
     expect(create).toHaveBeenCalledTimes(1);
     expect($executeRaw).toHaveBeenCalledTimes(1);
+    // Contract §4.2: el legado SOLO conserva la keep-list customer_phone.
     const sql = $executeRaw.mock.calls[0][0].join('?');
     expect(sql).toContain('customer_phone');
-    expect(sql).toContain('customer_address');
-    expect(sql).toContain('customer_district');
-    expect(sql).toContain('customer_province');
-    expect(sql).toContain('quote_bulto');
-    expect(sql).toContain('quote_zona');
-    expect(sql).toContain('quote_tariff_pen');
-    expect($executeRaw.mock.calls[0].slice(1)).toEqual([
-      '987654321',
-      'Av. Los Rosales 123',
-      'Los Olivos',
-      'Lima',
-      'M',
-      'Lima Norte',
-      '12.00',
-      'journal-t23',
-    ]);
+    expect(sql).not.toMatch(
+      /customer_address|customer_district|customer_province|quote_bulto|quote_zona|quote_tariff_pen/,
+    );
+    expect($executeRaw.mock.calls[0].slice(1)).toEqual(['987654321', 'journal-t23']);
+    // Tipado: los MISMOS hechos (dirección/provincia/cotización) §4.2.
+    expect(orderShipment.upsert).toHaveBeenCalledWith(
+      expect.objectContaining({
+        create: expect.objectContaining({
+          destination: expect.objectContaining({
+            address: 'Av. Los Rosales 123',
+            district: 'Los Olivos',
+            province: 'Lima',
+          }),
+          quote: expect.objectContaining({
+            bulto: 'M',
+            zona: 'Lima Norte',
+            tariffPen: '12.00',
+          }),
+        }),
+      }),
+    );
   });
 
-  it('saveContactFields persiste con COALESCE por campo y id::uuid', async () => {
+  it('saveContactFields persiste el teléfono con COALESCE (keep-list) y replica el relleno al tipado', async () => {
     const $executeRaw = jest.fn().mockResolvedValue(1);
-    const repo = new PrismaOrderJournalRepository({ $executeRaw } as any);
+    const $queryRaw = jest.fn(async () => [
+      { id: 'journal-uuid-1', salesId: 'SHOPIFY-6190482190' },
+    ]);
+    const order = {
+      findUnique: jest.fn().mockResolvedValue(null),
+      update: jest.fn().mockResolvedValue({}),
+      upsert: jest.fn().mockImplementation(async (args: any) => ({ id: 'typed-contact', ...args?.create })),
+    };
+    const orderShipment = {
+      findUnique: jest.fn().mockResolvedValue(null),
+      update: jest.fn().mockResolvedValue({}),
+      upsert: jest.fn().mockImplementation(async (args: any) => ({ ...args?.create })),
+    };
+    const repo = new PrismaOrderJournalRepository({
+      $executeRaw,
+      $queryRaw,
+      order,
+      orderShipment,
+    } as any);
 
     await repo.saveContactFields('journal-uuid-1', {
       customerPhone: '987654321',
@@ -185,19 +250,21 @@ describe('PrismaOrderJournalRepository — contacto real (§7.8)', () => {
 
     const sql = $executeRaw.mock.calls[0][0].join('?');
     expect(sql).toContain('COALESCE(customer_phone');
-    expect(sql).toContain('COALESCE(customer_address');
-    expect(sql).toContain('COALESCE(customer_district');
-    expect(sql).toContain('COALESCE(customer_carrier_hint');
     expect(sql).toContain('::uuid');
-    expect($executeRaw.mock.calls[0].slice(1)).toEqual([
-      '987654321',
-      null,
-      'Los Olivos',
-      'Olva Delivery',
-      'journal-uuid-1',
-    ]);
+    // Contract §4.2: address/district/hint son dropeadas — no se escriben.
+    expect(sql).not.toMatch(/customer_address|customer_district|customer_carrier_hint/);
+    expect($executeRaw.mock.calls[0].slice(1)).toEqual(['987654321', 'journal-uuid-1']);
     // Solo columnas de contacto: jamás toca el estado fiscal ni otras columnas
     expect(sql).not.toMatch(/\bstate\b/);
+    // Tipado: COALESCE («solo se rellena lo vacío») resuelto en destination/quote.
+    expect(orderShipment.upsert).toHaveBeenCalledWith(
+      expect.objectContaining({
+        create: expect.objectContaining({
+          destination: expect.objectContaining({ district: 'Los Olivos' }),
+          quote: expect.objectContaining({ carrierHint: 'Olva Delivery' }),
+        }),
+      }),
+    );
   });
 });
 
@@ -487,10 +554,27 @@ describe('PrismaOrderJournalRepository — T24 customerName persistence in saveS
 });
 
 describe('PrismaOrderJournalRepository — T32 sales_channel and seller_name persistence', () => {
-  it('createOrderWithLines persists salesChannel and sellerName via COALESCE SQL when provided', async () => {
+  it('createOrderWithLines persists salesChannel and sellerName en el modelo tipado (§2.1)', async () => {
     const create = jest.fn().mockResolvedValue({ id: 'journal-t32', lines: [] });
     const $executeRaw = jest.fn().mockResolvedValue(1);
-    const repo = new PrismaOrderJournalRepository({ orderJournal: { create }, $executeRaw } as any);
+    const $queryRaw = jest.fn(async () => [{ id: 'journal-t32', salesId: 'BSALE-98001' }]);
+    const order = {
+      findUnique: jest.fn().mockResolvedValue(null),
+      update: jest.fn().mockResolvedValue({}),
+      upsert: jest.fn().mockImplementation(async (args: any) => ({ id: 'typed-t32', ...args?.create })),
+    };
+    const orderShipment = {
+      findUnique: jest.fn().mockResolvedValue(null),
+      update: jest.fn().mockResolvedValue({}),
+      upsert: jest.fn().mockImplementation(async (args: any) => ({ ...args?.create })),
+    };
+    const repo = new PrismaOrderJournalRepository({
+      orderJournal: { create },
+      $executeRaw,
+      $queryRaw,
+      order,
+      orderShipment,
+    } as any);
 
     await repo.createOrderWithLines({
       shopifyOrderId: null,
@@ -507,17 +591,46 @@ describe('PrismaOrderJournalRepository — T32 sales_channel and seller_name per
       lines: [],
     });
 
-    expect($executeRaw).toHaveBeenCalledTimes(1);
-    const sql = $executeRaw.mock.calls[0][0].join('?');
-    expect(sql).toContain('sales_channel');
-    expect(sql).toContain('seller_name');
-    expect($executeRaw.mock.calls[0].slice(1)).toEqual(['WhatsApp', 'samir', 'journal-t32']);
+    // Contract §4.2: sales_channel/seller_name son dropeadas — sin escritura
+    // legada (ni siquiera el UPDATE de keep-list, que no hay nada que tocar).
+    expect($executeRaw).not.toHaveBeenCalled();
+    expect(order.upsert).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: { salesId: 'BSALE-98001' },
+        create: expect.objectContaining({
+          salesChannel: 'WhatsApp',
+          customerSocialHandle: 'samir',
+        }),
+      }),
+    );
   });
 
-  it('createOrderWithLines persists BSale customerProvince via COALESCE SQL even when other extended fields are omitted', async () => {
+  it('createOrderWithLines persists BSale customerProvince en destination tipado cuando los demás campos van ausentes', async () => {
     const create = jest.fn().mockResolvedValue({ id: 'journal-bsale-prov', lines: [] });
     const $executeRaw = jest.fn().mockResolvedValue(1);
-    const repo = new PrismaOrderJournalRepository({ orderJournal: { create }, $executeRaw } as any);
+    const $queryRaw = jest.fn(async () => [
+      { id: 'journal-bsale-prov', salesId: 'BSALE-95101' },
+    ]);
+    const order = {
+      findUnique: jest.fn().mockResolvedValue(null),
+      update: jest.fn().mockResolvedValue({}),
+      upsert: jest.fn().mockImplementation(async (args: any) => ({
+        id: 'typed-prov',
+        ...args?.create,
+      })),
+    };
+    const orderShipment = {
+      findUnique: jest.fn().mockResolvedValue(null),
+      update: jest.fn().mockResolvedValue({}),
+      upsert: jest.fn().mockImplementation(async (args: any) => ({ ...args?.create })),
+    };
+    const repo = new PrismaOrderJournalRepository({
+      orderJournal: { create },
+      $executeRaw,
+      $queryRaw,
+      order,
+      orderShipment,
+    } as any);
 
     await repo.createOrderWithLines({
       shopifyOrderId: null,
@@ -534,18 +647,19 @@ describe('PrismaOrderJournalRepository — T32 sales_channel and seller_name per
     });
 
     expect($executeRaw).toHaveBeenCalledTimes(1);
+    // Contract §4.2: solo la keep-list customer_phone en el legado.
     const sql = $executeRaw.mock.calls[0][0].join('?');
-    expect(sql).toContain('customer_province = COALESCE(customer_province, NULLIF(');
-    expect($executeRaw.mock.calls[0].slice(1)).toEqual([
-      null,
-      null,
-      null,
-      'Lima Provincias',
-      null,
-      null,
-      null,
-      'journal-bsale-prov',
-    ]);
+    expect(sql).toContain('customer_phone');
+    expect(sql).not.toContain('customer_province');
+    expect($executeRaw.mock.calls[0].slice(1)).toEqual([null, 'journal-bsale-prov']);
+    // Tipado: la provincia llega a destination §4.2 con el MISMO valor.
+    expect(orderShipment.upsert).toHaveBeenCalledWith(
+      expect.objectContaining({
+        create: expect.objectContaining({
+          destination: expect.objectContaining({ province: 'Lima Provincias' }),
+        }),
+      }),
+    );
   });
 });
 
@@ -581,119 +695,5 @@ describe('PrismaOrderJournalRepository — saveState y anulación BSale en el le
     } as any);
 
     expect(lost).toBe(false);
-  });
-});
-
-
-/**
- * Fase 4 (T6) — espejo tipado de las escrituras del repositorio: `orders` se
- * CREA para toda orden nueva (backfill §4.2) y lo escrito en el legado se
- * replica al tipado con el MISMO valor (la fila se relee YA escrita).
- */
-describe('PrismaOrderJournalRepository — espejo tipado Fase 4 (writeTypedState)', () => {
-  const baseRow = (over: Record<string, any> = {}) => ({
-    id: 'journal-typed-1', salesId: 'SHOPIFY-6190482190', orderNumber: '#1900',
-    source: 'SHOPIFY', channel: 'WEB', state: 'RECEIVED', documentTypeId: 50,
-    customerName: 'Cliente FUSE', customerDniRuc: '61137172', grossTotalPen: '173.44',
-    paidAt: new Date('2026-11-20T10:05:00Z'), createdAt: new Date('2026-11-20T10:00:00Z'),
-    updatedAt: new Date('2026-11-20T10:00:00Z'), shipping_dispatch_retry: false,
-    fraud_hold: false, fraud_hold_reason: null, fraud_hold_by: null, fraud_hold_at: null,
-    fraud_hold_released_by: null, fraud_hold_released_at: null, sales_channel: null,
-    seller_name: null, customer_instagram: null, customer_address: null,
-    customer_district: null, customer_province: null, customer_carrier_hint: null,
-    delivery_mode: null, delivery_courier: null, delivery_choice_source: null,
-    delivery_choice_conflict: false, delivery_address2_raw: null, ...over,
-  });
-
-  const makeDouble = (row: any) => ({
-    row,
-    orderJournal: { create: jest.fn().mockResolvedValue({ id: row.id, lines: [] }) },
-    $executeRaw: jest.fn(async (strings: TemplateStringsArray, ...args: any[]) => {
-      applyUpdateToFixture(strings.join('?'), args, row);
-      return 1;
-    }),
-    $queryRaw: jest.fn(async () => [{ ...row }]),
-    order: {
-      findUnique: jest.fn().mockResolvedValue(null),
-      update: jest.fn().mockResolvedValue({}),
-      upsert: jest.fn().mockImplementation(async (args: any) => ({ id: 'typed-repo', ...args?.create })),
-    },
-    orderShipment: {
-      findUnique: jest.fn().mockResolvedValue(null),
-      update: jest.fn().mockResolvedValue({}),
-      upsert: jest.fn().mockImplementation(async (args: any) => ({ ...args?.create })),
-    },
-  });
-
-  it('createOrderWithLines crea la fila orders ausente con el mapa §4.2 (sin satélite si no hay logística)', async () => {
-    const dbl = makeDouble(baseRow());
-    const repo = new PrismaOrderJournalRepository(dbl as any);
-
-    await repo.createOrderWithLines({
-      shopifyOrderId: '6190482190', orderNumber: '#1900', salesId: 'SHOPIFY-6190482190',
-      documentTypeId: 50, customerName: 'Cliente FUSE', grossTotalPen: '173.44',
-      paidAt: new Date('2026-12-05T10:00:00.000Z'), lines: [],
-    });
-
-    expect(dbl.order.upsert).toHaveBeenCalledWith(
-      expect.objectContaining({
-        where: { salesId: 'SHOPIFY-6190482190' },
-        create: expect.objectContaining({ salesId: 'SHOPIFY-6190482190', orderNumber: '#1900', documentTypeId: 50 }),
-      }),
-    );
-    expect(dbl.orderShipment.upsert).not.toHaveBeenCalled();
-  });
-
-  it('createOrderWithLines replica los datos de entrega (incl. choiceSource/address2Raw) al tipado', async () => {
-    const row = baseRow({ delivery_mode: 'home_delivery', delivery_courier: 'olva',
-      delivery_choice_source: 'web', delivery_address2_raw: 'Addr 2' });
-    const dbl = makeDouble(row);
-    const repo = new PrismaOrderJournalRepository(dbl as any);
-
-    await repo.createOrderWithLines({
-      shopifyOrderId: '6190482190', orderNumber: '#1900', salesId: 'SHOPIFY-6190482190',
-      documentTypeId: 50, customerName: 'Cliente FUSE', grossTotalPen: '173.44',
-      paidAt: new Date('2026-12-05T10:00:00.000Z'), deliveryMode: 'home_delivery',
-      deliveryCourier: 'olva', deliveryChoiceSource: 'web', deliveryAddress2Raw: 'Addr 2',
-      lines: [],
-    });
-
-    // El legado sigue escribiendo sus columnas (dual documentado §4.2)…
-    const legacySql = dbl.$executeRaw.mock.calls[0][0].join('?');
-    expect(legacySql).toContain('delivery_choice_source');
-    expect(legacySql).toContain('delivery_address2_raw');
-    // …y el tipado recibe los MISMOS hechos.
-    expect(dbl.orderShipment.upsert).toHaveBeenCalledWith(
-      expect.objectContaining({
-        create: expect.objectContaining({
-          deliveryMode: 'home_delivery',
-          quote: expect.objectContaining({ courier: 'olva', choiceSource: 'web', choiceConflict: false }),
-          destination: expect.objectContaining({ address2Raw: 'Addr 2' }),
-          dispatchRetry: false,
-        }),
-      }),
-    );
-  });
-
-  it('saveContactFields replica la dirección/distrito/hint COALESCE-resueltos al tipado', async () => {
-    const dbl = makeDouble(baseRow({ id: 'journal-contact' }));
-    const repo = new PrismaOrderJournalRepository(dbl as any);
-
-    await repo.saveContactFields('journal-contact', {
-      customerPhone: '987654321', customerAddress: 'Av. Los Rosales 123',
-      customerDistrict: 'Los Olivos', customerCarrierHint: 'Olva Delivery',
-    });
-
-    expect(dbl.orderShipment.upsert).toHaveBeenCalledWith(
-      expect.objectContaining({
-        create: expect.objectContaining({
-          destination: expect.objectContaining({ address: 'Av. Los Rosales 123', district: 'Los Olivos' }),
-          quote: expect.objectContaining({ carrierHint: 'Olva Delivery' }),
-        }),
-      }),
-    );
-    expect(dbl.order.upsert).toHaveBeenCalledWith(
-      expect.objectContaining({ where: { salesId: 'SHOPIFY-6190482190' } }),
-    );
   });
 });

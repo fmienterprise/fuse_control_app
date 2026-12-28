@@ -72,15 +72,13 @@ export class DeliverStoreFlowAction {
       );
     }
 
-    // Solo columna de flujo — jamás `state` (fiscal, terminal).
-    await this.prisma.$executeRaw`
-      UPDATE orders_journal
-         SET shipping_flow_state = ${SALES_FLOW_STATES.DELIVERED_STORE}
-       WHERE id = ${orderId}::uuid
-    `;
-    // Fase 4: el mismo hecho persistido en el modelo tipado (espejo §4.2;
-    // la lectura kept-on-legacy sigue viendo el valor en el legado).
-    await writeTypedState(this.prisma, orderId, { groups: ['flowState'] });
+    // Solo el hecho de flujo — jamás `state` (fiscal, terminal). Escritura
+    // 100% tipada: `shipping_flow_state` es columna dropeada del contract
+    // (§4.2) y ya no se escribe en `orders_journal`.
+    await writeTypedState(this.prisma, orderId, {
+      groups: ['flowState'],
+      values: { flowState: SALES_FLOW_STATES.DELIVERED_STORE },
+    });
 
     await this.audit.write({
       userId: user?.id ?? null,
