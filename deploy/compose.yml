@@ -198,7 +198,11 @@ services:
     networks:
       - internal
       - db
-    command: ["sh", "-c", "pnpm db:init && pnpm db:seed"]
+    # db:seed es idempotente (upserts). El schema NO se sincroniza con db push
+    # en produccion: la base tiene datos vivos y tablas operativas fuera del
+    # schema (courier_sessions, dni_validation_cache) que db push propondria
+    # dropear. Las migraciones se aplican explicitamente (psql/migrate deploy).
+    command: ["sh", "-c", "pnpm db:seed"]
     logging: *logging
 
 networks:

@@ -4,7 +4,7 @@
   "private": true,
   "description": "FUSE Control App — Backend NestJS con Arquitectura Hexagonal",
   "scripts": {
-    "build": "nest build",
+    "build": "nest build -p tsconfig.build.json",
     "dev": "nest start --watch",
     "start": "nest start",
     "start:prod": "node dist/main",
@@ -74,9 +74,6 @@
       "**/*.(t|j)s"
     ],
     "coverageDirectory": "../coverage",
-    "testEnvironment": "node",
-    "testPathIgnorePatterns": [
-      "\\.pg-int\\.spec\\.ts$"
-    ]
+    "testEnvironment": "node"
   }
 }
