@@ -1,4 +1,5 @@
-import { Injectable } from '@nestjs/common';
+import { Inject, Injectable } from '@nestjs/common';
+import { PrismaService } from '../../../shared/infrastructure/prisma.service';
 import { isOrderUuid } from '../domain/order-ref';
 import { findOrderInWindow, persistGuideRecord } from '../flow-actions/guide-persistence';
 import {
@@ -35,7 +36,7 @@ import {
 export class PrismaShippingDataAdapter implements ShippingDataPort {
   /** En producción: PrismaService; en specs: dobles de prueba con $queryRaw/$executeRaw. */
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  constructor(private readonly prisma: any) {}
+  constructor(@Inject(PrismaService) private readonly prisma: any) {}
 
   /**
    * Fase 3 (T5/S2) — inverso de `mapCourierCodes` (dual-write-orders.service):

@@ -1,4 +1,5 @@
-import { Injectable } from '@nestjs/common';
+import { Inject, Injectable } from '@nestjs/common';
+import { PrismaService } from '../../../shared/infrastructure/prisma.service';
 import {
   EvidenceDataPort,
   EvidenceRecordInput,
@@ -13,7 +14,7 @@ import {
 export class PrismaEvidenceDataAdapter implements EvidenceDataPort {
   /** En producción: PrismaService; en specs: dobles de prueba con deliveryEvidence. */
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  constructor(private readonly prisma: any) {}
+  constructor(@Inject(PrismaService) private readonly prisma: any) {}
 
   async ensureSchema(): Promise<void> {
     if (typeof (this.prisma as any).$executeRawUnsafe !== 'function') return;
