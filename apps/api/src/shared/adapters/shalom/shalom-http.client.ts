@@ -1,6 +1,13 @@
 import { Injectable, Logger, OnModuleInit } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { CaptchaSolver, createCaptchaSolver } from './captcha-solver';
+import {
+  MANUAL_SESSION_REQUIRED_MSG,
+  ShalomApiResponse,
+  ShalomSession,
+} from './shalom-http.types';
+
+export { MANUAL_SESSION_REQUIRED_MSG, ShalomApiResponse, ShalomSession } from './shalom-http.types';
 
 export interface ShalomHttpClient {
   post<T = any>(path: string, body: any): Promise<ShalomApiResponse<T>>;
@@ -9,51 +16,6 @@ export interface ShalomHttpClient {
   checkSessionStatus(): Promise<ShalomApiResponse<{ status: string; ttlRemainingSeconds: number }>>;
   getSession(): ShalomSession | null;
   isAuthenticated(): boolean;
-}
-
-export interface ShalomSession {
-  instanceId: string;
-  sessionCookie: string;
-  xsrfToken: string;
-  expiresAt: Date;
-  /** 'manual' = sesión importada por el operador (pro.shalom.pe a mano). */
-  source?: 'manual' | 'portal';
-  /** Cuándo se importó la sesión manual (para mostrarla en la UI). */
-  importedAt?: Date;
-  user: {
-    id: number;
-    name: string;
-    document: string;
-    phone: string;
-  };
-}
-
-/**
- * Mensaje honesto cuando la sesión muere (401/409) y NO hay
- * CAPTCHA_SOLVER_API_KEY: sin solver no se intenta captcha y se pide al
- * operador que importe una nueva sesión manual.
- */
-export const MANUAL_SESSION_REQUIRED_MSG =
-  'Sesión Shalom vencida — importe una nueva sesión manual';
-
-export interface ShalomApiResponse<T = any> {
-  success: boolean;
-  message?: string;
-  /** Error crudo devuelto por el portal (p. ej. al rechazar la emisión) */
-  error?: string;
-  data?: T;
-  instanceId?: string;
-  status?: string;
-  expiresAt?: string;
-  ttlSeconds?: number;
-  user?: {
-    id: number;
-    name: string;
-    document: string;
-    phone: string;
-  };
-  rawHeaders?: Record<string, string>;
-  url?: string;
 }
 
 /** Timeout mínimo documentado para el flujo pesado de Shalom (login 90–120 s). */

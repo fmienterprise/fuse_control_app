@@ -1,4 +1,4 @@
-import { Injectable } from '@nestjs/common';
+import { Injectable, Optional } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
 import { PrismaService } from '../../../shared/infrastructure/prisma.service';
 import {
@@ -14,6 +14,13 @@ import {
   ComputedLineValue,
 } from '../application/use-cases/emit-pending-orders.use-case';
 import { OrderState, MatchStatus } from '@fuse/shared-types';
+import {
+  emptyToNull,
+  splitSocialHandle,
+  writeTypedState,
+  TypedSyncGroup,
+  TypedWriteValues,
+} from '../application/dual-write-orders.service';
 
 @Injectable()
 export class PrismaOrderJournalRepository
@@ -22,7 +29,9 @@ export class PrismaOrderJournalRepository
     IReconciliationJournalRepository,
     IEmissionJournalRepository
 {
-  constructor(private readonly prisma: PrismaService) {}
+  constructor(
+    private readonly prisma: PrismaService,
+  ) {}
 
   async findByShopifyOrderId(shopifyOrderId: string): Promise<any | null> {
     if (!shopifyOrderId) return null;
@@ -136,42 +145,67 @@ export class PrismaOrderJournalRepository
   }
 
   /**
-   * §7.8 — Fusión de las columnas AÑADIDAS con SQL plano
-   * (customer_phone/customer_address/customer_district) sobre las filas ya
-   * leídas con el cliente Prisma tipado. Si la base no tiene las columnas
-   * (esquema viejo) se devuelve tal cual: la emisión sigue funcionando y los
-   * atributos simplemente quedan ausentes.
+   * §7.8 — Fusión de las columnas AÑADIDAS con SQL plano sobre las filas ya
+   * leídas con el cliente Prisma tipado. Fase 4 (contract §4.2): los hechos
+   * dropeados (dirección/courier/branch/coords/…) salen del satélite
+   * tipado — el SELECT crudo sobre columnas inexistentes fallaba con 42703
+   * en un esquema post-DROP. Si la base no tiene la fila tipada se devuelve
+   * tal cual: la emisión sigue funcionando y los atributos quedan ausentes.
    */
   private async attachContactFields(rows: any[]): Promise<any[]> {
     if (!rows?.length) return rows;
     try {
+      // keep-list: `customer_phone` (y solo eso) sigue en el legado declarado.
       const idList = Prisma.join(rows.map((row) => Prisma.sql`${row.id}::uuid`));
-      const contactRows: any[] = await this.prisma.$queryRaw`
-        SELECT id, customer_phone, customer_address, customer_district, customer_carrier_hint,
-               delivery_mode, delivery_courier, delivery_branch_id, delivery_branch_name,
-               delivery_latitude, delivery_longitude, customer_instagram,
-               delivery_zip, delivery_region
+      const phoneRows: any[] = await this.prisma.$queryRaw`
+        SELECT id, customer_phone
           FROM orders_journal
          WHERE id IN (${idList})
       `;
-      const byId = new Map<string, any>((contactRows ?? []).map((r) => [String(r.id), r]));
+      const phoneById = new Map<string, any>((phoneRows ?? []).map((r) => [String(r.id), r]));
+      // Hechos dropeados: una sola lectura tipada por lote (orders +
+      // order_shipments cruzados por salesId), misma forma de salida.
+      const salesIds = rows
+        .map((row) => row?.salesId)
+        .filter((salesId) => Boolean(salesId));
+      const typedById = new Map<string, any>();
+      if (salesIds.length > 0 && typeof this.prisma.order?.findMany === 'function') {
+        const typedRows: any[] = await this.prisma.order.findMany({
+          where: { salesId: { in: salesIds } },
+          select: {
+            salesId: true,
+            customerSocialHandle: true,
+            shipment: {
+              select: { deliveryMode: true, destination: true, quote: true },
+            },
+          },
+        });
+        for (const typed of typedRows ?? []) {
+          typedById.set(String(typed.salesId), typed);
+        }
+      }
       return rows.map((row) => {
-        const contact = byId.get(String(row.id));
+        const phone = phoneById.get(String(row.id));
+        const typed = row?.salesId ? typedById.get(String(row.salesId)) : null;
+        const destination = typed?.shipment?.destination ?? null;
+        const branch = destination?.branch ?? null;
+        const quote = typed?.shipment?.quote ?? null;
         return {
           ...row,
-          customerPhone: contact?.customer_phone ?? null,
-          customerAddress: contact?.customer_address ?? null,
-          customerDistrict: contact?.customer_district ?? null,
-          customerCarrierHint: contact?.customer_carrier_hint ?? null,
-          deliveryMode: contact?.delivery_mode ?? null,
-          deliveryCourier: contact?.delivery_courier ?? null,
-          deliveryBranchId: contact?.delivery_branch_id ?? null,
-          deliveryBranchName: contact?.delivery_branch_name ?? null,
-          deliveryLatitude: contact?.delivery_latitude ?? null,
-          deliveryLongitude: contact?.delivery_longitude ?? null,
-          customerInstagram: contact?.customer_instagram ?? null,
-          deliveryZip: contact?.delivery_zip ?? null,
-          deliveryRegion: contact?.delivery_region ?? null,
+          customerPhone: phone?.customer_phone ?? null,
+          customerAddress: destination?.address ?? null,
+          customerDistrict: destination?.district ?? null,
+          customerCarrierHint: quote?.carrierHint ?? null,
+          deliveryMode: typed?.shipment?.deliveryMode ?? null,
+          deliveryCourier: quote?.courier ?? null,
+          deliveryBranchId: branch?.id ?? null,
+          deliveryBranchName: branch?.name ?? null,
+          deliveryLatitude: destination?.coords?.lat ?? null,
+          deliveryLongitude: destination?.coords?.lng ?? null,
+          customerInstagram: splitSocialHandle(typed?.customerSocialHandle ?? null)
+            .customerInstagram,
+          deliveryZip: destination?.zip ?? null,
+          deliveryRegion: destination?.region ?? null,
         };
       });
     } catch {
@@ -306,14 +340,57 @@ export class PrismaOrderJournalRepository
       customerCarrierHint?: string | null;
     },
   ): Promise<void> {
+    // keep-list: `customer_phone` sigue escribiéndose en `orders_journal`
+    // (no se dropea) con el MISMO COALESCE de siempre.
     await this.prisma.$executeRaw`
       UPDATE orders_journal
-         SET customer_phone = COALESCE(customer_phone, ${contact.customerPhone ?? null}),
-             customer_address = COALESCE(customer_address, ${contact.customerAddress ?? null}),
-             customer_district = COALESCE(customer_district, ${contact.customerDistrict ?? null}),
-             customer_carrier_hint = COALESCE(customer_carrier_hint, ${contact.customerCarrierHint ?? null})
+         SET customer_phone = COALESCE(customer_phone, ${contact.customerPhone ?? null})
        WHERE id = ${orderId}::uuid
     `;
+    // §4.2: dirección/distrito/hint tipados con la MISMA semántica
+    // COALESCE («solo se rellena lo vacío») evaluada sobre la fila TIPADA
+    // viva — la verdad del modelo desde la Fase 4 (en pre-cambio ambas
+    // coincidían por paridad).
+    const typed = await this.loadTypedContactBlocks(orderId);
+    const destination: Record<string, unknown> = { ...(typed.destination ?? {}) };
+    if (contact.customerAddress && destination.address == null) {
+      destination.address = emptyToNull(contact.customerAddress);
+    }
+    if (contact.customerDistrict && destination.district == null) {
+      destination.district = emptyToNull(contact.customerDistrict);
+    }
+    const quote: Record<string, unknown> = { ...(typed.quote ?? {}) };
+    if (contact.customerCarrierHint && quote.carrierHint == null) {
+      quote.carrierHint = emptyToNull(contact.customerCarrierHint);
+    }
+    await writeTypedState(this.prisma, orderId, {
+      groups: ['destination', 'quote'],
+      values: { destination, quote },
+    });
+  }
+
+  /** Bloques tipados vivos (destination/quote) para resolver COALESCE. */
+  private async loadTypedContactBlocks(orderId: string): Promise<{
+    destination: any;
+    quote: any;
+  }> {
+    try {
+      const journal = await this.prisma.orderJournal.findFirst({
+        where: { id: orderId },
+        select: { salesId: true },
+      });
+      if (!journal) return { destination: null, quote: null };
+      const typed = await this.prisma.order.findUnique({
+        where: { salesId: journal.salesId },
+        select: { shipment: { select: { destination: true, quote: true } } },
+      });
+      return {
+        destination: typed?.shipment?.destination ?? null,
+        quote: typed?.shipment?.quote ?? null,
+      };
+    } catch {
+      return { destination: null, quote: null };
+    }
   }
 
   /**
@@ -322,12 +399,20 @@ export class PrismaOrderJournalRepository
    * (la emisión la trata como SÍ retenida, fail-closed).
    */
   async isFraudHeld(orderId: string): Promise<boolean> {
-    const rows: any[] = await this.prisma.$queryRaw`
-      SELECT fraud_hold
-        FROM orders_journal
-       WHERE id = ${orderId}::uuid
-    `;
-    return rows?.[0]?.fraud_hold === true;
+    // §4.2: `fraud_hold` es columna dropeada — el estado vivo es
+    // `orders.isFraudHeld` (puente por salesId). El error de lectura se
+    // propaga igual que antes: la emisión lo trata como SÍ retenida
+    // (fail-closed).
+    const journal = await this.prisma.orderJournal.findFirst({
+      where: { id: orderId },
+      select: { salesId: true },
+    });
+    if (!journal) return false;
+    const typed = await this.prisma.order.findUnique({
+      where: { salesId: journal.salesId },
+      select: { isFraudHeld: true },
+    });
+    return typed?.isFraudHeld === true;
   }
 
   async createOrderWithLines(data: CreateOrderWithLinesInput | any): Promise<any> {
@@ -372,8 +457,9 @@ export class PrismaOrderJournalRepository
       include: { lines: true },
     });
 
-    // T23: these add-only columns live outside Prisma's typed model. Persist
-    // them through SQL instead of silently discarding the ingestion payload.
+    // T23: these add-only columns live outside Prisma's typed model. Tras el
+    // contract §4.2 SOLO `customer_phone` (keep-list) sigue escribiéndose en
+    // `orders_journal`; los hechos dropeados viajan 100% tipados abajo.
     const extendedFields = [
       data.customerPhone,
       data.customerAddress,
@@ -383,16 +469,11 @@ export class PrismaOrderJournalRepository
       data.quoteZona,
       data.quoteTariffPen,
     ];
-    if (extendedFields.some((value) => value !== undefined)) {
+    const extendedG = extendedFields.some((value) => value !== undefined);
+    if (extendedG) {
       await this.prisma.$executeRaw`
         UPDATE orders_journal
-           SET customer_phone = COALESCE(customer_phone, NULLIF(${data.customerPhone ?? null}, '')),
-               customer_address = COALESCE(customer_address, NULLIF(${data.customerAddress ?? null}, '')),
-               customer_district = COALESCE(customer_district, NULLIF(${data.customerDistrict ?? null}, '')),
-               customer_province = COALESCE(customer_province, NULLIF(${data.customerProvince ?? null}, '')),
-               quote_bulto = COALESCE(quote_bulto, NULLIF(${data.quoteBulto ?? null}, '')),
-               quote_zona = COALESCE(quote_zona, NULLIF(${data.quoteZona ?? null}, '')),
-               quote_tariff_pen = COALESCE(quote_tariff_pen, NULLIF(${data.quoteTariffPen ?? null}, ''))
+           SET customer_phone = COALESCE(customer_phone, NULLIF(${data.customerPhone ?? null}, ''))
          WHERE id = ${created.id}::uuid
       `;
     }
@@ -418,37 +499,72 @@ export class PrismaOrderJournalRepository
       data.deliveryRegion,
       data.customerCarrierHint,
     ];
-    if (deliveryFields.some((value) => value !== undefined)) {
-      await this.prisma.$executeRaw`
-        UPDATE orders_journal
-           SET delivery_mode = ${data.deliveryMode ?? null},
-               delivery_courier = ${data.deliveryCourier ?? null},
-               delivery_branch_id = ${data.deliveryBranchId ?? null},
-               delivery_branch_name = ${data.deliveryBranchName ?? null},
-               delivery_branch_address = ${data.deliveryBranchAddress ?? null},
-               delivery_branch_department = ${data.deliveryBranchDepartment ?? null},
-               delivery_choice_source = ${data.deliveryChoiceSource ?? null},
-               delivery_choice_conflict = ${data.deliveryChoiceConflict ?? false},
-               delivery_branch_found = ${data.deliveryBranchFound ?? null},
-               delivery_address2_raw = ${data.deliveryAddress2Raw ?? null},
-               delivery_latitude = ${data.deliveryLatitude ?? null},
-               delivery_longitude = ${data.deliveryLongitude ?? null},
-               customer_instagram = ${data.customerInstagram ?? null},
-               delivery_zip = ${data.deliveryZip ?? null},
-               delivery_region = ${data.deliveryRegion ?? null},
-               customer_carrier_hint = COALESCE(customer_carrier_hint, NULLIF(${data.customerCarrierHint ?? null}, ''))
-         WHERE id = ${created.id}::uuid
-      `;
-    }
+    const deliveryG = deliveryFields.some((value) => value !== undefined);
 
-    if (data.salesChannel !== undefined || data.sellerName !== undefined) {
-      await this.prisma.$executeRaw`
-        UPDATE orders_journal
-           SET sales_channel = COALESCE(sales_channel, NULLIF(${data.salesChannel ?? null}, '')),
-               seller_name = COALESCE(seller_name, NULLIF(${data.sellerName ?? null}, ''))
-         WHERE id = ${created.id}::uuid
-      `;
+    // Fase 4/contract §4.2: la fila `orders` tipada se CREA aquí para toda
+    // orden nueva (semántica idempotente del backfill) y los hechos de las
+    // columnas dropeadas (`customer_address`/`quote_*`/`delivery_*`/
+    // `sales_channel`/`seller_name`) viajan como valores EXPLÍCITOS — la
+    // fila legada ya no los guarda, así que no hay nada que re-leer.
+    const typedGroups: TypedSyncGroup[] = [];
+    const values: TypedWriteValues = {};
+    if (extendedG || deliveryG) {
+      typedGroups.push('destination', 'quote');
+      const destination: Record<string, unknown> = {};
+      const quote: Record<string, unknown> = {};
+      if (extendedG) {
+        destination.address = emptyToNull(data.customerAddress);
+        destination.district = emptyToNull(data.customerDistrict);
+        destination.province = emptyToNull(data.customerProvince);
+        quote.bulto = emptyToNull(data.quoteBulto);
+        quote.zona = emptyToNull(data.quoteZona);
+        quote.tariffPen = emptyToNull(data.quoteTariffPen);
+      }
+      if (deliveryG) {
+        destination.address2Raw = emptyToNull(data.deliveryAddress2Raw);
+        destination.region = emptyToNull(data.deliveryRegion);
+        destination.zip = emptyToNull(data.deliveryZip);
+        const hasCoords =
+          data.deliveryLatitude !== null && data.deliveryLatitude !== undefined &&
+          data.deliveryLongitude !== null && data.deliveryLongitude !== undefined;
+        destination.coords = hasCoords
+          ? { lat: Number(data.deliveryLatitude), lng: Number(data.deliveryLongitude) }
+          : null;
+        destination.branch = {
+          id: emptyToNull(data.deliveryBranchId),
+          name: emptyToNull(data.deliveryBranchName),
+          address: emptyToNull(data.deliveryBranchAddress),
+          department: emptyToNull(data.deliveryBranchDepartment),
+          found: data.deliveryBranchFound ?? null,
+        };
+        quote.courier = emptyToNull(data.deliveryCourier);
+        quote.carrierHint = emptyToNull(data.customerCarrierHint);
+        quote.choiceSource = emptyToNull(data.deliveryChoiceSource);
+        quote.choiceConflict = data.deliveryChoiceConflict === true;
+      }
+      values.destination = destination;
+      values.quote = quote;
     }
+    if (deliveryG) {
+      typedGroups.push('deliveryMode');
+      values.deliveryMode = emptyToNull(data.deliveryMode);
+    }
+    if (
+      data.customerInstagram !== undefined ||
+      data.salesChannel !== undefined ||
+      data.sellerName !== undefined
+    ) {
+      typedGroups.push('social');
+      if (data.salesChannel !== undefined) {
+        values.salesChannel = emptyToNull(data.salesChannel);
+      }
+      if (data.customerInstagram !== undefined || data.sellerName !== undefined) {
+        // §2.1: handle tipado = instagram ?? seller_name.
+        values.customerSocialHandle =
+          emptyToNull(data.customerInstagram) ?? emptyToNull(data.sellerName);
+      }
+    }
+    await writeTypedState(this.prisma, created.id, { groups: typedGroups, values });
 
     return created;
   }

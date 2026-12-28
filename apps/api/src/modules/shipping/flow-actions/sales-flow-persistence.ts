@@ -42,34 +42,95 @@ export type SalesFlowState = (typeof SALES_FLOW_STATES)[keyof typeof SALES_FLOW_
 interface PrismaLike {
   $executeRaw(...args: any[]): Promise<number>;
   $queryRaw(...args: any[]): Promise<any[]>;
+  /** Fase 3: superficie tipada (solo columnas declaradas del legado). */
+  orderJournal?: {
+    findFirst?(args: any): Promise<any | null>;
+    findMany?(args?: any): Promise<any[]>;
+  };
+  /** Fase 3: modelo tipado `orders` + satélite `order_shipments`. */
+  order?: {
+    findUnique?(args: any): Promise<any | null>;
+    findMany?(args?: any): Promise<any[]>;
+  };
 }
 
 /**
  * Carga el pedido por su id (uuid) con todas las columnas de flujo.
  * NotFound si no existe o si el id no es un uuid válido.
+ *
+ * Fase 3 (T5/S2): las columnas de flujo salen del modelo tipado
+ * `orders` + `order_shipments` (JSONB quote/destination) cruzando por
+ * `salesId` y se proyectan a la MISMA forma legada (los consumidores de los
+ * flow-actions no cambian). Siempre se ejecuta ANTES de cualquier
+ * escritura del flujo, con el espejo sincronizado.
  */
 export async function loadSalesFlowOrder(
   prisma: PrismaLike,
   orderId: string,
 ): Promise<SalesFlowOrderRow> {
-  let rows: any[];
+  const notFound = () => {
+    throw new NotFoundException(`Pedido ${orderId} no encontrado.`);
+  };
+  let journal: any;
   try {
-    rows = await prisma.$queryRaw`
-      SELECT id, "orderNumber", "shopifyOrderId", "documentTypeId", "bsaleDocumentId",
-             shipping_flow_state, shipping_carrier, shipping_guide_number,
-             "responsibleName", "responsibleAt",
-             quote_bulto, quote_zona, quote_tariff_pen,
-             customer_address, delivery_mode
-        FROM orders_journal
-       WHERE id = ${orderId}::uuid
-    `;
+    journal = await prisma.orderJournal?.findFirst?.({
+      where: { id: orderId },
+      select: {
+        id: true,
+        orderNumber: true,
+        shopifyOrderId: true,
+        documentTypeId: true,
+        bsaleDocumentId: true,
+        salesId: true,
+      },
+    });
   } catch {
-    throw new NotFoundException(`Pedido ${orderId} no encontrado.`);
+    notFound();
   }
-  if (!rows?.[0]) {
-    throw new NotFoundException(`Pedido ${orderId} no encontrado.`);
+  if (!journal) notFound();
+  let shipment: any = null;
+  let customerAddress: string | null = null;
+  try {
+    const typed = await prisma.order?.findUnique?.({
+      where: { salesId: journal.salesId },
+      select: {
+        shipment: {
+          select: {
+            flowState: true,
+            carrier: true,
+            guideNumber: true,
+            preparedBy: true,
+            preparedAt: true,
+            deliveryMode: true,
+            destination: true,
+            quote: true,
+          },
+        },
+      },
+    });
+    shipment = typed?.shipment ?? null;
+    customerAddress = shipment?.destination?.address ?? null;
+  } catch {
+    // Espejo no disponible: las columnas de flujo responden como ausentes.
   }
-  return rows[0] as SalesFlowOrderRow;
+  const quote = shipment?.quote ?? null;
+  return {
+    id: journal.id,
+    orderNumber: journal.orderNumber,
+    shopifyOrderId: journal.shopifyOrderId ?? null,
+    documentTypeId: journal.documentTypeId ?? null,
+    bsaleDocumentId: journal.bsaleDocumentId ?? null,
+    shipping_flow_state: shipment?.flowState ?? null,
+    shipping_carrier: shipment?.carrier ?? null,
+    shipping_guide_number: shipment?.guideNumber ?? null,
+    responsibleName: shipment?.preparedBy ?? null,
+    responsibleAt: shipment?.preparedAt ?? null,
+    quote_bulto: quote?.bulto ?? null,
+    quote_zona: quote?.zona ?? null,
+    quote_tariff_pen: quote?.tariffPen ?? null,
+    customer_address: customerAddress,
+    delivery_mode: shipment?.deliveryMode ?? null,
+  };
 }
 
 /** dd/MM/yyyy en zona de Perú — formato del reflejo HU-011 en BSale. */

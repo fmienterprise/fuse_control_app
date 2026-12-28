@@ -1,6 +1,18 @@
+import { ForbiddenException } from '@nestjs/common';
+import { Reflector } from '@nestjs/core';
+import { UserRole } from '@fuse/shared-types';
+import { JwtAuthGuard } from '../../auth/infrastructure/guards/jwt-auth.guard';
+import { RolesGuard } from '../../auth/infrastructure/guards/roles.guard';
+import { ROLES_KEY } from '../../auth/infrastructure/decorators/roles.decorator';
 import { CatalogMappingController } from './catalog-mapping.controller';
-import { BsaleCatalogDiscoveryService } from './bsale-catalog-discovery.service';
-import { ShopifyCatalogDiscoveryService } from './shopify-catalog-discovery.service';
+import { PrismaVariantMappingRepository } from './prisma-variant-mapping.repository';
+import { ListMappingsUseCase } from '../application/list-mappings.use-case';
+import { GetMappingReportUseCase } from '../application/get-mapping-report.use-case';
+import { SyncCatalogUseCase } from '../application/sync-catalog.use-case';
+import {
+  BsaleCatalogDiscoveryPort,
+  ShopifyCatalogDiscoveryPort,
+} from '../application/ports/catalog-discovery.port';
 import { PrismaService } from '../../../shared/infrastructure/prisma.service';
 import { MatchStatus } from '@fuse/shared-types';
 
@@ -15,10 +27,8 @@ describe('CatalogMappingController (Homologación real de SKUs sin drop simulado
       deleteMany: jest.Mock;
     };
   };
-  let mockBsaleDiscovery: jest.Mocked<Pick<BsaleCatalogDiscoveryService, 'fetchActiveVariants'>>;
-  let mockShopifyDiscovery: jest.Mocked<
-    Pick<ShopifyCatalogDiscoveryService, 'fetchCatalogVariants'>
-  >;
+  let mockBsaleDiscovery: jest.Mocked<BsaleCatalogDiscoveryPort>;
+  let mockShopifyDiscovery: jest.Mocked<ShopifyCatalogDiscoveryPort>;
 
   const verifiedAtFixed = new Date('2026-11-10T14:30:00.000Z');
 
@@ -41,14 +51,30 @@ describe('CatalogMappingController (Homologación real de SKUs sin drop simulado
       fetchCatalogVariants: jest.fn(),
     };
 
+    // El controlador es fino: la persistencia entra por el adaptador Prisma y
+    // la orquestación por los casos de uso (G-04 / G-01).
+    const repository = new PrismaVariantMappingRepository(mockPrisma as unknown as PrismaService);
     controller = new CatalogMappingController(
-      mockPrisma as unknown as PrismaService,
-      mockBsaleDiscovery as unknown as BsaleCatalogDiscoveryService,
-      mockShopifyDiscovery as unknown as ShopifyCatalogDiscoveryService,
+      new ListMappingsUseCase(repository),
+      new GetMappingReportUseCase(repository),
+      new SyncCatalogUseCase(repository, mockShopifyDiscovery, mockBsaleDiscovery),
     );
   });
 
   describe('POST /api/catalog-mappings/sync-catalog', () => {
+    it('lee el catálogo real de Shopify y de BSale (force) antes de resolver', async () => {
+      mockPrisma.variantMapping.findMany.mockResolvedValue([]);
+      mockShopifyDiscovery.fetchCatalogVariants.mockResolvedValue([]);
+      mockBsaleDiscovery.fetchActiveVariants.mockResolvedValue([]);
+
+      const response = await controller.syncCatalog();
+
+      expect(mockShopifyDiscovery.fetchCatalogVariants).toHaveBeenCalledTimes(1);
+      expect(mockBsaleDiscovery.fetchActiveVariants).toHaveBeenCalledWith(true);
+      expect(response.syncedCount).toBe(0);
+      expect(response.orphans).toEqual([]);
+    });
+
     it('produce AUTO_SKU, MATCH_CONFIRMADO (conservando verifiedAt) y REVIEW_REQUIRED según las reglas', async () => {
       // Filas existentes en DB: una ya verificada (MATCH_CONFIRMADO) y una con SKU desactualizado
       mockPrisma.variantMapping.findMany.mockResolvedValue([
@@ -316,6 +342,25 @@ describe('CatalogMappingController (Homologación real de SKUs sin drop simulado
   });
 
   describe('GET /api/catalog-mappings', () => {
+    it('propaga el parámetro search como condición OR insensible a mayúsculas', async () => {
+      mockPrisma.variantMapping.findMany.mockResolvedValue([]);
+      mockPrisma.variantMapping.count.mockResolvedValue(0);
+
+      await controller.getMappings(undefined, 'jacket');
+
+      expect(mockPrisma.variantMapping.findMany).toHaveBeenCalledWith(
+        expect.objectContaining({
+          where: {
+            OR: [
+              { productName: { contains: 'jacket', mode: 'insensitive' } },
+              { bsaleSku: { contains: 'jacket', mode: 'insensitive' } },
+              { shopifySku: { contains: 'jacket', mode: 'insensitive' } },
+            ],
+          },
+        }),
+      );
+    });
+
     it('filtra shopifySku nulo cuando status=MISSING_SKU y devuelve todos los campos requeridos por la vista', async () => {
       mockPrisma.variantMapping.findMany.mockResolvedValue([
         {
@@ -462,5 +507,68 @@ describe('CatalogMappingController (Homologación real de SKUs sin drop simulado
         'Pant Baggy Ghotwood Ash,L,787879154002,,Sin código en la web,67917189054565',
       );
     });
+
+    it('sin res (passthrough) devuelve el CSV sin intentar fijar cabeceras', async () => {
+      mockPrisma.variantMapping.findMany.mockResolvedValue([]);
+
+      const csv = await controller.getReport(undefined);
+
+      expect(csv.startsWith('\uFEFF')).toBe(true);
+      expect(csv).toContain('Variantes homologadas al 100 %,0');
+    });
+  });
+});
+
+describe('CatalogMappingController — contrato RBAC (A1)', () => {
+  const ALL_ROLES = [
+    UserRole.OWNER,
+    UserRole.SUPER_ADMIN,
+    UserRole.OPERATOR,
+    UserRole.CATALOG,
+  ];
+  const ADMIN_ROLES = [UserRole.SUPER_ADMIN, UserRole.OWNER];
+  const CATALOG_READ_ROLES = [UserRole.OWNER, UserRole.SUPER_ADMIN, UserRole.CATALOG];
+
+  it('clase con JwtAuthGuard + RolesGuard', () => {
+    const guards = Reflect.getMetadata('__guards__', CatalogMappingController) || [];
+    expect(guards).toContain(JwtAuthGuard);
+    expect(guards).toContain(RolesGuard);
+  });
+
+  it('GET list → los 4 roles; GET report → sin OPERATOR; sync-catalog → solo ADMIN (sin CATALOG)', () => {
+    const proto = CatalogMappingController.prototype as any;
+
+    expect(Reflect.getMetadata('path', CatalogMappingController)).toBe('catalog-mappings');
+
+    expect(Reflect.getMetadata('method', proto.getMappings)).toBe(0); // GET
+    expect(Reflect.getMetadata('path', proto.getMappings)).toBe('/'); // @Get() raíz
+    expect(Reflect.getMetadata(ROLES_KEY, proto.getMappings)).toEqual(ALL_ROLES);
+
+    expect(Reflect.getMetadata('method', proto.getReport)).toBe(0); // GET
+    expect(Reflect.getMetadata('path', proto.getReport)).toBe('report');
+    expect(Reflect.getMetadata(ROLES_KEY, proto.getReport)).toEqual(CATALOG_READ_ROLES);
+
+    expect(Reflect.getMetadata('method', proto.syncCatalog)).toBe(1); // POST
+    expect(Reflect.getMetadata('path', proto.syncCatalog)).toBe('sync-catalog');
+    expect(Reflect.getMetadata(ROLES_KEY, proto.syncCatalog)).toEqual(ADMIN_ROLES);
+    expect(Reflect.getMetadata(ROLES_KEY, proto.syncCatalog)).not.toContain(UserRole.CATALOG);
+    expect(Reflect.getMetadata(ROLES_KEY, proto.syncCatalog)).not.toContain(UserRole.OPERATOR);
+  });
+
+  it('RolesGuard deniega a CATALOG en sync-catalog y permite OWNER/SUPER_ADMIN', () => {
+    const guard = new RolesGuard(new Reflector());
+    const fn = (CatalogMappingController.prototype as any).syncCatalog;
+    const ctx = (role: string) =>
+      ({
+        getHandler: () => fn,
+        getClass: () => ({}),
+        switchToHttp: () => ({ getRequest: () => ({ user: { role } }) }),
+      }) as any;
+
+    expect(() => guard.canActivate(ctx(UserRole.CATALOG))).toThrow(ForbiddenException);
+    expect(() => guard.canActivate(ctx(UserRole.OPERATOR))).toThrow(ForbiddenException);
+    expect(() => guard.canActivate(ctx('SinRol'))).toThrow(ForbiddenException);
+    expect(guard.canActivate(ctx(UserRole.OWNER))).toBe(true);
+    expect(guard.canActivate(ctx(UserRole.SUPER_ADMIN))).toBe(true);
   });
 });

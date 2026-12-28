@@ -1,4 +1,65 @@
 import { SalesController } from './sales.controller';
+import { BsaleErpAdapter } from '../../../shared/adapters/bsale/bsale-erp.adapter';
+import { DefaultBsaleHttpClient } from '../../../shared/adapters/bsale/bsale-http.client';
+import { SalesOrderLookupService } from '../application/use-cases/sales-queries/sales-order-lookup.service';
+import { BsaleVoidGuardService } from '../application/use-cases/sales-queries/bsale-void-guard.service';
+import { GetSalesOrdersUseCase } from '../application/use-cases/sales-queries/get-orders.query';
+import { GetSalesReviewQueueUseCase } from '../application/use-cases/sales-queries/get-review-queue.query';
+import { GetSalesOrderDetailUseCase } from '../application/use-cases/sales-queries/get-order-detail.query';
+import { BsaleDocumentReadsUseCase } from '../application/use-cases/sales-queries/bsale-document-queries.use-case';
+import { ResolveSalesReviewUseCase } from '../application/use-cases/sales-queries/resolve-review.use-case';
+import { ReissueSalesOrderUseCase } from '../application/use-cases/sales-queries/reissue-after-void.use-case';
+import { ConvertSalesOrderToShippingUseCase } from '../application/use-cases/sales-queries/convert-to-shipping.use-case';
+import { ConvertSalesOrderToPickupUseCase } from '../application/use-cases/sales-queries/convert-to-pickup.use-case';
+import { UpdateSalesCustomerAndEmitUseCase } from '../application/use-cases/sales-queries/update-customer-and-emit.use-case';
+import { ChangeSalesCustomerDocumentUseCase } from '../application/use-cases/sales-queries/change-customer-document.use-case';
+import { UpdateSalesCustomerUseCase } from '../application/use-cases/sales-queries/update-customer.use-case';
+
+/**
+ * G-04/G-05 — Construye el controlador con la MISMA forma de dependencias
+ * histórica de este spec: el primer argumento es el doble con forma
+ * Prisma (hoy el puerto de datos `SalesDataPort`) y el resto son los
+ * dobles de reconciliación / poller / emisión / ERP. Cada caso de uso se
+ * arma a mano con esos dobles, de modo que los asserts de comportamiento
+ * (llamadas al ORM, orden de invocación, JSON de respuesta) quedan
+ * idénticos a los del controlador con Prisma embebido.
+ */
+function buildController(
+  prisma: any,
+  reconcile: any = {},
+  poller: any = {},
+  emit: any = {},
+  erp?: any,
+  bsalePolling?: any,
+): SalesController {
+  const data = prisma as any;
+  const bsaleErp = erp ?? new BsaleErpAdapter(new DefaultBsaleHttpClient());
+  const lookup = new SalesOrderLookupService(data);
+  const voidGuard = new BsaleVoidGuardService(data, bsaleErp);
+  const shippingVariants = {
+    resolveShippingVariantId: (zone: 'lima' | 'provincia'): number =>
+      zone === 'provincia'
+        ? Number(process.env.BSALE_SHIPPING_VARIANT_PROV || 454)
+        : Number(process.env.BSALE_SHIPPING_VARIANT_LIMA || 453),
+  };
+  return new SalesController(
+    new GetSalesOrdersUseCase(data),
+    new GetSalesReviewQueueUseCase(data),
+    new GetSalesOrderDetailUseCase(data, lookup),
+    new BsaleDocumentReadsUseCase(data, bsaleErp),
+    new ResolveSalesReviewUseCase(data, lookup, bsaleErp, emit),
+    new ReissueSalesOrderUseCase(data, voidGuard, emit),
+    new ConvertSalesOrderToShippingUseCase(data, lookup, voidGuard, shippingVariants),
+    new ConvertSalesOrderToPickupUseCase(data, lookup, voidGuard),
+    new UpdateSalesCustomerAndEmitUseCase(data, emit),
+    new ChangeSalesCustomerDocumentUseCase(data, lookup, voidGuard, emit),
+    new UpdateSalesCustomerUseCase(data, lookup),
+    reconcile,
+    poller,
+    emit,
+    bsalePolling,
+  );
+}
 
 /**
  * T17 (desviación 2 de la demo T16) — GET /api/sales/orders debe fusionar
@@ -15,47 +76,78 @@ describe('SalesController.getOrders — fusión de columnas de flujo (T15/T17)',
     orderNumber: '#1727',
     state: 'COMPLETED',
     lines: [],
+    salesId: 'SHOPIFY-1727',
   };
 
-  const makePrisma = (flowRows: any[]) => {
+  /**
+   * Fase 3 (T5): doble del modelo tipado `orders` + `order_shipments` con la
+   * MISMA data que el fixture legado anterior, más la lectura mínima del
+   * legado que conserva el par social §2.1 y branch.found §4.1.
+   */
+  const makePrisma = (typedOrders: any[], legacySocialRows: any[] = []) => {
     const prisma: any = {
       orderJournal: {
         findMany: jest.fn().mockResolvedValue([orderRow]),
         count: jest.fn().mockResolvedValue(1),
       },
-      $queryRaw: jest.fn().mockResolvedValue(flowRows),
+      order: {
+        findMany: jest.fn().mockResolvedValue(typedOrders),
+      },
+      $queryRaw: jest.fn().mockResolvedValue(legacySocialRows),
     };
     return prisma;
   };
 
   const build = (prisma: any) =>
-    new SalesController(prisma, {} as any, {} as any, {} as any);
+    buildController(prisma, {} as any, {} as any, {} as any);
 
   it('fusiona shipping_guide_number y shipping_security_code (guía y PIN reales)', async () => {
-    const prisma = makePrisma([
-      {
-        id: 'uuid-1727',
-        shipping_flow_state: 'DISPATCHED',
-        shipping_carrier: 'olva',
-        shipping_guide_number: '46003610-26',
-        shipping_dispatch_serial: 'DC01-5158',
-        shipping_security_code: '4821',
-        shipping_shalom_clave: '9042',
-        quote_bulto: 'caja_xs',
-        quote_zona: 'lima',
-        quote_tariff_pen: 'S/ 13.00 – 16.00',
-        responsibleName: 'María Quispe',
-        responsibleAt: new Date('2026-11-22T05:00:00Z'),
-        fraud_hold: true,
-        fraud_hold_reason: 'Contracargo confirmado',
-        customer_address: 'Urbanización Manzanilla Block F9, Cercado de Lima, Lima',
-        customer_phone: '987654321',
-        customer_district: 'Cercado de Lima',
-        customer_province: 'Lima',
-        sales_channel: 'WhatsApp',
-        seller_name: 'samir',
-      },
-    ]);
+    const prisma = makePrisma(
+      [
+        {
+          salesId: 'SHOPIFY-1727',
+          isFraudHeld: true,
+          fraudHoldMeta: {
+            reason: 'Contracargo confirmado',
+            heldBy: null,
+            heldAt: null,
+            releasedBy: null,
+            releasedAt: null,
+          },
+          customerPhone: '987654321',
+          salesChannel: 'WhatsApp',
+          // §2.1: el par social se consolida en UN campo tipado (el overlay
+          // legado seller_name/customer_instagram se retiró en la Fase 4).
+          customerSocialHandle: 'samir',
+          shipment: {
+            flowState: 'DISPATCHED',
+            deliveryMode: null,
+            carrier: 'olva',
+            guideNumber: '46003610-26',
+            courierVerificationCode: '4821',
+            pickupPin: '9042',
+            dispatchSerial: 'DC01-5158',
+            dispatchRetry: null,
+            preparedBy: 'María Quispe',
+            preparedAt: new Date('2026-11-22T05:00:00Z'),
+            destination: {
+              address: 'Urbanización Manzanilla Block F9, Cercado de Lima, Lima',
+              district: 'Cercado de Lima',
+              province: 'Lima',
+            },
+            quote: { bulto: 'caja_xs', zona: 'lima', tariffPen: 'S/ 13.00 – 16.00' },
+          },
+        },
+      ],
+      [
+        {
+          id: 'uuid-1727',
+          seller_name: 'samir',
+          customer_instagram: null,
+          delivery_branch_found: null,
+        },
+      ],
+    );
 
     const res = await build(prisma).getOrders();
 
@@ -101,7 +193,7 @@ describe('SalesController.getOrders — fusión de columnas de flujo (T15/T17)',
  * las observaciones del documento no se exponen en el GET del documento.
  */
 describe('SalesController.getBsaleDocument — atributos dinámicos (espejo)', () => {
-  const build = () => new SalesController({} as any, {} as any, {} as any, {} as any);
+  const build = () => buildController({} as any, {} as any, {} as any, {} as any);
   const DOC = { id: 65930, number: 428, serialNumber: 'B128-428', totalAmount: 84.15 };
 
   afterEach(() => jest.restoreAllMocks());
@@ -176,7 +268,7 @@ describe('SalesController.getBsaleDocument — atributos dinámicos (espejo)', (
  * editable). Solo lectura, devuelve el cliente verbatim de BSale.
  */
 describe('SalesController.getBsaleClient — lectura verbatim del cliente (espejo T24)', () => {
-  const build = () => new SalesController({} as any, {} as any, {} as any, {} as any);
+  const build = () => buildController({} as any, {} as any, {} as any, {} as any);
   const CLIENT = {
     id: 9012,
     code: '72188944',
@@ -263,7 +355,7 @@ describe('SalesController — cambio de prenda y re-emisión tras anulación en 
       })),
       emitSalesDocument: jest.fn(),
     };
-    const controller = new SalesController(
+    const controller = buildController(
       prisma,
       {} as any,
       {} as any,
@@ -615,7 +707,7 @@ describe('SalesController — cambio de prenda y re-emisión tras anulación en 
       },
       $queryRaw: jest.fn().mockResolvedValue([]),
     };
-    const controller = new SalesController(prisma, {} as any, {} as any, {} as any);
+    const controller = buildController(prisma, {} as any, {} as any, {} as any);
     const res = await controller.getOrders();
     expect(res.items.map((i: any) => i.orderNumber)).toEqual(['#1747', '#1745', '#1727']);
   });
@@ -651,7 +743,7 @@ describe('SalesController — cambio de prenda y re-emisión tras anulación en 
       },
       $queryRaw: jest.fn().mockResolvedValue([]),
     };
-    const controller = new SalesController(prisma, {} as any, {} as any, {} as any);
+    const controller = buildController(prisma, {} as any, {} as any, {} as any);
     const res = await controller.getOrders();
     const [prodLine, shipLine] = res.items[0].lines;
     expect(prodLine).toMatchObject({
@@ -687,7 +779,7 @@ describe('SalesController.getOrders — filtros multi-canal T9d (source, channel
       },
       $queryRaw: jest.fn().mockResolvedValue([]),
     };
-    const controller = new SalesController(prisma, {} as any, {} as any, {} as any);
+    const controller = buildController(prisma, {} as any, {} as any, {} as any);
 
     const res = await (controller as any).getOrders(undefined, undefined, 'BSALE', 'REDES');
 
@@ -741,7 +833,7 @@ describe('SalesController.getOrders — filtros multi-canal T9d (source, channel
       },
       $queryRaw: jest.fn().mockResolvedValue([]),
     };
-    const controller = new SalesController(prisma, {} as any, {} as any, {} as any);
+    const controller = buildController(prisma, {} as any, {} as any, {} as any);
 
     const res = await (controller as any).getOrders('ALL', undefined, 'SHOPIFY,BSALE', 'ALL');
 
@@ -814,7 +906,7 @@ describe('SalesController.updateCustomerAndEmit (S5 — completar cliente y auto
       }),
     };
 
-    const controller = new SalesController(prisma, {} as any, {} as any, emitUseCase);
+    const controller = buildController(prisma, {} as any, {} as any, emitUseCase);
     const res = await controller.updateCustomerAndEmit(
       'ord-uuid-1750',
       { customerDniRuc: '72849102', customerName: 'Mateo Quispe Vargas' },
@@ -876,7 +968,7 @@ describe('SalesController.updateCustomerAndEmit (S5 — completar cliente y auto
       },
     };
     const emitUseCase: any = { execute: jest.fn() };
-    const controller = new SalesController(prisma, {} as any, {} as any, emitUseCase);
+    const controller = buildController(prisma, {} as any, {} as any, emitUseCase);
 
     await expect(
       controller.updateCustomerAndEmit('ord-emitted', {
@@ -932,7 +1024,7 @@ describe('SalesController.convertToShipping — conversión RT (49) a Envío (50
         creditNoteNumber: null,
       })),
     };
-    const controller = new SalesController(prisma, {} as any, {} as any, {} as any, erp);
+    const controller = buildController(prisma, {} as any, {} as any, {} as any, erp);
     return { controller, prisma, bsaleErp: erp };
   }
 
@@ -1331,7 +1423,18 @@ describe('SalesController.convertToShipping — conversión RT (49) a Envío (50
       lines: [],
     };
     const { controller, prisma } = makeController(emittedRt);
-    prisma.$queryRaw = jest.fn().mockResolvedValue([{ shipping_flow_state: 'DISPATCHED' }]);
+    // Contract §4.2: el estado de flujo vive en el satélite tipado (el guard
+    // de anulación lo lee de order_shipments vía el puente salesId).
+    prisma.orderJournal.findFirst = jest
+      .fn()
+      .mockResolvedValue({ ...emittedRt, salesId: emittedRt.salesId });
+    prisma.order = {
+      findUnique: jest.fn().mockResolvedValue({
+        id: 'typed-rt-disp',
+        salesId: emittedRt.salesId,
+        shipment: { flowState: 'DISPATCHED' },
+      }),
+    };
 
     await expect(
       controller.convertToShipping(
@@ -1384,7 +1487,7 @@ describe('SalesController.changeCustomerDocument (S4 — cambio de DNI/RUC con a
         alreadyVoided: false,
       }),
     };
-    const controller = new SalesController(prisma, {} as any, {} as any, emitUseCase, bsaleErp);
+    const controller = buildController(prisma, {} as any, {} as any, emitUseCase, bsaleErp);
     return { controller, prisma, emitUseCase, bsaleErp };
   }
 
@@ -1657,7 +1760,7 @@ describe('SalesController.getOrders — S8 date range filter (America/Lima)', ()
     return {
       prisma,
       findMany,
-      controller: new SalesController(prisma, {} as any, {} as any, {} as any),
+      controller: buildController(prisma, {} as any, {} as any, {} as any),
     };
   };
 
@@ -1814,29 +1917,40 @@ describe('SalesController.getOrders — S8 date range filter (America/Lima)', ()
 
 describe('SalesController.getOrders — extended sales search', () => {
   it('searches dispatch/contact columns and numeric BSale document IDs', async () => {
-    const findMany = jest.fn().mockResolvedValue([]);
-    const queryRaw = jest
-      .fn()
-      .mockResolvedValueOnce([{ id: 'raw-guide-match' }])
-      .mockResolvedValue([]);
+    // Fase 3: la búsqueda sale del modelo tipado y el puente salesId → id
+    // legado usa orderJournal.findMany (por eso el mock despacha por where).
+    const findMany = jest.fn().mockImplementation((args: any) =>
+      Promise.resolve(
+        args?.where?.salesId
+          ? [{ id: 'raw-guide-match', salesId: 'S-RAW' }]
+          : [],
+      ),
+    );
     const prisma: any = {
       orderJournal: {
         findMany,
         count: jest.fn().mockResolvedValue(0),
       },
-      $queryRaw: queryRaw,
+      orderShipment: {
+        findMany: jest.fn().mockResolvedValue([{ order: { salesId: 'S-RAW' } }]),
+      },
+      order: {
+        findMany: jest.fn().mockResolvedValue([]),
+      },
+      $queryRaw: jest.fn().mockResolvedValue([]),
     };
-    const controller = new SalesController(prisma, {} as any, {} as any, {} as any);
+    const controller = buildController(prisma, {} as any, {} as any, {} as any);
+    const mainWhere = () =>
+      findMany.mock.calls.find((call: any[]) => call[0]?.where?.OR)?.[0]?.where;
 
     await controller.getOrders('ALL', 'DC01-5125');
-    const guideWhere = findMany.mock.calls[0][0].where;
+    const guideWhere = mainWhere();
     expect(guideWhere.OR).toContainEqual({ id: { in: ['raw-guide-match'] } });
     expect(guideWhere.OR).toContainEqual({ bsaleSerialNumber: { contains: 'DC01-5125', mode: 'insensitive' } });
 
     findMany.mockClear();
-    queryRaw.mockClear();
     await controller.getOrders('ALL', '18075');
-    const idWhere = findMany.mock.calls[0][0].where;
+    const idWhere = mainWhere();
     expect(idWhere.OR).toContainEqual({ bsaleDocumentId: 18075 });
   });
 
@@ -1850,7 +1964,7 @@ describe('SalesController.getOrders — extended sales search', () => {
           : [],
       )),
     };
-    const controller = new SalesController(prisma, {} as any, {} as any, {} as any);
+    const controller = buildController(prisma, {} as any, {} as any, {} as any);
 
     await controller.getOrders('ALL', '   ');
 
@@ -1874,6 +1988,7 @@ describe('SalesController.getOrderById — T17 detalle individual + shippingShal
     customerDniRuc: '72471355',
     customerName: 'María Fernanda Ríos',
     lines: [],
+    salesId: 'SHOPIFY-6190482199',
   };
 
   it('devuelve el detalle del pedido con shippingShalomClave y shalomClave desde SQL', async () => {
@@ -1881,25 +1996,46 @@ describe('SalesController.getOrderById — T17 detalle individual + shippingShal
       orderJournal: {
         findFirst: jest.fn().mockResolvedValue(orderRow),
       },
+      // Fase 3: mismo dato que el fixture legado anterior, en el modelo tipado.
+      order: {
+        findUnique: jest.fn().mockResolvedValue({
+          salesId: 'SHOPIFY-6190482199',
+          isFraudHeld: false,
+          fraudHoldMeta: null,
+          customerPhone: '987654321',
+          salesChannel: 'Instagram',
+          // §2.1: par social consolidado en el modelo tipado.
+          customerSocialHandle: '@samir.fuse',
+          shipment: {
+            flowState: 'EMITTED_GUIDE',
+            deliveryMode: null,
+            carrier: 'shalom',
+            guideNumber: '106612405',
+            courierVerificationCode: 'PTT7',
+            pickupPin: '4821',
+            dispatchSerial: null,
+            dispatchRetry: null,
+            preparedBy: null,
+            preparedAt: null,
+            destination: {
+              address: 'Av. Los Olivos 123',
+              district: 'Los Olivos',
+              province: 'Lima',
+            },
+            quote: null,
+          },
+        }),
+      },
+      // Par social §2.1 + branch.found §4.1: lectura mínima que sigue en el legado.
       $queryRaw: jest.fn().mockResolvedValue([
         {
-          id: orderRow.id,
-          shipping_flow_state: 'EMITTED_GUIDE',
-          shipping_carrier: 'shalom',
-          shipping_guide_number: '106612405',
-          shipping_dispatch_serial: null,
-          shipping_security_code: 'PTT7',
-          shipping_shalom_clave: '4821',
-          customer_phone: '987654321',
-          customer_address: 'Av. Los Olivos 123',
-          customer_district: 'Los Olivos',
-          customer_province: 'Lima',
-          sales_channel: 'Instagram',
           seller_name: '@samir.fuse',
+          customer_instagram: null,
+          delivery_branch_found: null,
         },
       ]),
     };
-    const controller = new SalesController(prisma, {} as any, {} as any, {} as any);
+    const controller = buildController(prisma, {} as any, {} as any, {} as any);
 
     const res: any = await controller.getOrderById(orderRow.id);
 
@@ -1921,7 +2057,7 @@ describe('SalesController.getOrderById — T17 detalle individual + shippingShal
       },
       $queryRaw: jest.fn().mockResolvedValue([]),
     };
-    const controller = new SalesController(prisma, {} as any, {} as any, {} as any);
+    const controller = buildController(prisma, {} as any, {} as any, {} as any);
 
     const res: any = await controller.getOrderById(orderRow.id);
 
@@ -1936,7 +2072,7 @@ describe('SalesController.getOrderById — T17 detalle individual + shippingShal
       },
       $queryRaw: jest.fn(),
     };
-    const controller = new SalesController(prisma, {} as any, {} as any, {} as any);
+    const controller = buildController(prisma, {} as any, {} as any, {} as any);
 
     await expect(controller.getOrderById('missing-order')).rejects.toThrow('ORDER_NOT_FOUND');
   });
@@ -1974,7 +2110,7 @@ describe('SalesController.updateCustomer (T18 / S18 — edición de datos del pe
       $executeRaw: jest.fn().mockResolvedValue(1),
       auditLog: { create: jest.fn().mockResolvedValue({ id: 'audit-t18' }) },
     };
-    const controller = new SalesController(prisma, {} as any, {} as any, {} as any);
+    const controller = buildController(prisma, {} as any, {} as any, {} as any);
 
     const res: any = await controller.updateCustomer(
       baseOrder.id,
@@ -2040,7 +2176,7 @@ describe('SalesController.updateCustomer (T18 / S18 — edición de datos del pe
       $executeRaw: jest.fn().mockResolvedValue(1),
       auditLog: { create: jest.fn().mockResolvedValue({ id: 'audit-t18-partial' }) },
     };
-    const controller = new SalesController(prisma, {} as any, {} as any, {} as any);
+    const controller = buildController(prisma, {} as any, {} as any, {} as any);
 
     const res: any = await controller.updateCustomer(
       baseOrder.id,
@@ -2073,7 +2209,7 @@ describe('SalesController.updateCustomer (T18 / S18 — edición de datos del pe
       },
       $executeRaw: jest.fn(),
     };
-    const controller = new SalesController(prisma, {} as any, {} as any, {} as any);
+    const controller = buildController(prisma, {} as any, {} as any, {} as any);
 
     await expect(
       controller.updateCustomer(baseOrder.id, { customerDniRuc: '71234567' }, actor),
@@ -2094,7 +2230,7 @@ describe('SalesController.updateCustomer (T18 / S18 — edición de datos del pe
       $executeRaw: jest.fn().mockResolvedValue(1),
       auditLog: { create: jest.fn().mockResolvedValue({ id: 'audit-same-doc' }) },
     };
-    const controller = new SalesController(prisma, {} as any, {} as any, {} as any);
+    const controller = buildController(prisma, {} as any, {} as any, {} as any);
 
     const res: any = await controller.updateCustomer(
       baseOrder.id,
@@ -2122,7 +2258,7 @@ describe('SalesController.updateCustomer (T18 / S18 — edición de datos del pe
       },
       $executeRaw: jest.fn(),
     };
-    const controller = new SalesController(prisma, {} as any, {} as any, {} as any);
+    const controller = buildController(prisma, {} as any, {} as any, {} as any);
 
     await expect(controller.updateCustomer(baseOrder.id, {}, actor)).rejects.toThrow(
       'NO_UPDATABLE_FIELDS',
@@ -2152,20 +2288,39 @@ describe('SalesController.updateCustomer (T18 / S18 — edición de datos del pe
         findFirst: jest.fn().mockResolvedValue(baseOrder),
         update: jest.fn(),
       },
-      $queryRaw: jest.fn().mockResolvedValue([
-        {
-          customer_phone: '987654321',
-          customer_address: 'Av. Los Olivos 100',
-          customer_district: 'Los Olivos',
-          customer_province: 'Lima',
-          sales_channel: 'WhatsApp',
-          seller_name: 'previo',
-        },
-      ]),
+      $queryRaw: jest.fn().mockImplementation(async (strings: TemplateStringsArray) => {
+        const sql = strings.join('?');
+        // Fila COMPLETA que relee writeTypedState (contract §4.2).
+        if (sql.includes('FROM orders_journal WHERE id =')) {
+          return [{ ...baseOrder, salesId: (baseOrder as any).salesId ?? 'SALES-T32' }];
+        }
+        return [
+          {
+            customer_phone: '987654321',
+            customer_address: 'Av. Los Olivos 100',
+            customer_district: 'Los Olivos',
+            customer_province: 'Lima',
+            sales_channel: 'WhatsApp',
+            seller_name: 'previo',
+          },
+        ];
+      }),
       $executeRaw: jest.fn().mockResolvedValue(1),
       auditLog: { create: jest.fn().mockResolvedValue({ id: 'audit-t32' }) },
+      order: {
+        findUnique: jest.fn().mockResolvedValue(null),
+        update: jest.fn().mockResolvedValue({}),
+        upsert: jest
+          .fn()
+          .mockImplementation(async (args: any) => ({ id: 'typed-t32', ...args?.create })),
+      },
+      orderShipment: {
+        findUnique: jest.fn().mockResolvedValue(null),
+        update: jest.fn().mockResolvedValue({}),
+        upsert: jest.fn().mockResolvedValue({}),
+      },
     };
-    const controller = new SalesController(prisma, {} as any, {} as any, {} as any);
+    const controller = buildController(prisma, {} as any, {} as any, {} as any);
 
     const res: any = await controller.updateCustomer(
       baseOrder.id,
@@ -2176,10 +2331,21 @@ describe('SalesController.updateCustomer (T18 / S18 — edición de datos del pe
       actor,
     );
 
+    // Contract §4.2: el legado SOLO conserva la keep-list customer_phone;
+    // sales_channel/seller_name son columnas dropeadas.
     expect(prisma.$executeRaw).toHaveBeenCalledTimes(1);
     const sql = prisma.$executeRaw.mock.calls[0][0].join('?');
-    expect(sql).toContain('sales_channel');
-    expect(sql).toContain('seller_name');
+    expect(sql).toContain('customer_phone');
+    expect(sql).not.toMatch(/sales_channel|seller_name/);
+    // Tipado: social con los MISMOS valores (§2.1).
+    expect(prisma.order.upsert).toHaveBeenCalledWith(
+      expect.objectContaining({
+        create: expect.objectContaining({
+          salesChannel: 'TikTok',
+          customerSocialHandle: '@usuario.tiktok',
+        }),
+      }),
+    );
     expect(res.salesChannel).toBe('TikTok');
     expect(res.sellerName).toBe('@usuario.tiktok');
     expect(res.customerPhone).toBe('987654321');
@@ -2197,7 +2363,7 @@ describe('SalesController.getCronStatus (T36 / S32-API — countdown BSale sync)
         serverTime: '2026-12-05T14:02:30.000Z',
       }),
     };
-    const controller = new SalesController(
+    const controller = buildController(
       {} as any,
       {} as any,
       {} as any,
@@ -2221,7 +2387,7 @@ describe('SalesController.getCronStatus (T36 / S32-API — countdown BSale sync)
   });
 
   it('devuelve un fallback válido con computeNextCronRun cuando bsalePolling no está inyectado', () => {
-    const controller = new SalesController({} as any, {} as any, {} as any, {} as any);
+    const controller = buildController({} as any, {} as any, {} as any, {} as any);
 
     const res = (controller as any).getCronStatus();
 

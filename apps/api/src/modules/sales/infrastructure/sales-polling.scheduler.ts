@@ -1,4 +1,4 @@
-import { Injectable, Logger } from '@nestjs/common';
+import { Injectable, Logger, Optional } from '@nestjs/common';
 import { resolveCustomerDocumentFromShopify } from '@fuse/shared-types';
 import { Cron } from '@nestjs/schedule';
 import { IngestPaidOrderUseCase } from '../application/use-cases/ingest-paid-order.use-case';

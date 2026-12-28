@@ -1,4 +1,4 @@
-import { Inject, Injectable, NotFoundException } from '@nestjs/common';
+import { Inject, Injectable, NotFoundException, Optional } from '@nestjs/common';
 import { OrderState } from '@fuse/shared-types';
 
 export interface IReconciliationErpPort {

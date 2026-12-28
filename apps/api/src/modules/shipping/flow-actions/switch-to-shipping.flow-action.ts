@@ -1,4 +1,4 @@
-import { BadRequestException, Injectable } from '@nestjs/common';
+import { BadRequestException, Injectable, Optional } from '@nestjs/common';
 import { AuthUser } from '@fuse/shared-types';
 import { PrismaService } from '../../../shared/infrastructure/prisma.service';
 import { AuditLogWriter } from '../../../shared/infrastructure/audit-log.writer';
@@ -8,10 +8,12 @@ import {
 } from '../../../shared/utils/bsale-document-type';
 import { SALES_FLOW_STATES } from './sales-flow-persistence';
 import {
+  assertFlowReversible,
   buildFlowAuditSnapshot,
   loadFullFlowOrder,
   runWithTransactionalAudit,
 } from './flow-audit-snapshot';
+import { writeTypedState } from '../../sales/application/dual-write-orders.service';
 
 export interface SwitchToShippingInput {
   reason?: string;
@@ -142,43 +144,54 @@ export class SwitchToShippingFlowAction {
         },
       },
       async (tx) => {
-        const updated = await tx.$executeRaw`
-          UPDATE orders_journal
-             SET delivery_mode = ${targetDeliveryMode},
-                 delivery_courier = NULL,
-                 delivery_branch_id = NULL,
-                 delivery_branch_name = NULL,
-                 delivery_branch_address = NULL,
-                 delivery_branch_department = NULL,
-                 shipping_carrier = NULL,
-                 shipping_flow_state = NULL,
-                 shipping_guide_number = NULL,
-                 shipping_security_code = NULL,
-                 shipping_shalom_clave = NULL,
-                 shipping_document_url = NULL,
-                 shipping_emitted_at = NULL,
-                 shipping_emission_source = NULL,
-                 shipping_ose_id = NULL,
-                 shipping_tracking_snapshot = NULL,
-                 quote_bulto = NULL,
-                 quote_zona = NULL,
-                 quote_tariff_pen = NULL,
-                 "responsibleName" = NULL,
-                 "responsibleAt" = NULL,
-                 customer_address = ${nextAddress},
-                 customer_district = COALESCE(${nextDistrict}, customer_district),
-                 customer_province = COALESCE(${nextProvince}, customer_province),
-                 "updatedAt" = NOW()
-           WHERE id = ${orderId}::uuid
-             AND COALESCE(shipping_flow_state, '') NOT IN ('DISPATCHED', 'DELIVERED_STORE')
-             AND COALESCE(shipping_dispatch_serial, '') = ''
-        `;
+        // CAS tipado (reemplaza al WHERE del UPDATE legado retirado).
+        await assertFlowReversible(
+          tx,
+          orderId,
+          `${order.orderNumber} cambió a un estado final mientras se procesaba el cambio.`,
+        );
 
-        if (updated === 0) {
-          throw new BadRequestException(
-            `${order.orderNumber} cambió a un estado final mientras se procesaba el cambio.`,
-          );
-        }
+        // Fase 4/contract §4.2: cambio 100% tipado — todas las columnas del
+        // SET anterior eran dropeadas; `orders_journal` solo conserva el
+        // pisón de keep-list `updatedAt` de siempre.
+        await writeTypedState(tx, orderId, {
+          groups: [
+            'deliveryMode', 'carrier', 'flowState', 'guide', 'codes', 'document',
+            'emission', 'tracking', 'quote', 'prepared', 'destination',
+          ],
+          values: {
+            deliveryMode: targetDeliveryMode,
+            carrier: null,
+            flowState: null,
+            guideNumber: null,
+            courierVerificationCode: null,
+            pickupPin: null,
+            documentStorageKey: null,
+            documentSha256: null,
+            courierOseId: null,
+            emissionSource: null,
+            emittedAt: null,
+            trackingSnapshot: null,
+            // El legado limpiaba bulto/zona/tarifa + delivery_courier (§4.1);
+            // hint y choice* se conservan de la fila viva.
+            quote: { bulto: null, zona: null, tariffPen: null, courier: null },
+            preparedBy: null,
+            preparedAt: null,
+            destination: {
+              address: nextAddress,
+              ...(nextDistrict ? { district: nextDistrict } : {}),
+              ...(nextProvince ? { province: nextProvince } : {}),
+              // La agencia se limpia (§4.1 conserva `found` de la rama viva,
+              // como hacía el legado al no tocar `delivery_branch_found`).
+              branch: { id: null, name: null, address: null, department: null },
+            },
+          },
+        });
+        await tx.$executeRaw`
+          UPDATE orders_journal
+             SET "updatedAt" = NOW()
+           WHERE id = ${orderId}::uuid
+        `;
       },
     );
 

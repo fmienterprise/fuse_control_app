@@ -230,13 +230,14 @@ describe('Shipping & Sales end-to-end flows (real PostgreSQL 17)', () => {
     );
     expect(dispatched.shippingFlowState).toBe('DISPATCHED');
 
-    const [row] = await prisma.$queryRaw<
-      Array<{ shipping_flow_state: string | null; shipping_carrier: string | null }>
-    >`
-      SELECT shipping_flow_state, shipping_carrier FROM orders_journal WHERE id = ${order.id}::uuid
-    `;
-    expect(row.shipping_flow_state).toBe('DISPATCHED');
-    expect(row.shipping_carrier).toBe('olva');
+    // Fase 4/contract §4.2: el estado de flujo y el courier viven en el
+    // satélite tipado (las columnas legadas ya no existen tras el DROP).
+    const typed = await prisma.order.findUnique({
+      where: { salesId: order.salesId },
+      select: { shipment: { select: { flowState: true, carrier: true } } },
+    });
+    expect(typed?.shipment?.flowState).toBe('DISPATCHED');
+    expect(typed?.shipment?.carrier).toBe('olva');
   });
 
   it('Chain 2 (Shopify doc 49 + RECOJO title): SwitchToShipping -> ShipmentMapper(olva) -> Olva Tienda/Agente (officeId + 4-digit PIN)', async () => {
@@ -303,20 +304,26 @@ describe('Shipping & Sales end-to-end flows (real PostgreSQL 17)', () => {
       actor,
     );
 
-    const [row] = await prisma.$queryRaw<
-      Array<{
-        delivery_mode: string | null;
-        delivery_branch_id: string | null;
-        shipping_security_code: string | null;
-      }>
-    >`
-      SELECT delivery_mode, delivery_branch_id, shipping_security_code
-        FROM orders_journal
-       WHERE id = ${order.id}::uuid
-    `;
-    expect(row.delivery_mode).toBe('courier_branch');
-    expect(row.delivery_branch_id).toBe('755');
-    expect(row.shipping_security_code).toBe('2212');
+    // Fase 4 (contract §4.2): delivery_mode, delivery_branch_* y
+    // shipping_security_code viven en order_shipments (deliveryMode /
+    // destination.branch.id / pickup_pin), no en orders_journal.
+    const shipment = await prisma.order.findUnique({
+      where: { salesId: order.salesId },
+      select: {
+        shipment: {
+          select: {
+            deliveryMode: true,
+            destination: true,
+            pickupPin: true,
+            courierVerificationCode: true,
+          },
+        },
+      },
+    });
+    const dest: any = shipment?.shipment?.destination ?? {};
+    expect(shipment?.shipment?.deliveryMode).toBe('courier_branch');
+    expect(dest?.branch?.id).toBe('755');
+    expect(shipment?.shipment?.pickupPin ?? shipment?.shipment?.courierVerificationCode).toBe('2212');
   });
 
   it('Chain 3 (doc 45 BSale Redes Envío): SwitchToPickup -> audit snapshot -> ShipmentMapper(recojo) -> Prepare -> DeliverStore', async () => {
@@ -468,12 +475,53 @@ describe('Shipping & Sales end-to-end flows (real PostgreSQL 17)', () => {
       bsaleSerialNumber: 'TK05-IT-2099',
     });
 
-    const controller = new SalesController(
+    // Fase 3 de la remediación: SalesController delega en 11 casos de uso;
+    // la integración real de convert-to-shipping vive en su use case — aquí
+    // se construye con el caso de uso real cableado a Prisma real.
+    const { ConvertSalesOrderToShippingUseCase } = await import(
+      '../../sales/application/use-cases/sales-queries/convert-to-shipping.use-case'
+    );
+    const { ConvertSalesOrderToPickupUseCase } = await import(
+      '../../sales/application/use-cases/sales-queries/convert-to-pickup.use-case'
+    );
+    // Doble COMPLETO del lookup: el caso de uso resuelve por
+    // `findByAnyIdentifier` (cualquier identificador) contra la fila real.
+    const lookup = {
+      findByIdOrShopifyId: async () => null,
+      findByAnyIdentifier: async (identifier: string, includeLines = false) =>
+        prisma.orderJournal.findFirst({
+          where: {
+            OR: [
+              { shopifyOrderId: identifier },
+              { salesId: identifier },
+              { orderNumber: identifier },
+            ],
+          },
+          ...(includeLines ? { include: { lines: true } } : {}),
+        }),
+    };
+    // Doble completo del guard de anulación: el rechazo BSale Redes ocurre
+    // ANTES de tocar BSale, así que estos stubs jamás se invocan.
+    const voidGuardStub = {
+      assertNotVoided: async () => undefined,
+      resolveBsaleVoidForChange: async () => ({ previousDocId: null, info: null }),
+    };
+    const convertToShippingUseCase = new ConvertSalesOrderToShippingUseCase(
       prisma as any,
-      {} as any,
-      {} as any,
-      {} as any,
-      stubErp as any,
+      lookup as any,
+      voidGuardStub as any,
+      { limaVariantId: 453, provinciaVariantId: 454 } as any,
+    );
+    const convertToPickupUseCase = new ConvertSalesOrderToPickupUseCase(
+      prisma as any,
+      lookup as any,
+      voidGuardStub as any,
+    );
+    const controller = new SalesController(
+      {} as any, {} as any, {} as any, {} as any, {} as any, {} as any,
+      convertToShippingUseCase,
+      convertToPickupUseCase,
+      {} as any, {} as any, {} as any, {} as any, {} as any, {} as any,
     );
 
     await expect(

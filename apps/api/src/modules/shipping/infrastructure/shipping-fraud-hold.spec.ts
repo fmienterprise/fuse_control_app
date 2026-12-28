@@ -1,6 +1,8 @@
 import { ForbiddenException, NotFoundException } from '@nestjs/common';
 import { UserRole } from '@fuse/shared-types';
 import { ShippingController } from './shipping.controller';
+import { FraudHoldUseCase } from '../application/fraud-hold.use-case';
+import { PrismaShippingDataAdapter } from './prisma-shipping-data.adapter';
 import { ROLES_KEY } from '../../auth/infrastructure/decorators/roles.decorator';
 import { RolesGuard } from '../../auth/infrastructure/guards/roles.guard';
 
@@ -40,6 +42,7 @@ const makeStatefulPrisma = (order: any | null) => {
   const row: any = {
     id: ORDER_ID,
     orderNumber: '#1731',
+    salesId: 'SALES-FRAUD',
     fraud_hold: false,
     fraud_hold_reason: null,
     fraud_hold_by: null,
@@ -48,16 +51,42 @@ const makeStatefulPrisma = (order: any | null) => {
     fraud_hold_released_at: null,
     ...order,
   };
+  // Contract §4.2: el estado de retención vive en `orders.isFraudHeld` +
+  // `fraud_hold_meta` (el legado solo recibe el pisón de keep-list
+  // `updatedAt`); el doble mantiene el estado tipado en memoria.
+  const typedState: { isFraudHeld: boolean; fraudHoldMeta: Record<string, any> | null } = {
+    isFraudHeld: row.fraud_hold === true,
+    fraudHoldMeta:
+      row.fraud_hold_reason || row.fraud_hold_by || row.fraud_hold_at
+        ? {
+            reason: row.fraud_hold_reason ?? null,
+            heldBy: row.fraud_hold_by ?? null,
+            heldAt: row.fraud_hold_at ?? null,
+            releasedBy: row.fraud_hold_released_by ?? null,
+            releasedAt: row.fraud_hold_released_at ?? null,
+          }
+        : null,
+  };
   const updates: RawCall[] = [];
   return {
     row,
     updates,
+    // getFraudHold permanece en el legado (lectura post-escritura ANTES del
+    // espejo): el UPDATE escribe la fila y la lectura la devuelve tal cual.
     $queryRaw: jest.fn(async (strings: TemplateStringsArray) => {
       const sql = strings.join('?');
       if (!order) return [];
       if (sql.includes('FROM orders_journal')) return [{ ...row }];
       return [];
     }),
+    // findOrderRef (lectura inicial) sí es tipado (Fase 3).
+    orderJournal: {
+      findFirst: jest.fn().mockResolvedValue(
+        order
+          ? { id: row.id, salesId: 'SALES-FRAUD', orderNumber: row.orderNumber }
+          : null,
+      ),
+    },
     $executeRaw: jest.fn(async (strings: TemplateStringsArray, ...values: any[]) => {
       const sql = strings.join('?');
       updates.push({ sql, values });
@@ -76,23 +105,40 @@ const makeStatefulPrisma = (order: any | null) => {
       }
       return 1;
     }),
+    order: {
+      findUnique: jest.fn().mockImplementation(async () =>
+        row
+          ? {
+              id: `typed-${ORDER_ID}`,
+              salesId: 'SALES-FRAUD',
+              isFraudHeld: typedState.isFraudHeld,
+              fraudHoldMeta: typedState.fraudHoldMeta,
+            }
+          : null,
+      ),
+      update: jest.fn().mockImplementation(async ({ data }: any) => {
+        if (data && 'isFraudHeld' in data) typedState.isFraudHeld = data.isFraudHeld === true;
+        if (data && data.fraudHoldMeta !== undefined) typedState.fraudHoldMeta = data.fraudHoldMeta;
+        return {};
+      }),
+      upsert: jest.fn().mockResolvedValue({ id: 'typed-fraud' }),
+    },
+    orderShipment: {
+      findMany: jest.fn().mockResolvedValue([]),
+      findUnique: jest.fn().mockResolvedValue(null),
+      update: jest.fn().mockResolvedValue({}),
+      upsert: jest.fn().mockResolvedValue({}),
+    },
   } as any;
 };
 
 const makeController = (prisma: any, audit?: any) =>
   new ShippingController(
+    {
+      fraudHold: new FraudHoldUseCase(new PrismaShippingDataAdapter(prisma), audit),
+    } as any,
     {} as any,
     {} as any,
-    {} as any,
-    {} as any,
-    {} as any,
-    {} as any,
-    prisma,
-    {} as any,
-    {} as any,
-    {} as any,
-    {} as any,
-    audit,
   );
 
 describe('POST /shipping/shipments/:id/hold-fraud · release-fraud (HU-007 CA-5)', () => {
@@ -107,17 +153,31 @@ describe('POST /shipping/shipments/:id/hold-fraud · release-fraud (HU-007 CA-5)
       owner,
     );
 
+    // Contract §4.2: fraud_hold* es columna dropeada — el legado solo
+    // conserva el pisón de keep-list `updatedAt`; el estado + meta viven en
+    // `orders.isFraudHeld` / `orders.fraud_hold_meta`.
     expect(prisma.updates).toHaveLength(1);
     const { sql, values } = prisma.updates[0];
-    expect(sql).toMatch(/fraud_hold\s*=\s*TRUE/i);
-    expect(sql).toContain('fraud_hold_reason');
-    expect(sql).toContain('fraud_hold_by');
-    expect(sql).toContain('fraud_hold_at');
-    expect(values).toEqual(
-      expect.arrayContaining(['Contracargo confirmado por el banco', 'Samir (Dirección FUSE)']),
-    );
+    expect(sql).toContain('"updatedAt"');
+    expect(sql).not.toMatch(/fraud_hold/);
+    expect(values).toEqual([ORDER_ID]);
     // El estado fiscal (OrderState) jamás se toca desde este flujo
     expect(sql).not.toMatch(/SET\s+state\s*=/);
+    expect(prisma.order.update).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: { salesId: 'SALES-FRAUD' },
+        data: expect.objectContaining({
+          isFraudHeld: true,
+          fraudHoldMeta: expect.objectContaining({
+            reason: 'Contracargo confirmado por el banco',
+            heldBy: 'Samir (Dirección FUSE)',
+            heldAt: expect.any(Date),
+            releasedBy: null,
+            releasedAt: null,
+          }),
+        }),
+      }),
+    );
 
     expect(res).toEqual(
       expect.objectContaining({ success: true, orderNumber: '#1731', fraudHold: true }),
@@ -144,12 +204,26 @@ describe('POST /shipping/shipments/:id/hold-fraud · release-fraud (HU-007 CA-5)
 
     const res = await (controller as any).releaseFraud(ORDER_ID, owner);
 
+    // Contract §4.2: la liberación vive en el tipado — el legado solo
+    // conserva el pisón de keep-list `updatedAt` y el meta previo se
+    // PRESERA (reason/heldBy/heldAt) agregando releasedBy/releasedAt.
     expect(prisma.updates).toHaveLength(1);
     const { sql } = prisma.updates[0];
-    expect(sql).toMatch(/fraud_hold\s*=\s*FALSE/i);
-    expect(sql).toContain('fraud_hold_released_by');
-    expect(sql).toContain('fraud_hold_released_at');
+    expect(sql).toContain('"updatedAt"');
+    expect(sql).not.toMatch(/fraud_hold/);
     expect(sql).not.toMatch(/SET\s+state\s*=/);
+    expect(prisma.order.update).toHaveBeenCalledWith(
+      expect.objectContaining({
+        data: expect.objectContaining({
+          isFraudHeld: false,
+          fraudHoldMeta: expect.objectContaining({
+            reason: 'Contracargo',
+            releasedBy: 'Samir (Dirección FUSE)',
+            releasedAt: expect.any(Date),
+          }),
+        }),
+      }),
+    );
 
     expect(res).toEqual(
       expect.objectContaining({ success: true, orderNumber: '#1731', fraudHold: false }),

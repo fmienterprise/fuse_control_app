@@ -1,5 +1,7 @@
 import { BadRequestException, NotFoundException } from '@nestjs/common';
 import { ShippingController } from './shipping.controller';
+import { SwitchCarrierUseCase } from '../application/switch-carrier.use-case';
+import { PrismaShippingDataAdapter } from './prisma-shipping-data.adapter';
 
 /**
  * T28 — POST /shipping/shipments/:id/switch-carrier PERSISTE de verdad.
@@ -34,9 +36,45 @@ const makePrisma = (order: any) => {
       queries.push(capture(args));
       if (!order) return [];
       const sql = queries[queries.length - 1].sql;
-      if (sql.includes('FROM orders_journal')) return [order];
+      if (sql.includes('FROM orders_journal')) return [{ ...order, salesId: 'SALES-SWITCH' }];
       return [];
     }),
+    // Fase 3 (T5): `findCarrierSwitchRow` lee del modelo tipado (misma data
+    // que el fixture legado) y el puente al legado es por `salesId`.
+    orderJournal: {
+      findFirst: jest.fn().mockResolvedValue(
+        order
+          ? {
+              id: order.id,
+              salesId: 'SALES-SWITCH',
+              orderNumber: order.orderNumber,
+              documentTypeId: order.documentTypeId,
+            }
+          : null,
+      ),
+    },
+    order: {
+      findUnique: jest.fn().mockResolvedValue(
+        order
+          ? {
+              id: `typed-${order.id}`,
+              salesId: 'SALES-SWITCH',
+              shipment: {
+                carrier: order.shipping_carrier ?? null,
+                guideNumber: order.shipping_guide_number ?? null,
+                deliveryMode: order.delivery_mode ?? null,
+              },
+            }
+          : null,
+      ),
+      update: jest.fn().mockResolvedValue({}),
+      upsert: jest.fn().mockResolvedValue({}),
+    },
+    orderShipment: {
+      findUnique: jest.fn().mockResolvedValue(null),
+      update: jest.fn().mockResolvedValue({}),
+      upsert: jest.fn().mockImplementation(async (args: any) => ({ ...args?.create })),
+    },
     $executeRaw: jest.fn((...args: any[]) => {
       updates.push(capture(args));
       return 1;
@@ -48,18 +86,11 @@ const makePrisma = (order: any) => {
 
 const makeController = (prisma: any, audit?: any) =>
   new ShippingController(
+    {
+      switchCarrier: new SwitchCarrierUseCase(new PrismaShippingDataAdapter(prisma), audit),
+    } as any,
     {} as any,
     {} as any,
-    {} as any,
-    {} as any,
-    {} as any,
-    {} as any,
-    prisma,
-    {} as any,
-    {} as any,
-    {} as any,
-    {} as any,
-    audit,
   );
 
 const pendingOrder = (overrides: any = {}) => ({
@@ -91,11 +122,18 @@ describe('POST /shipping/shipments/:id/switch-carrier — persiste el courier (T
       message: 'Transportista cambiado exitosamente a Olva Courier',
     });
 
+    // Contract §4.2: shipping_carrier es columna dropeada — el legado solo
+    // conserva el pisón de keep-list `updatedAt`; el courier vive tipado.
     expect(prisma.updates).toHaveLength(1);
     expect(prisma.updates[0].sql).toContain('UPDATE orders_journal');
-    expect(prisma.updates[0].sql).toContain('shipping_carrier');
-    expect(prisma.updates[0].values).toContain('olva');
+    expect(prisma.updates[0].sql).toContain('"updatedAt"');
+    expect(prisma.updates[0].sql).not.toContain('shipping_carrier');
     expect(prisma.updates[0].values).toContain(ORDER_ID);
+    expect(prisma.orderShipment.upsert).toHaveBeenCalledWith(
+      expect.objectContaining({
+        create: expect.objectContaining({ carrier: 'olva' }),
+      }),
+    );
 
     // Auditoría real para el historial de la venta (sin jerga en el texto)
     expect(audit.write).toHaveBeenCalledTimes(1);
@@ -112,8 +150,10 @@ describe('POST /shipping/shipments/:id/switch-carrier — persiste el courier (T
     const res = await controller.switchCarrier('#1731', { carrier: 'shalom' });
 
     expect(res.carrier).toBe('shalom');
-    expect(prisma.queries[0].sql).toContain('"orderNumber"');
-    expect(prisma.queries[0].values).toContain('#1731');
+    // Misma garantía que el SQL crudo anterior: el pedido se resuelve también
+    // por número de pedido (no solo por UUID).
+    const findFirstArgs = prisma.orderJournal.findFirst.mock.calls[0][0];
+    expect(findFirstArgs.where).toEqual({ orderNumber: '#1731' });
   });
 
   it('con guía YA emitida → 400 honesto y NO escribe nada', async () => {

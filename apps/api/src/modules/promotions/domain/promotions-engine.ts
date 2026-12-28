@@ -78,6 +78,54 @@ export class ExcelCampaignParser {
   }
 }
 
+/** Registro homologado de catálogo (`variant_mappings`) usado por las campañas. */
+export interface HomologatedSkuMapping {
+  id: string;
+  bsaleSku: string;
+  shopifySku?: string | null;
+}
+
+/** Item de campaña listo para persistirse en `campaigns.items` (snapshot). */
+export interface CampaignItemDraft {
+  variantMappingId: string;
+  originalPricePen: number;
+  salePricePen: number;
+  originalCompareAtPen: number;
+}
+
+/**
+ * Regla de negocio — Homologación de SKUs con el catálogo: solo las filas
+ * válidas cuyo SKU coincide con una prenda homologada (`bsaleSku` o
+ * `shopifySku`) pueden volverse items de una campaña; el resto se descarta y
+ * el orden de las filas válidas se conserva. El item guarda los precios de la
+ * fila y usa el precio original como precio de comparación (etiqueta de
+ * oferta en Shopify).
+ */
+export function matchCampaignItems(
+  valid: ValidatedPromotionItem[],
+  mappings: HomologatedSkuMapping[],
+): CampaignItemDraft[] {
+  const mappingBySku = new Map<string, HomologatedSkuMapping>();
+  for (const m of mappings) {
+    mappingBySku.set(m.bsaleSku, m);
+    if (m.shopifySku) mappingBySku.set(m.shopifySku, m);
+  }
+
+  const items: CampaignItemDraft[] = [];
+  for (const item of valid) {
+    const mapping = mappingBySku.get(item.sku);
+    if (mapping) {
+      items.push({
+        variantMappingId: mapping.id,
+        originalPricePen: item.originalPrice,
+        salePricePen: item.salePrice,
+        originalCompareAtPen: item.originalPrice,
+      });
+    }
+  }
+  return items;
+}
+
 /**
  * Motor de Ensamblado de Campañas (PromotionCampaignEngine)
  * Genera las mutaciones GraphQL productVariantsBulkUpdate para:

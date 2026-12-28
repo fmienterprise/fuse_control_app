@@ -3,18 +3,13 @@ import { Cron, CronExpression } from '@nestjs/schedule';
 import { PrismaService } from '../../../shared/infrastructure/prisma.service';
 import { PromotionCampaignEngine } from '../domain/promotions-engine';
 import { CampaignStatus } from '@fuse/shared-types';
-
-export interface CampaignTransitionResult {
-  campaignId: string;
-  status: CampaignStatus;
-  variantsCount: number;
-  appliedInStore: false;
-  storeSyncStatus: 'PAUSED_NOT_APPLIED';
-  reason: string;
-}
+import {
+  CampaignTransitionPort,
+  CampaignTransitionResult,
+} from '../application/promotions.ports';
 
 @Injectable()
-export class PromotionScheduler {
+export class PromotionScheduler implements CampaignTransitionPort {
   private readonly logger = new Logger(PromotionScheduler.name);
   private readonly engine = new PromotionCampaignEngine();
 

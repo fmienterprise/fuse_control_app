@@ -24,9 +24,10 @@ export interface ShalomImportResult {
  *
  * El operador inicia sesión a mano en pro.shalom.pe (resuelve el CAPTCHA como
  * humano), copia el encabezado Cookie del navegador y lo pega en FUSE:
- *  1. se guarda en courier_sessions (tabla AÑADIDA con SQL plano);
- *  2. se inyecta en ShalomHttpClient como sesión templada;
- *  3. se valida de inmediato con probeSession() real → {ok, message} honesto.
+ *  1. se inyecta en ShalomHttpClient como sesión templada;
+ *  2. se valida de inmediato con probeSession() real → {ok, message} honesto;
+ *  3. SOLO si el probe aprueba se guarda en courier_sessions (tabla AÑADIDA
+ *     con SQL plano): una cookie rechazada jamás queda persistida (A7).
  * Higiene de secretos: el valor de la cookie JAMÁS se registra en logs ni en
  * audit_logs (la auditoría solo lleva quién y cuándo).
  */
@@ -67,13 +68,10 @@ export class ShalomSessionService implements OnModuleInit {
     const importedAt = new Date();
     const importedBy = user?.fullName || user?.email || 'desconocido';
 
-    // 1) Persistir (courier_sessions — ADD ONLY con SQL plano)
-    await this.prisma.$executeRaw`
-      INSERT INTO courier_sessions (courier, payload, imported_by, imported_at, last_used_at)
-      VALUES (${'shalom'}, ${payload}, ${importedBy}, ${importedAt}, ${importedAt})
-    `;
-
-    // 2) Inyectar como sesión templada + 3) validar de inmediato
+    // A7 (L18/L19): el orden es inyectar → probe → SOLO persistir si probe.ok.
+    // Antes el INSERT en courier_sessions ocurría ANTES del probe y una
+    // cookie rechazada quedaba registrada (la sesión se restauraba pero la
+    // fila no se iba).
     const previous = this.shalomHttp.getSession();
     this.shalomHttp.applyManualSession(payload, importedAt);
     const probe = await this.shalomHttp.probeSession();
@@ -85,6 +83,19 @@ export class ShalomSessionService implements OnModuleInit {
         `Importación de sesión Shalom rechazada por el portal (HTTP ${probe.httpStatus}) por ${importedBy}.`,
       );
       return { ok: false, message: 'Cookie inválida o sesión vencida' };
+    }
+
+    // Persistir (courier_sessions — ADD ONLY con SQL plano): SOLO cookie
+    // validada por el probe. Si la escritura falla, se deshace la aplicación
+    // para no dejar una importación a medias.
+    try {
+      await this.prisma.$executeRaw`
+        INSERT INTO courier_sessions (courier, payload, imported_by, imported_at, last_used_at)
+        VALUES (${'shalom'}, ${payload}, ${importedBy}, ${importedAt}, ${importedAt})
+      `;
+    } catch (err) {
+      this.shalomHttp.restoreSession(previous);
+      throw err;
     }
 
     // Auditoría: SOLO quién + cuándo. NUNCA el payload (cookie = secreto).

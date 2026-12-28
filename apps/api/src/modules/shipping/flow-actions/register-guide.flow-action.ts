@@ -1,4 +1,4 @@
-import { BadRequestException, Injectable, Logger } from '@nestjs/common';
+import { BadRequestException, Injectable, Logger, Optional } from '@nestjs/common';
 import { AuthUser } from '@fuse/shared-types';
 import { PrismaService } from '../../../shared/infrastructure/prisma.service';
 import { AuditLogWriter } from '../../../shared/infrastructure/audit-log.writer';
@@ -77,6 +77,8 @@ export class RegisterGuideFlowAction {
     // Una sola lectura trae además guía + documento persistidos (prevención
     // DATA LOSS #1731: el PDF courier es irrecoverable, ver arriba).
     const persisted = await loadPersistedGuideState(this.prisma, order.id);
+    // Portado de main 91033bf: la modalidad operativa persistida manda sobre
+    // la del request (un RT 49/51 cambiado a envío ya no clasifica recojo).
     const effectiveDeliveryMode = persisted.deliveryMode ?? order.delivery_mode ?? null;
     const carrier = assignCarrier(
       {
@@ -134,7 +136,7 @@ export class RegisterGuideFlowAction {
         );
       }
     }
-    // Lo que se persiste:
+    // Lo que se persiste (portado de main 91033bf):
     // - Shalom: PIN alfanumérico de 4 caracteres obligatorio.
     // - Olva Tienda/Agente (`delivery_mode === 'courier_branch'`): clave de recojo de 4 dígitos si se proporciona.
     // - Olva Domicilio: siempre null (no existe PIN en entrega a domicilio).

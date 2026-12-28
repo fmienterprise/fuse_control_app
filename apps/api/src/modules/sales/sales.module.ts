@@ -39,6 +39,10 @@ import { ShippingModule } from '../shipping/shipping.module';
 import { PrismaService } from '../../shared/infrastructure/prisma.service';
 import { AuthModule } from '../auth/auth.module';
 import { ERP_PORT } from '../../shared/ports/erp.port';
+import {
+  SALES_EMIT_CONFIG_PORT,
+  EnvSalesEmitConfig,
+} from '../../shared/ports/sales-emit-config.port';
 import { BsaleErpAdapter } from '../../shared/adapters/bsale/bsale-erp.adapter';
 import { DefaultBsaleHttpClient } from '../../shared/adapters/bsale/bsale-http.client';
 import { BsaleInstanceMetadataService } from '../../shared/adapters/bsale/bsale-instance-metadata.service';
@@ -48,6 +52,10 @@ import { CatalogMappingModule } from '../catalog-mapping/catalog-mapping.module'
 import { BsaleDispatchSyncScheduler } from './infrastructure/bsale-dispatch-sync.scheduler';
 import { SyncBsaleDispatchesUseCase } from './application/use-cases/sync-bsale-dispatches.use-case';
 import { BsaleShippingReader } from '../../shared/adapters/bsale/bsale-shipping.reader';
+import { salesApplicationProviders } from './infrastructure/sales-application.providers';
+import { salesCatalogDiscoveryProviders } from './infrastructure/sales-catalog-discovery.providers';
+import { SALES_DISPATCH_SYNC_PROVIDERS } from './infrastructure/sales-dispatch-sync.providers';
+import { SALES_QUERIES_PROVIDERS } from './infrastructure/sales-queries.providers';
 
 @Module({
   imports: [AuthModule, ShippingModule, CatalogMappingModule],
@@ -134,6 +142,12 @@ import { BsaleShippingReader } from '../../shared/adapters/bsale/bsale-shipping.
       useExisting: ERP_PORT,
     },
     {
+      // G-07 — EMISSION_AUTO_RETRY se resuelve fuera de la capa de
+      // aplicación del caso de uso de emisión.
+      provide: SALES_EMIT_CONFIG_PORT,
+      useClass: EnvSalesEmitConfig,
+    },
+    {
       provide: RECONCILIATION_JOURNAL_REPO,
       useClass: PrismaOrderJournalRepository,
     },
@@ -141,6 +155,14 @@ import { BsaleShippingReader } from '../../shared/adapters/bsale/bsale-shipping.
       provide: RECONCILIATION_ERP_PORT,
       useExisting: ERP_PORT,
     },
+    // G-03 — puertos de la aplicación de sales (auditoría, lectura de
+    // journal, consulta de envíos, descubrimiento de catálogo y dispatch sync).
+    ...salesApplicationProviders,
+    ...salesCatalogDiscoveryProviders,
+    ...SALES_DISPATCH_SYNC_PROVIDERS,
+    // G-04/G-05 — casos de uso de las rutas de sales (puerto de datos +
+    // adaptador Prisma + servicios compartidos de lookup/void).
+    ...SALES_QUERIES_PROVIDERS,
   ],
   exports: [
     IngestPaidOrderUseCase,

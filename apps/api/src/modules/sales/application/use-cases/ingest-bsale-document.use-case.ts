@@ -1,4 +1,4 @@
-import { Inject, Injectable } from '@nestjs/common';
+import { Inject, Injectable, Optional } from '@nestjs/common';
 import { OrderState, ShippingServiceVariant } from '@fuse/shared-types';
 import {
   CreateOrderLineInput,
@@ -8,7 +8,7 @@ import {
 } from '../../domain/order-journal.repository';
 import { BsaleErpAdapter } from '../../../../shared/adapters/bsale/bsale-erp.adapter';
 import { resolveBsaleAddress } from '../../../../shared/adapters/bsale/bsale-address';
-import { AuditLogWriter } from '../../../../shared/infrastructure/audit-log.writer';
+import { AUDIT_LOG_PORT, IAuditLogPort } from '../ports/audit-log.port';
 
 export interface IngestBsaleDocumentPayload {
   bsaleDocumentId: number;
@@ -371,7 +371,8 @@ export class IngestBsaleDocumentUseCase {
   constructor(
     @Inject(ORDER_JOURNAL_REPOSITORY) private readonly repo: IOrderJournalRepository,
     private readonly bsaleErp: BsaleErpAdapter,
-    private readonly audit: AuditLogWriter,
+    @Inject(AUDIT_LOG_PORT)
+    private readonly audit: IAuditLogPort,
   ) {}
 
   private duplicateResult(existing: any, channel: OrderChannel): IngestBsaleDocumentResult {

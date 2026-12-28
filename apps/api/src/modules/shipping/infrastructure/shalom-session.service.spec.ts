@@ -59,7 +59,7 @@ describe('ShalomSessionService — importación manual de sesión (store + probe
     service = new ShalomSessionService(prisma, audit, http);
   });
 
-  it('almacena la cookie en courier_sessions, la inyecta como sesión y la valida con probeSession', async () => {
+  it('la inyecta como sesión templada, la valida con probeSession y SOLO entonces la almacena en courier_sessions', async () => {
     http.probeSession.mockResolvedValue({
       ok: true,
       httpStatus: 200,
@@ -119,6 +119,31 @@ describe('ShalomSessionService — importación manual de sesión (store + probe
     expect(http.restoreSession).toHaveBeenCalledWith(previous);
     const audited = audit.write.mock.calls.map((c: any[]) => c[0].actionCode);
     expect(audited).not.toContain('SHALOM_SESSION_IMPORTED');
+  });
+
+  it('A7: una cookie rechazada por el portal NUNCA se inserta en courier_sessions (probe ANTES de persistir)', async () => {
+    const previous = { instanceId: 'prev' };
+    http.getSession.mockReturnValue(previous);
+    http.probeSession.mockResolvedValue({
+      ok: false,
+      httpStatus: 401,
+      configured: true,
+      captchaSolverConfigured: false,
+      message: 'unauthorized',
+    });
+
+    const result = await service.importSession('enviashalom_session=mala', user);
+
+    expect(result.ok).toBe(false);
+    // El INSERT jamás ocurre para una cookie que el portal rechaza
+    expect(prisma.$executeRaw).not.toHaveBeenCalled();
+    // ...pero la sesión templada SÍ se probó (y se restauró)
+    expect(http.applyManualSession).toHaveBeenCalledWith(
+      'enviashalom_session=mala',
+      expect.any(Date),
+    );
+    expect(http.probeSession).toHaveBeenCalledTimes(1);
+    expect(audit.write).not.toHaveBeenCalled();
   });
 
   it('rechaza cookie vacía con BadRequest sin tocar la red ni la BD', async () => {

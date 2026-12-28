@@ -9,6 +9,7 @@ import {
   loadSalesFlowOrder,
   SALES_FLOW_STATES,
 } from './sales-flow-persistence';
+import { writeTypedState } from '../../sales/application/dual-write-orders.service';
 import { reflectToBsale } from './bsale-reflection';
 
 /** Cuerpo de POST /api/sales/orders/:orderId/deliver-store (HU-008/HU-011). */
@@ -71,12 +72,13 @@ export class DeliverStoreFlowAction {
       );
     }
 
-    // Solo columna de flujo — jamás `state` (fiscal, terminal).
-    await this.prisma.$executeRaw`
-      UPDATE orders_journal
-         SET shipping_flow_state = ${SALES_FLOW_STATES.DELIVERED_STORE}
-       WHERE id = ${orderId}::uuid
-    `;
+    // Solo el hecho de flujo — jamás `state` (fiscal, terminal). Escritura
+    // 100% tipada: `shipping_flow_state` es columna dropeada del contract
+    // (§4.2) y ya no se escribe en `orders_journal`.
+    await writeTypedState(this.prisma, orderId, {
+      groups: ['flowState'],
+      values: { flowState: SALES_FLOW_STATES.DELIVERED_STORE },
+    });
 
     await this.audit.write({
       userId: user?.id ?? null,
@@ -158,26 +160,18 @@ export class DeliverStoreFlowAction {
   }
 
   private async countOrderEvidence(orderId: string): Promise<number> {
+    // A4 fail-closed: la regla de negocio es ≥1 evidencia; si la cuenta es
+    // inverificable (delegate ausente), la entrega NO puede confirmarse.
+    // Antes devolvía 1 (fail-open) y cualquier entrega pasaba sin evidencia.
     const delegate = (this.prisma as any)?.deliveryEvidence;
     if (!delegate || typeof delegate.count !== 'function') {
-      return 1;
+      throw new BadRequestException(
+        'EVIDENCE_REQUIRED: no se pudo verificar la evidencia de entrega (delivery_evidence no disponible); no se puede confirmar la entrega.',
+      );
     }
-    if (typeof (this.prisma as any).$executeRawUnsafe === 'function') {
-      await (this.prisma as any).$executeRawUnsafe(`
-        CREATE TABLE IF NOT EXISTS delivery_evidence (
-          id TEXT PRIMARY KEY,
-          order_id TEXT NOT NULL,
-          file_name TEXT NOT NULL,
-          mime_type TEXT NOT NULL,
-          size_bytes INTEGER NOT NULL,
-          sha256 TEXT NOT NULL,
-          storage_key TEXT NOT NULL,
-          uploaded_by TEXT NOT NULL,
-          uploaded_at TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP,
-          deleted_at TIMESTAMP(3)
-        )
-      `);
-    }
+    // A4: el DDL de creación de la tabla se retiró del camino de request —
+    // la tabla vive en prisma/schema.prisma (model DeliveryEvidence) y la
+    // creación pertenece a las migraciones.
     return delegate.count({
       where: {
         orderId,
