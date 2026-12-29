@@ -2613,6 +2613,42 @@ export default function SalesViewPage() {
     };
   }, [order?.id, order?.orderNumber]);
 
+  // F5 hallazgo #2 — tarifa Shalom desde el BACKEND (POST /api/shipping/quote
+  // → domain/courier-tariffs): el navegador solo envía courier/bulto/zona y
+  // muestra el valor que la API devuelve (mismos números de siempre).
+  useEffect(() => {
+    if (!order || isOperationalPickup(order.documentTypeId, order.deliveryMode)) return;
+    if (envioCarrier !== 'shalom') {
+      setShalomTariffPen(null);
+      setShalomQuoteLoading(false);
+      return;
+    }
+    let cancelled = false;
+    setShalomQuoteLoading(true);
+    fetch('/api/shipping/quote', {
+      method: 'POST',
+      credentials: 'include',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ carrier: 'shalom', bulto: effectiveBulto, zona: effectiveZona }),
+    })
+      .then((res) => (res.ok ? res.json() : null))
+      .then((data) => {
+        if (cancelled) return;
+        const tariff = String(data?.tariffPen ?? '').trim();
+        setShalomTariffPen(tariff || null);
+      })
+      .catch(() => {
+        if (!cancelled) setShalomTariffPen(null);
+      })
+      .finally(() => {
+        if (!cancelled) setShalomQuoteLoading(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [order, courierChoice, shipment, zonaChoice, bultoChoice]);
+
   const salesReturnPath = resolveSalesReturnPath(
     new URLSearchParams(window.location.search).get('returnTo'),
   );
@@ -2870,41 +2906,6 @@ export default function SalesViewPage() {
     ? bultoChoice
     : 'caja_xs';
 
-  // F5 hallazgo #2 — tarifa Shalom desde el BACKEND (POST /api/shipping/quote
-  // → domain/courier-tariffs): el navegador solo envía courier/bulto/zona y
-  // muestra el valor que la API devuelve (mismos números de siempre).
-  useEffect(() => {
-    if (!order || isOperationalPickup(order.documentTypeId, order.deliveryMode)) return;
-    if (envioCarrier !== 'shalom') {
-      setShalomTariffPen(null);
-      setShalomQuoteLoading(false);
-      return;
-    }
-    let cancelled = false;
-    setShalomQuoteLoading(true);
-    fetch('/api/shipping/quote', {
-      method: 'POST',
-      credentials: 'include',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ carrier: 'shalom', bulto: effectiveBulto, zona: effectiveZona }),
-    })
-      .then((res) => (res.ok ? res.json() : null))
-      .then((data) => {
-        if (cancelled) return;
-        const tariff = String(data?.tariffPen ?? '').trim();
-        setShalomTariffPen(tariff || null);
-      })
-      .catch(() => {
-        if (!cancelled) setShalomTariffPen(null);
-      })
-      .finally(() => {
-        if (!cancelled) setShalomQuoteLoading(false);
-      });
-    return () => {
-      cancelled = true;
-    };
-  }, [order, envioCarrier, effectiveBulto, effectiveZona]);
-
   const quote: QuoteResult =
     envioCarrier === 'olva'
       ? olvaLiveAmountPen !== null
@@ -2931,7 +2932,7 @@ export default function SalesViewPage() {
   // T22 — el flete guardado puede venir como número crudo («22»): se muestra
   // como dinero peruano («S/ 22.00»); los rangos oficiales («S/ 13.00 – 16.00»)
   // se conservan tal cual. Sin dato guardado manda la tarifa vigente.
-  const fichaFleteRaw = isRecojo ? 'S/ 0.00' : order.quoteTariffPen || quote.amount;
+  const fichaFleteRaw = isRecojo ? 'S/ 0.00' : String(order.quoteTariffPen || quote.amount);
   const fichaFlete = /^S\//.test(fichaFleteRaw.trim())
     ? fichaFleteRaw
     : /^\d+(\.\d+)?$/.test(fichaFleteRaw.trim())
