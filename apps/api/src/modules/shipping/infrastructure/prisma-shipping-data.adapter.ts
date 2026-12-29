@@ -489,7 +489,7 @@ export class PrismaShippingDataAdapter implements ShippingDataPort {
          cost_pen, filename, document_url)
       VALUES (${row.guideNumber}, ${row.orderHint}, ${row.receiverDocument || null},
               ${row.receiverPhone || null}, ${row.receiverName || null},
-              ${row.costPen},
+              ${row.costPen}::numeric,
               ${row.filename},
               ${row.documentUrl})`;
   }

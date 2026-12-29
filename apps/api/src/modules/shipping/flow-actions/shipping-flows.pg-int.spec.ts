@@ -568,4 +568,79 @@ describe('Shipping & Sales end-to-end flows (real PostgreSQL 17)', () => {
       /!isBsaleVoided\s*&&\s*!isRecojo\s*&&\s*order\.documentTypeId\s*===\s*50\s*&&\s*canSwapOrReissue/,
     );
   });
+
+  it('Chain 7 (TK05-2040 / Olva staging numeric cast & sender RUC guard): stageOlvaLabel accepts string costPen in real Postgres NUMERIC(10,2) and ignores FUSE sender RUC/phone', async () => {
+    const { PrismaShippingDataAdapter } = await import(
+      '../infrastructure/prisma-shipping-data.adapter'
+    );
+    const { OlvaExtensionUseCase } = await import('../application/olva-extension.use-case');
+
+    const shippingData = new PrismaShippingDataAdapter(prisma);
+
+    // 1. Direct real-Postgres check for 42804: cost_pen is NUMERIC(10,2) while use-case passes "7.00"
+    await shippingData.stageOlvaLabel({
+      guideNumber: '3560730-26',
+      orderHint: 'TK05-IT-2040',
+      receiverDocument: '70000001',
+      receiverPhone: '911222333',
+      receiverName: 'Otro Cliente',
+      costPen: '7.00',
+      filename: 'rotulo-202600893861.pdf',
+      documentUrl: 'storage://shipping/test/rotulo-202600893861.pdf',
+    });
+
+    const stagedRows = await prisma.$queryRaw<Array<{ guide_number: string; cost_pen: string }>>`
+      SELECT guide_number, cost_pen::text
+        FROM olva_label_staging
+       WHERE guide_number = '3560730-26'
+    `;
+    expect(stagedRows).toHaveLength(1);
+    expect(stagedRows[0].cost_pen).toBe('7.00');
+
+    // 2. OlvaExtensionUseCase with FUSE sender RUC/phone in receiver fields must NOT misclassify as mismatch
+    const order = await seedOrder({
+      orderNumber: 'TK05-IT-2040',
+      salesId: 'BSALE-IT-22573',
+      source: 'BSALE',
+      channel: 'REDES',
+      documentTypeId: 45,
+      bsaleDocumentId: 22573,
+      bsaleSerialNumber: 'TK05-IT-2040',
+    });
+
+    const storageStub = {
+      savePdf: jest.fn(async () => ({
+        storageKey: 'it/rotulo-202600893861.pdf',
+        sha256: 'abc123',
+        sizeBytes: 12,
+      })),
+    };
+    const auditPortStub = { write: jest.fn(async () => undefined) };
+    const olvaExt = new OlvaExtensionUseCase(
+      shippingData,
+      auditPortStub as any,
+      storageStub as any,
+    );
+
+    const res = await olvaExt.attachGuide(
+      order.orderNumber,
+      {
+        guideNumber: '3560730-26',
+        costPen: 7,
+        pdfBase64: Buffer.from('%PDF-1.7 test').toString('base64'),
+        filename: 'rotulo-202600893861.pdf',
+        receiverDocument: '20611213388',
+        receiverPhone: '920593947',
+        receiverName: 'FUSE APPAREL S.A.C.',
+        pickupPin: '2912',
+        deliveryType: 'O',
+        officeId: '344',
+        officeName: 'TIENDA OLVA OMAR YALI - HYO',
+      },
+      actor,
+    );
+    expect(res.success).toBe(true);
+    expect(Boolean(res.staged)).toBe(false);
+    expect(res.guideNumber).toBe('3560730-26');
+  });
 });

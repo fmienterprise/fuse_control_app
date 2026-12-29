@@ -16,6 +16,9 @@ export interface RecipientMatchInput {
   receiverDocument: string;
   activePhone: string;
   activeDocument: string;
+  /** Optional sender identity (FUSE RUC/phone) so Olva payer payloads never cause false mismatches. */
+  senderPhone?: string;
+  senderDocument?: string;
 }
 
 export interface RecipientMatchResult {
@@ -25,19 +28,33 @@ export interface RecipientMatchResult {
 
 /**
  * Coincidencia del destinatario del carrito Olva contra el pedido ACTIVO en
- * FUSE. Longitudes cortas → se abstiene de juzgar (nunca un mismatch
- * inventado con datos insuficientes).
+ * FUSE. Longitudes cortas o datos del propio remitente (FUSE) → se abstiene
+ * de juzgar (nunca un mismatch inventado con datos insuficientes o del pagador).
  */
 export function evaluateRecipientMatch(input: RecipientMatchInput): RecipientMatchResult {
   const receiverPhone = digitsOnly(input.receiverPhone);
   const receiverDocument = digitsOnly(input.receiverDocument);
   const activePhone = digitsOnly(input.activePhone);
   const activeDocument = digitsOnly(input.activeDocument);
+  const senderPhone = digitsOnly(input.senderPhone);
+  const senderDocument = digitsOnly(input.senderDocument);
+
+  const isSenderPhone =
+    senderPhone.length >= 8 &&
+    receiverPhone.length >= 8 &&
+    phoneLast9(receiverPhone) === phoneLast9(senderPhone);
+  const isSenderDoc =
+    senderDocument.length >= 6 &&
+    receiverDocument.length >= 6 &&
+    receiverDocument === senderDocument;
+
   const phoneMismatch =
+    !isSenderPhone &&
     receiverPhone.length >= 8 &&
     activePhone.length >= 8 &&
     phoneLast9(receiverPhone) !== phoneLast9(activePhone);
   const docMismatch =
+    !isSenderDoc &&
     receiverDocument.length >= 6 &&
     activeDocument.length >= 6 &&
     receiverDocument !== activeDocument;

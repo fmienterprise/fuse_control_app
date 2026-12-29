@@ -45,4 +45,29 @@ describe('domain/label-routing — el rótulo Olva va al pedido que corresponde 
       }),
     ).toEqual({ phoneMismatch: false, docMismatch: false });
   });
+
+  it('ignora el RUC y teléfono del remitente (FUSE) cuando Olva los devuelve en data.person (incidente TK05-2040)', () => {
+    expect(
+      evaluateRecipientMatch({
+        receiverPhone: '920593947',
+        receiverDocument: '20611213388',
+        activePhone: '954183382',
+        activeDocument: '71876030',
+        senderPhone: '920593947',
+        senderDocument: '20611213388',
+      }),
+    ).toEqual({ phoneMismatch: false, docMismatch: false });
+
+    // Si es otro cliente distinto al remitente, sigue detectando el mismatch real
+    expect(
+      evaluateRecipientMatch({
+        receiverPhone: '911222333',
+        receiverDocument: '70000001',
+        activePhone: '954183382',
+        activeDocument: '71876030',
+        senderPhone: '920593947',
+        senderDocument: '20611213388',
+      }),
+    ).toEqual({ phoneMismatch: true, docMismatch: true });
+  });
 });

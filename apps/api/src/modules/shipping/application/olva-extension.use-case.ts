@@ -11,6 +11,7 @@ import {
   assertNoDataUri,
   buildShippingDocReference,
 } from '../../../shared/ports/document-storage.port';
+import { resolveSenderIdentity } from '../../../shared/config/fuse-sender-identity';
 import { evaluateRecipientMatch, digitsOnly, phoneLast9 } from '../domain/label-routing';
 import { TRACKING_STATUS_LABELS } from '../domain/tracking-status';
 import { SHIPPING_AUDIT_PORT, ShippingAuditPort } from './ports/shipping-audit.port';
@@ -134,11 +135,14 @@ export class OlvaExtensionUseCase {
     const receiverDocument = digitsOnly(body?.receiverDocument);
     const receiverName =
       typeof body?.receiverName === 'string' ? body.receiverName.trim() : '';
+    const { identity: senderIdentity } = resolveSenderIdentity();
     const { phoneMismatch, docMismatch } = evaluateRecipientMatch({
       receiverPhone,
       receiverDocument,
       activePhone: String((order as any).customer_phone ?? ''),
       activeDocument: String((order as any).customerDniRuc ?? ''),
+      senderPhone: senderIdentity?.phone || '920593947',
+      senderDocument: senderIdentity?.document || '20611213388',
     });
 
     let targetOrder: { id: string; orderNumber: string } = order;

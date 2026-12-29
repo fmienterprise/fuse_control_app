@@ -222,34 +222,50 @@
    * si el operador estaba registrando a otro cliente, el rótulo nunca se pega
    * en el pedido equivocado (y el PDF jamás se pierde).
    */
+  const FUSE_SENDER_RUC = '20611213388';
+  const FUSE_SENDER_PHONE_LAST9 = '920593947';
+
   function extractReceiver(json) {
     if (!json || typeof json !== 'object') return null;
     const inner = json.data && typeof json.data === 'object' ? json.data : json;
-    const person =
-      (inner.person && typeof inner.person === 'object' && inner.person) ||
-      (json.person && typeof json.person === 'object' && json.person) ||
-      (inner.destination && typeof inner.destination === 'object' && inner.destination.person) ||
-      null;
-    if (!person) return null;
+    const candidates = [
+      inner.destination && typeof inner.destination === 'object' ? inner.destination.person : null,
+      inner.receiver && typeof inner.receiver === 'object' ? inner.receiver : null,
+      inner.recipient && typeof inner.recipient === 'object' ? inner.recipient : null,
+      json.destination && typeof json.destination === 'object' ? json.destination.person : null,
+      inner.person && typeof inner.person === 'object' ? inner.person : null,
+      json.person && typeof json.person === 'object' ? json.person : null,
+    ];
 
-    const document = nonEmptyString(
-      person.document_number || person.documentNumber || person.document || person.dni || person.nro_documento,
-    );
-    const phone = nonEmptyString(
-      person.phone || person.phone_number || person.telefono || person.cell || person.celular,
-    );
-    const name =
-      nonEmptyString(
-        [
-          person.first_names || person.nombres,
-          person.last_name || person.last_names || person.apellido,
-        ]
-          .filter(Boolean)
-          .join(' '),
-      ) || nonEmptyString(person.name || person.fullName || person.full_name);
+    for (const person of candidates) {
+      if (!person) continue;
+      const document = nonEmptyString(
+        person.document_number || person.documentNumber || person.document || person.dni || person.nro_documento,
+      );
+      const phone = nonEmptyString(
+        person.phone || person.phone_number || person.telefono || person.cell || person.celular,
+      );
+      const docDigits = document.replace(/\D/g, '');
+      const phoneDigits = phone.replace(/\D/g, '');
+      if (
+        docDigits === FUSE_SENDER_RUC ||
+        (phoneDigits.length >= 9 && phoneDigits.slice(-9) === FUSE_SENDER_PHONE_LAST9)
+      ) {
+        continue;
+      }
+      const name =
+        nonEmptyString(
+          [
+            person.first_names || person.nombres,
+            person.last_name || person.last_names || person.apellido,
+          ]
+            .filter(Boolean)
+            .join(' '),
+        ) || nonEmptyString(person.name || person.fullName || person.full_name);
 
-    if (!document && !phone) return null;
-    return { document, phone, name };
+      if (document || phone) return { document, phone, name };
+    }
+    return null;
   }
 
   function extractGuideData(json, url) {
