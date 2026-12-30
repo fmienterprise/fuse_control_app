@@ -89,8 +89,16 @@ test('RT LN (documento 51) se trata como recojo y una venta BSale sin flujo no o
   // Un único predicado compartido decide recojo (49 y 51); nunca comparar 49 a mano.
   assert.match(source, /import \{[^}]*isOperationalPickup[^}]*isPickupDocumentType[^}]*\} from '@\/lib\/shipping\/sales-operational-status'/);
   assert.match(source, /const isRecojo = isOperationalPickup\(order\.documentTypeId, order\.deliveryMode\);/);
-  assert.doesNotMatch(source, /order\.documentTypeId === 49/);
   assert.doesNotMatch(source, /order\.documentTypeId !== 49/);
+
+  // 540dc33 — el literal con 49 SOLO puede existir UNA vez en page.tsx y
+  // únicamente en la línea de gate del CTA destructivo RT→Envío (mismo
+  // contrato que pinean naysha Chain 6, INV-008 y Chain 6 pg-int). Una
+  // segunda comparación ad-hoc con 49, una ocurrencia fuera de ese gate o un
+  // truco de espaciado (sin espacios alrededor de `===`) lo dejan en rojo;
+  // la clasificación de recojo sigue resolviéndose SOLO vía isOperationalPickup.
+  assert.equal((source.match(/order\.documentTypeId === 49/g) ?? []).length, 1);
+  assert.match(source, /!isBsaleVoided && isRecojo && order\.documentTypeId === 49 && canSwapOrReissue \? \(/);
 
   // Venta emitida directamente en BSale: sin flujo FUSE no hay acciones de envío.
   assert.match(source, /const isBsaleOnlyNoFlow = isBsaleNoFlowOrder\(order\);/);

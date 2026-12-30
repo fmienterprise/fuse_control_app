@@ -277,16 +277,20 @@ test('behavior: detail void branch wins over done and disables normal actions wh
   assert.match(directBsale, /Modificar pedido y emitir nuevo comprobante/);
 });
 
-test('behavior: active emitted and pre-emission detail controls preserve their distinct behavior', () => {
+test('behavior: active emitted orders do NOT offer conversion; pre-emission orders do', () => {
   const h = loadHarness();
+  // 540dc33: en una orden ACTIVA ya emitida (bsaleDocumentId presente,
+  // canSwapOrReissue=false) el CTA destructivo de conversión queda OCULTO;
+  // el pedido sigue listándose (Alistar pedido) pero no ofrece convertir.
   const activeEmitted = h.renderDetail({ order: makeOrder({ state: 'COMPLETED', errorCode: null }) });
   assert.match(activeEmitted, />Alistar pedido<\/button>/);
   assert.doesNotMatch(activeEmitted, /data-testid="btn-swap-or-reissue"/);
-  assert.match(activeEmitted, /data-testid="btn-convert-rt-to-shipping"/);
+  assert.doesNotMatch(activeEmitted, /data-testid="btn-convert-rt-to-shipping"/);
   const preEmission = h.renderDetail({
     order: makeOrder({ state: 'VALIDATED', errorCode: null, bsaleDocumentId: null, bsaleSerialNumber: null }),
   });
   assert.match(preEmission, /data-testid="btn-swap-or-reissue"/);
+  assert.match(preEmission, /data-testid="btn-convert-rt-to-shipping"/);
   assert.match(preEmission, /Modificar productos del pedido/);
   const activeShipping = h.renderDetail({
     order: makeOrder({
