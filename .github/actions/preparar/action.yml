@@ -1,0 +1,23 @@
+name: Preparar entorno
+description: Deja el proyecto listo para correr tests (Node 22 + pnpm + deps del workspace)
+runs:
+  using: composite
+  steps:
+    # pnpm antes que setup-node: el cache de setup-node necesita pnpm en PATH.
+    - uses: pnpm/action-setup@v4
+      with:
+        version: 11
+    - uses: actions/setup-node@v4
+      with:
+        node-version: 22
+        cache: pnpm
+    # Instala las deps del workspace (apps/web, apps/api, packages/*):
+    # jest, react, typescript… sin esto los tests del runner no arrancan.
+    - run: bash .adversarial/gate.sh instalar
+      shell: bash
+    # Los specs del API (jest) compilan AuthModule, que exige JWT_SECRET para
+    # arrancar. En CI no hay .env: se publica un valor de prueba SOLO para la
+    # suite (nunca se usa para firmar sesiones reales). Si el repo ya define la
+    # variable, se respeta la existente.
+    - run: echo "JWT_SECRET=${JWT_SECRET:-adversarial-ci-only-not-a-real-secret}" >> "$GITHUB_ENV"
+      shell: bash
