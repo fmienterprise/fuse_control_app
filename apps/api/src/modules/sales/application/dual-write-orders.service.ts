@@ -432,13 +432,44 @@ async function loadRowForWrite(db: TypedWriteDb, legacyId: string): Promise<Lega
   const runner: DualWriteDb = typeof db.$queryRaw === 'function'
     ? (db as unknown as DualWriteDb)
     : ({ $queryRaw: (s: TemplateStringsArray, ...v: unknown[]) => db.queryRaw!(s, ...v) } as unknown as DualWriteDb);
-  // `id` + `grossTotalPen` literales + `*`: la fila se lee con las columnas
-  // que EXISTAN en cada esquema (44 legadas hoy / 24 keep-list tras el DROP)
+  // T50 (R2.14): la relectura de ESCRITURA es un `SELECT … FOR UPDATE` —
+  // ver `loadLockingLegacyOrderRow`. La fila se lee con las columnas que
+  // EXISTAN en cada esquema (44 legadas hoy / 24 keep-list tras el DROP)
   // sin que la sentencia falle — un SELECT con columna inexistente abortaría
   // la transacción (42703) y rompería las escrituras dentro de `$transaction`.
   // Los hechos dropeados ausentes responden `undefined` → null en los
   // mappers §4.2 (que es exactamente su estado en un esquema post-DROP).
-  return loadLegacyOrderRow(runner, legacyId);
+  return loadLockingLegacyOrderRow(runner, legacyId);
+}
+
+/**
+ * T50 (R2.14) — relectura de escritura de `writeTypedState` con bloqueo
+ * pesimista: `SELECT … FOR UPDATE` sobre la fila legada del pedido.
+ *
+ * Por qué la fila LEGADA y no `orders`/`order_shipments`: toda escritura
+ * tipada pasa por esta relectura ANTES de tocar el modelo tipado, así que
+ * la fila legada del pedido actúa como mutex por pedido — dentro de una
+ * transacción el bloqueo se retiene hasta el commit y serializa el
+ * read-modify-write completo (findUnique → merge §4.2 → update/upsert) entre
+ * el poller BSale y las acciones de usuario: el segundo lee el estado ya
+ * commiteado en lugar de pisarlo (lost update). Además el orden de bloqueo
+ * es SIEMPRE legado → tipado (los pares R2.11/R2.12 y las rutas de flujo
+ * primero tocan `orders_journal`), por lo que no puede haber deadlocks.
+ *
+ * Sin transacción (cliente raíz en autocommit) el bloqueo se libera al
+ * terminar el statement: degrada al comportamiento previo, sin daño — los
+ * call sites que necesitan atomicidad abren `$transaction` (R2.11/R2.12,
+ * flujos con `runWithTransactionalAudit`).
+ */
+async function loadLockingLegacyOrderRow(
+  db: DualWriteDb,
+  legacyId: string,
+): Promise<LegacyOrderRow | null> {
+  const head = 'SELECT id, "grossTotalPen", * FROM orders_journal WHERE id = ';
+  const tail = '::uuid FOR UPDATE';
+  const strings = Object.assign([head, tail], { raw: [head, tail] }) as unknown as TemplateStringsArray;
+  const rows = (await db.$queryRaw(strings, legacyId)) as LegacyOrderRow[];
+  return rows?.[0] ?? null;
 }
 
 /** quote §4.1: el bloque legado manda; `choiceSource` (solo tipado) se

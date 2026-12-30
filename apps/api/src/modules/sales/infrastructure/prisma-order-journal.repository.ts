@@ -340,47 +340,70 @@ export class PrismaOrderJournalRepository
       customerCarrierHint?: string | null;
     },
   ): Promise<void> {
-    // keep-list: `customer_phone` sigue escribiéndose en `orders_journal`
-    // (no se dropea) con el MISMO COALESCE de siempre.
-    await this.prisma.$executeRaw`
-      UPDATE orders_journal
-         SET customer_phone = COALESCE(customer_phone, ${contact.customerPhone ?? null})
-       WHERE id = ${orderId}::uuid
-    `;
-    // §4.2: dirección/distrito/hint tipados con la MISMA semántica
-    // COALESCE («solo se rellena lo vacío») evaluada sobre la fila TIPADA
-    // viva — la verdad del modelo desde la Fase 4 (en pre-cambio ambas
-    // coincidían por paridad).
-    const typed = await this.loadTypedContactBlocks(orderId);
-    const destination: Record<string, unknown> = { ...(typed.destination ?? {}) };
-    if (contact.customerAddress && destination.address == null) {
-      destination.address = emptyToNull(contact.customerAddress);
-    }
-    if (contact.customerDistrict && destination.district == null) {
-      destination.district = emptyToNull(contact.customerDistrict);
-    }
-    const quote: Record<string, unknown> = { ...(typed.quote ?? {}) };
-    if (contact.customerCarrierHint && quote.carrierHint == null) {
-      quote.carrierHint = emptyToNull(contact.customerCarrierHint);
-    }
-    await writeTypedState(this.prisma, orderId, {
-      groups: ['destination', 'quote'],
-      values: { destination, quote },
+    // T50 (R2.12): read-modify-write de los bloques JSONB tipados
+    // destination/quote — la lectura de los bloques AMBAS escrituras (pisón
+    // legado + espejo tipado) corren dentro de UNA $transaction y los
+    // bloques se leen desde el handle del tx: el poller BSale y una edición
+    // de operador no pueden leer el mismo bloque y pisarse (lost update).
+    await this.runInTransaction(async (db) => {
+      // keep-list: `customer_phone` sigue escribiéndose en `orders_journal`
+      // (no se dropea) con el MISMO COALESCE de siempre.
+      await db.$executeRaw`
+        UPDATE orders_journal
+           SET customer_phone = COALESCE(customer_phone, ${contact.customerPhone ?? null})
+         WHERE id = ${orderId}::uuid
+      `;
+      // §4.2: dirección/distrito/hint tipados con la MISMA semántica
+      // COALESCE («solo se rellena lo vacío») evaluada sobre la fila TIPADA
+      // viva — la verdad del modelo desde la Fase 4 (en pre-cambio ambas
+      // coincidían por paridad).
+      const typed = await this.loadTypedContactBlocks(db, orderId);
+      const destination: Record<string, unknown> = { ...(typed.destination ?? {}) };
+      if (contact.customerAddress && destination.address == null) {
+        destination.address = emptyToNull(contact.customerAddress);
+      }
+      if (contact.customerDistrict && destination.district == null) {
+        destination.district = emptyToNull(contact.customerDistrict);
+      }
+      const quote: Record<string, unknown> = { ...(typed.quote ?? {}) };
+      if (contact.customerCarrierHint && quote.carrierHint == null) {
+        quote.carrierHint = emptyToNull(contact.customerCarrierHint);
+      }
+      await writeTypedState(db, orderId, {
+        groups: ['destination', 'quote'],
+        values: { destination, quote },
+      });
     });
   }
 
+  /**
+   * T50 (R2.12) — ejecuta `fn` dentro de UNA `$transaction` cuando el
+   * cliente la ofrece (forma callback T46, siempre en producción). Dobles
+   * de test / entornos sin `$transaction`: ejecución directa (el mismo
+   * comportamiento de siempre).
+   */
+  private async runInTransaction<T>(fn: (db: any) => Promise<T>): Promise<T> {
+    if (typeof (this.prisma as any)?.$transaction === 'function') {
+      return (this.prisma as any).$transaction((tx: any) => fn(tx));
+    }
+    return fn(this.prisma);
+  }
+
   /** Bloques tipados vivos (destination/quote) para resolver COALESCE. */
-  private async loadTypedContactBlocks(orderId: string): Promise<{
+  private async loadTypedContactBlocks(
+    db: any,
+    orderId: string,
+  ): Promise<{
     destination: any;
     quote: any;
   }> {
     try {
-      const journal = await this.prisma.orderJournal.findFirst({
+      const journal = await db.orderJournal.findFirst({
         where: { id: orderId },
         select: { salesId: true },
       });
       if (!journal) return { destination: null, quote: null };
-      const typed = await this.prisma.order.findUnique({
+      const typed = await db.order.findUnique({
         where: { salesId: journal.salesId },
         select: { shipment: { select: { destination: true, quote: true } } },
       });
