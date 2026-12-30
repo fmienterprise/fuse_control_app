@@ -70,18 +70,23 @@ describe('GetSalesOrdersUseCase — ventana acotada y conteo filtrado (T41 / R2.
     expect(count.mock.calls[4][0]).toEqual({ where: { state: 'REVIEW_REQUIRED' } });
   });
 
-  it('contrato de respuesta intacto: {metrics, items} con las 5 claves de métricas', async () => {
+  it('contrato de respuesta intacto: {metrics, items} con las 5 claves originales + las 2 aditivas aprobadas (T42)', async () => {
     const { uc } = build([makeRow()]);
 
     const res = await uc.execute({ state: 'RECEIVED' });
 
     expect(Object.keys(res)).toEqual(['metrics', 'items']);
-    expect(Object.keys(res.metrics)).toEqual([
-      'total',
-      'received',
+    // Contrato aprobado: las 5 claves originales byte-compatibles + los 2
+    // campos ADITIVOS shippingCount/pickupCount (KPIs de modalidad globales,
+    // aprobados en la revisión de T42 — aditivos, no rompen consumidores).
+    expect(Object.keys(res.metrics).sort()).toEqual([
       'completed',
+      'pickupCount',
+      'received',
       'reconciling',
       'reviewReq',
+      'shippingCount',
+      'total',
     ]);
     expect(res.items).toHaveLength(1);
     expect(res.items[0]).toEqual(
@@ -99,8 +104,11 @@ describe('GetSalesOrdersUseCase — ventana acotada y conteo filtrado (T41 / R2.
 
     expect(res.items).toHaveLength(1);
     expect(res.items[0].id).toBe('o-2');
+  });
+});
 
-* T42 (corrección del padre) — `metrics` de GET /sales/orders gana dos campos
+/**
+ * T42 (corrección del padre) — `metrics` de GET /sales/orders gana dos campos
  * AGREGATIVOS `shippingCount`/`pickupCount`: los KPIs de modalidad del
  * overview deben seguir siendo GLOBALES y correctos (con la página acotada a
  * 8 filas ya no podían derivarse del payload). La clasificación es un espejo

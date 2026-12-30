@@ -253,6 +253,10 @@ const [rawItems, total, received, completed, reconciling, reviewReq, deliveryMod
               .catch(() => [])
           : Promise.resolve([]),
       ]);
+    const shippingOverrideModes = new Set([
+      'shipping_override',
+      'home_delivery',
+      'courier_branch',
     ]);
     const deliveryModeBySalesId = new Map<string, string>();
     for (const row of deliveryModeRows ?? []) {
