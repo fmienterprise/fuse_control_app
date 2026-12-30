@@ -6,6 +6,8 @@ import { JwtAuthGuard } from '../../auth/infrastructure/guards/jwt-auth.guard';
 import { RolesGuard } from '../../auth/infrastructure/guards/roles.guard';
 import { ROLES_KEY } from '../../auth/infrastructure/decorators/roles.decorator';
 import { JWT_TOKEN_PORT } from '../../auth/domain/ports/jwt-token.port';
+import { USER_REPOSITORY_PORT } from '../../auth/domain/ports/user-repository.port';
+import { UserEntity } from '../../auth/domain/entities/user.entity';
 import { ShalomLoginProxyController } from './shalom-login-proxy.controller';
 import { ShalomLoginProxyService } from './shalom-login-proxy.service';
 
@@ -200,16 +202,29 @@ describe('ShalomLoginProxyController — control de roles (R2.2)', () => {
   const SHIPPING_ROLES = [UserRole.OWNER, UserRole.SUPER_ADMIN, UserRole.OPERATOR];
 
   /** Verificador JWT falso: el asunto del token es el payload decodificado. */
+  /** Rol del último token decodificado: el mock de usuarios lo refleja. */
+  let lastRole = UserRole.OWNER;
   const fakePort = {
     generateToken: async () => '',
-    verifyToken: async (token: string) =>
-      JSON.parse(Buffer.from(token, 'base64url').toString('utf8')) as AuthUser,
+    verifyToken: async (token: string) => {
+      const user = JSON.parse(Buffer.from(token, 'base64url').toString('utf8')) as AuthUser;
+      lastRole = user.role;
+      return user;
+    },
+  };
+  const fakeUserRepo = {
+    findById: async (id: string) =>
+      new UserEntity(id, 'a@b.c', 'Test', 'hash', lastRole, null, 0, null, true, new Date()),
+    findByEmail: async () => null,
+    incrementFailedAttempts: async () => 0,
+    resetFailedAttempts: async () => {},
+    lockUser: async () => {},
   };
 
   const authorizationFor = (role: string) =>
     'Bearer ' +
     Buffer.from(
-      JSON.stringify({ id: 'u1', email: 'a@b.c', fullName: 'Test', role }),
+      JSON.stringify({ id: `u-${role}`, email: 'a@b.c', fullName: 'Test', role }),
     ).toString('base64url');
 
   interface RoleRoute {
@@ -277,6 +292,7 @@ describe('ShalomLoginProxyController — control de roles (R2.2)', () => {
       providers: [
         { provide: ShalomLoginProxyService, useValue: service },
         { provide: JWT_TOKEN_PORT, useValue: fakePort },
+        { provide: USER_REPOSITORY_PORT, useValue: fakeUserRepo },
         JwtAuthGuard,
         RolesGuard,
       ],
