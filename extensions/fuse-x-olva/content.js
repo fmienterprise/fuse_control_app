@@ -659,6 +659,11 @@
 
   window.addEventListener('message', (event) => {
     if (event.source !== window) return;
+    // R2.27 — solo la página del portal Olva puede hablar con el puente:
+    // sin este check, cualquier script del portal podía forjar un mensaje
+    // FUSE_OLVA_BRIDGE (GUIDE_DATA/PIN_DATA/…) y hacer adjuntar una guía/PDF
+    // arbitraria a un pedido.
+    if (event.origin !== 'https://registrodeenvios.olvacourier.com') return;
     const msg = event.data;
     if (!msg || msg.source !== BRIDGE_SOURCE || !msg.payload) return;
 

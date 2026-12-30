@@ -5,7 +5,11 @@ import * as cookieParser from 'cookie-parser';
 import { isAllowedCorsOrigin, resolveCorsPolicy } from './shared/config/cors-origins';
 
 async function bootstrap() {
-  const app = await NestFactory.create(AppModule);
+  // R2.8 — rawBody: true hace que Express entregue los bytes EXACTOS del
+  // webhook en req.rawBody; sin esto la firma HMAC se verifica sobre una
+  // re-serialización de req.body y cualquier diferencia de bytes rechaza
+  // en silencio un pedido YA PAGADO (webhooks.controller.ts).
+  const app = await NestFactory.create(AppModule, { rawBody: true });
 
   const expressApp = app.getHttpAdapter().getInstance();
   expressApp.set('trust proxy', 1);
