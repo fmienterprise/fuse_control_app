@@ -9,9 +9,10 @@
  * respuesta siguen idénticos).
  *
  * La forma del puerto replica el subconjunto Prisma que el controlador usaba
- * directamente (incluido el runner de transacciones con arreglo de
- * operaciones), pero sin importar `@prisma/client`: cada tipo es propio de la
- * aplicación y el adaptador es el único sitio que traduce al ORM.
+ * directamente (incluido el runner de transacciones: arreglo de operaciones
+ * Y callback con handle, las dos formas que soporta el ORM), pero sin importar
+ * `@prisma/client`: cada tipo es propio de la aplicación y el adaptador es el
+ * único sitio que traduce al ORM.
  */
 
 /** Token de inyección del puerto en `sales.module.ts`. */
@@ -119,6 +120,27 @@ export interface SalesAuditLogStore {
 }
 
 /**
+ * Handle de una transacción interactiva (T46): las MISMAS tiendas del
+ * puerto, pero atadas al `tx` en curso. El adaptador es el único sitio que
+ * lo traduce al handle de transacción del ORM; los casos de uso lo usan
+ * para ejecutar escrituras relacionadas (estado + espejo tipado +
+ * auditoría) de forma atómica en UNA sola transacción.
+ */
+export interface SalesTransactionClient {
+  orderJournal: SalesOrderJournalStore;
+  order: SalesOrderStore;
+  orderShipment: SalesOrderShipmentStore;
+  orderLine: SalesOrderLineStore;
+  orderObservation: SalesOrderObservationStore;
+  variantMapping: SalesVariantMappingStore;
+  auditLog: SalesAuditLogStore;
+  /** SQL crudo dentro de la transacción (espejo tipado lo relee aquí). */
+  $queryRaw<T = any>(strings: TemplateStringsArray, ...values: unknown[]): Promise<T>;
+  /** UPDATE/DELETE crudo dentro de la transacción. */
+  $executeRaw(strings: TemplateStringsArray, ...values: unknown[]): Promise<number>;
+}
+
+/**
  * Puerto de datos completo de las rutas de `sales`. El adaptador traduce
  * exactamente estas llamadas a `PrismaService`; los dobles de test las
  * implementan con la misma forma que los mocks históricos del controlador.
@@ -139,4 +161,12 @@ export interface SalesDataPort {
   $executeRaw(strings: TemplateStringsArray, ...values: unknown[]): Promise<number>;
   /** Transacción con arreglo de operaciones (mismo contrato que el ORM). */
   $transaction<T = any>(ops: Array<PromiseLike<T>>): Promise<T[]>;
+  /**
+   * Transacción interactiva con callback (T46): el callback recibe el
+   * handle de la transacción en curso y TODO lo que ejecute dentro —
+   * escrituras de estado, espejo tipado y auditoría — se commitea (o
+   * revierte) atómicamente. La forma de arreglo se mantiene intacta para
+   * los llamadores existentes.
+   */
+  $transaction<R>(fn: (tx: SalesTransactionClient) => Promise<R>): Promise<R>;
 }

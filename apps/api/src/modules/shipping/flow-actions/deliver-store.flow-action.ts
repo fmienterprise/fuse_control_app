@@ -1,7 +1,7 @@
 import { BadRequestException, Inject, Injectable, Logger, Optional } from '@nestjs/common';
 import { AuthUser } from '@fuse/shared-types';
 import { PrismaService } from '../../../shared/infrastructure/prisma.service';
-import { AuditLogWriter } from '../../../shared/infrastructure/audit-log.writer';
+import { AuditEntry, AuditLogWriter } from '../../../shared/infrastructure/audit-log.writer';
 import { ERP_PORT, IErpPort } from '../../../shared/ports/erp.port';
 import { isOperationalPickup } from '../../../shared/utils/bsale-document-type';
 import {
@@ -10,6 +10,7 @@ import {
   SALES_FLOW_STATES,
 } from './sales-flow-persistence';
 import { writeTypedState } from '../../sales/application/dual-write-orders.service';
+import { runWithTransactionalAudit, loadFullFlowOrder } from './flow-audit-snapshot';
 import { reflectToBsale } from './bsale-reflection';
 
 /** Cuerpo de POST /api/sales/orders/:orderId/deliver-store (HU-008/HU-011). */
@@ -53,6 +54,31 @@ export class DeliverStoreFlowAction {
   ): Promise<DeliverStoreResult> {
     const order = await loadSalesFlowOrder(this.prisma, orderId);
 
+    // T47 (S1) — defensa en backend (patrón emit-guide): una entrega en
+    // mostrador ya registrada (DELIVERED_STORE) o un pedido con despacho
+    // (DISPATCHED / correlativo DC01) JAMÁS se vuelve a entregar: 400
+    // honesto ANTES de reescribir el estado y ANTES de duplicar el comentario
+    // en BSale («una entrega en tienda nunca duplica el comentario/estado»).
+    const flow = await loadFullFlowOrder(this.prisma, order.id);
+    if (
+      flow.shipping_flow_state === 'DISPATCHED' ||
+      flow.shipping_flow_state === 'DELIVERED_STORE' ||
+      Boolean(flow.shipping_dispatch_serial)
+    ) {
+      const closedFor = [
+        flow.shipping_flow_state ? `flujo ${flow.shipping_flow_state}` : null,
+        flow.shipping_dispatch_serial
+          ? `despacho BSale ${flow.shipping_dispatch_serial}`
+          : null,
+      ]
+        .filter(Boolean)
+        .join(' · ');
+      throw new BadRequestException(
+        `ORDER_ALREADY_DISPATCHED: el pedido ${order.orderNumber} ya está cerrado para la entrega en mostrador (${closedFor}). ` +
+          'La entrega ya registrada no se duplica; para corregirla usa el flujo de reversa.',
+      );
+    }
+
     if (!isOperationalPickup(order.documentTypeId, order.delivery_mode)) {
       throw new BadRequestException(
         `${order.orderNumber} no es recojo en tienda (documento RT 49/51 ni cambiado a Recojo en tienda): la entrega en mostrador aplica solo a recojos.`,
@@ -72,25 +98,37 @@ export class DeliverStoreFlowAction {
       );
     }
 
-    // Solo el hecho de flujo — jamás `state` (fiscal, terminal). Escritura
-    // 100% tipada: `shipping_flow_state` es columna dropeada del contract
-    // (§4.2) y ya no se escribe en `orders_journal`.
-    await writeTypedState(this.prisma, orderId, {
-      groups: ['flowState'],
-      values: { flowState: SALES_FLOW_STATES.DELIVERED_STORE },
-    });
-
-    await this.audit.write({
-      userId: user?.id ?? null,
-      actorRole: user?.role || 'Sistema',
-      actionCode: 'ORDER_DELIVERED_STORE',
-      targetRef: order.id,
-      payloadDiff: {
-        dniVerified: true,
-        confirmed: true,
-        text: 'Entregado en mostrador — DNI físico verificado',
+    // T40 (R2.17): el hecho de flujo y su auditoría viajan en la MISMA
+    // transacción (patrón revert-flow `runWithTransactionalAudit`) — un
+    // corte entre ambos ya no puede dejar DELIVERED_STORE sin su auditoría.
+    await runWithTransactionalAudit(
+      this.prisma,
+      // Fallback sin $transaction (dobles unitarios): conserva el userId
+      // literal de sesión; la ruta transaccional normaliza al cast ::uuid.
+      {
+        write: (entry: AuditEntry) =>
+          this.audit.write({ ...entry, userId: user?.id ?? null }),
+      } as unknown as AuditLogWriter,
+      {
+        user,
+        actionCode: 'ORDER_DELIVERED_STORE',
+        targetRef: order.id,
+        payloadDiff: {
+          dniVerified: true,
+          confirmed: true,
+          text: 'Entregado en mostrador — DNI físico verificado',
+        },
       },
-    });
+      async (tx) => {
+        // Solo el hecho de flujo — jamás `state` (fiscal, terminal). Escritura
+        // 100% tipada: `shipping_flow_state` es columna dropeada del contract
+        // (§4.2) y ya no se escribe en `orders_journal`.
+        await writeTypedState(tx, orderId, {
+          groups: ['flowState'],
+          values: { flowState: SALES_FLOW_STATES.DELIVERED_STORE },
+        });
+      },
+    );
 
     const guide = order.shipping_guide_number?.trim();
     const comment = `ENTREGADO ${formatFechaEs()} — Guía ${guide || 'sin guía'}`;

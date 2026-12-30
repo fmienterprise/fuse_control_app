@@ -105,106 +105,116 @@ export class ConvertSalesOrderToShippingUseCase {
       nextSalesId = rotateSalesId(oldSalesId);
     }
 
-    const ops: any[] = [];
-    const hasShippingLine =
-      Array.isArray(order.lines) && order.lines.some((l: any) => l.isShippingService === true);
+    // T46 (S1, R2.13): UNA sola transacción para el cambio de estado, el
+    // espejo tipado y la auditoría — un corte entre ellos ya no puede dejar
+    // `orders`/`order_shipments` desincronizados ni la conversión sin su fila
+    // de auditoría (antes: espejo y auditoría ejecutados tras el commit).
+    return this.data.$transaction(async (tx) => {
+      const ops: any[] = [];
+      const hasShippingLine =
+        Array.isArray(order.lines) && order.lines.some((l: any) => l.isShippingService === true);
 
-    if (hasPositiveShipping && shippingAmountPen !== null && !hasShippingLine) {
-      const netUnitValue = Number((shippingAmountPen / 1.18).toFixed(12));
+      if (hasPositiveShipping && shippingAmountPen !== null && !hasShippingLine) {
+        const netUnitValue = Number((shippingAmountPen / 1.18).toFixed(12));
+        ops.push(
+          tx.orderLine.create({
+            data: {
+              orderJournalId: order.id,
+              shopifyVariantId: 'shipping-rt-conversion',
+              bsaleVariantId: shippingVariantId,
+              quantity: 1,
+              shopifyUnitPricePen: shippingAmountPen,
+              allocatedDiscountPen: 0,
+              bsaleNetUnitValue: netUnitValue,
+              bsaleDiscountPercent: 0,
+              isShippingService: true,
+            },
+          }),
+        );
+      }
+
+      // Simétrico a convertToPickup: si se agrega flete, el total del pedido debe
+      // subir para que la emisión represente exactamente el monto cobrado.
+      const addedShippingAmountPen =
+        hasPositiveShipping && shippingAmountPen !== null && !hasShippingLine
+          ? Number(shippingAmountPen.toFixed(2))
+          : 0;
+      const nextGrossTotalPen = addShippingToGross(order.grossTotalPen, addedShippingAmountPen);
+
+      const shippingNote =
+        addedShippingAmountPen > 0
+          ? ` · Flete agregado: S/ ${addedShippingAmountPen.toFixed(2)}`
+          : '';
+
+      const obsText = `Cambio de RT a Envío (${shippingCarrier || 'courier'}) — ${
+        previousDocId ? `reemplaza doc BSale ${bsaleDocRef(order, previousDocId)} anulado · ` : ''
+      }Dirección: ${trimmedAddress} · Motivo: ${trimmedReason}${shippingNote}`;
+
       ops.push(
-        this.data.orderLine.create({
+        tx.orderObservation.create({
           data: {
-            orderJournalId: order.id,
-            shopifyVariantId: 'shipping-rt-conversion',
-            bsaleVariantId: shippingVariantId,
-            quantity: 1,
-            shopifyUnitPricePen: shippingAmountPen,
-            allocatedDiscountPen: 0,
-            bsaleNetUnitValue: netUnitValue,
-            bsaleDiscountPercent: 0,
-            isShippingService: true,
+            orderId: order.id,
+            authorName: actorName,
+            authorRole: actorRole,
+            kind: 'OTRO',
+            text: obsText,
           },
         }),
       );
-    }
 
-    // Simétrico a convertToPickup: si se agrega flete, el total del pedido debe
-    // subir para que la emisión represente exactamente el monto cobrado.
-    const addedShippingAmountPen =
-      hasPositiveShipping && shippingAmountPen !== null && !hasShippingLine
-        ? Number(shippingAmountPen.toFixed(2))
-        : 0;
-    const nextGrossTotalPen = addShippingToGross(order.grossTotalPen, addedShippingAmountPen);
+      const updateData: Record<string, any> = {
+        documentTypeId: 50,
+        ...(hasPositiveShipping ? { shippingServiceVariantId: shippingVariantId } : {}),
+        ...(nextGrossTotalPen !== undefined ? { grossTotalPen: nextGrossTotalPen } : {}),
+        ...(previousDocId
+          ? {
+              salesId: nextSalesId,
+              bsaleDocumentId: null,
+              bsaleSerialNumber: null,
+              state: OrderState.VALIDATED,
+              errorCode: null,
+            }
+          : {}),
+        reviewContext: {
+          resolution: 'convert_rt_to_shipping',
+          voidedBsaleDocumentId: previousDocId,
+          bsaleVoid: voidOutcome.info,
+          shippingCarrier,
+          shippingAddress: trimmedAddress,
+          shippingDistrict: trimmedDistrict,
+          shippingProvince: trimmedProvince,
+          shippingAmountPen,
+          addedShippingAmountPen,
+          reason: trimmedReason,
+          resolvedBy: actorName,
+          resolvedAt,
+        } as any,
+      };
 
-    const shippingNote =
-      addedShippingAmountPen > 0
-        ? ` · Flete agregado: S/ ${addedShippingAmountPen.toFixed(2)}`
-        : '';
+      ops.push(
+        tx.orderJournal.update({
+          where: { id: order.id },
+          data: updateData,
+        }),
+      );
 
-    const obsText = `Cambio de RT a Envío (${shippingCarrier || 'courier'}) — ${
-      previousDocId ? `reemplaza doc BSale ${bsaleDocRef(order, previousDocId)} anulado · ` : ''
-    }Dirección: ${trimmedAddress} · Motivo: ${trimmedReason}${shippingNote}`;
+      // Mismo orden que la forma de arreglo: operaciones en secuencia.
+      const results: any[] = [];
+      for (const op of ops) results.push(await op);
+      const updated = results[results.length - 1];
 
-    ops.push(
-      this.data.orderObservation.create({
-        data: {
-          orderId: order.id,
-          authorName: actorName,
-          authorRole: actorRole,
-          kind: 'OTRO',
-          text: obsText,
-        },
-      }),
-    );
-
-    const updateData: Record<string, any> = {
-      documentTypeId: 50,
-      ...(hasPositiveShipping ? { shippingServiceVariantId: shippingVariantId } : {}),
-      ...(nextGrossTotalPen !== undefined ? { grossTotalPen: nextGrossTotalPen } : {}),
-      ...(previousDocId
-        ? {
-            salesId: nextSalesId,
-            bsaleDocumentId: null,
-            bsaleSerialNumber: null,
-            state: OrderState.VALIDATED,
-            errorCode: null,
-          }
-        : {}),
-      reviewContext: {
-        resolution: 'convert_rt_to_shipping',
-        voidedBsaleDocumentId: previousDocId,
-        bsaleVoid: voidOutcome.info,
-        shippingCarrier,
-        shippingAddress: trimmedAddress,
-        shippingDistrict: trimmedDistrict,
-        shippingProvince: trimmedProvince,
-        shippingAmountPen,
-        addedShippingAmountPen,
-        reason: trimmedReason,
-        resolvedBy: actorName,
-        resolvedAt,
-      } as any,
-    };
-
-    ops.push(
-      this.data.orderJournal.update({
-        where: { id: order.id },
-        data: updateData,
-      }),
-    );
-
-    const results = await this.data.$transaction(ops);
-    const updated = results[results.length - 1];
-
-    try {
-      if (typeof (this.data as any).$executeRaw === 'function') {
+      if (typeof (tx as any).$executeRaw === 'function') {
         // Escritura 100% tipada (§4.2): dirección/distrito/provincia →
         // `destination` y courier → `carrier` del satélite; las columnas
         // dropeadas (`customer_address`/`customer_district`/
         // `customer_province`/`shipping_carrier`) ya no se escriben en
         // `orders_journal`. Los campos no provistos conservan el valor vivo
         // (mismo resultado que el COALESCE/CASE del legado de antes).
-        await writeTypedState(this.data as unknown as TypedWriteDb, order.id, {
+        // T40 (R2.10): el fallo del espejo SE SUPERFICA al llamador (antes:
+        // try/catch best-effort que dejaba `destination`/`carrier` viejos en
+        // silencio para siempre). T46 (S1): además corre DENTRO de esta
+        // transacción — el espejo se revierte junto al cambio de estado.
+        await writeTypedState(tx as unknown as TypedWriteDb, order.id, {
           groups: ['destination', 'carrier'],
           values: {
             ...(shippingCarrier ? { carrier: shippingCarrier } : {}),
@@ -216,12 +226,11 @@ export class ConvertSalesOrderToShippingUseCase {
           },
         });
       }
-    } catch {
-      // Columnas de envío opcionales
-    }
 
-    try {
-      await this.data.auditLog.create({
+      // T46 (S1): auditoría atómica (patrón runWithTransactionalAudit de las
+      // acciones de flujo): una conversión ya no puede terminar commiteada
+      // SIN su fila de auditoría (antes: try/catch best-effort post-commit).
+      await tx.auditLog.create({
         data: {
           userId: user?.id ?? null,
           actorRole,
@@ -250,10 +259,8 @@ export class ConvertSalesOrderToShippingUseCase {
           ipAddress: reqIp || '127.0.0.1',
         },
       });
-    } catch {
-      // Auditoría best-effort
-    }
 
-    return updated;
+      return updated;
+    });
   }
 }

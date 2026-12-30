@@ -315,3 +315,77 @@ describe('DispatchFlowAction — T22 failure surfacing and retry', () => {
     expect(prisma.orderShipment.upsert).not.toHaveBeenCalled();
   });
 });
+
+/**
+ * T47 (S1) — guard de estado (patrón emit-guide): un pedido ya despachado
+ * (DISPATCHED / DELIVERED_STORE) o con correlativo de despacho BSale (DC01)
+ * JAMÁS vuelve a despacharse por API: 400 ORDER_ALREADY_DISPATCHED ANTES de
+ * `erp.createDocumentShipping` — «un mismo pedido nunca se despacha/emite
+ * dos veces» (sin segundo DC01 real en BSale).
+ */
+describe('DispatchFlowAction — T47: nunca un segundo despacho/DC01 (ORDER_ALREADY_DISPATCHED)', () => {
+  const runDispatch = async (order: Record<string, any>, extra: Record<string, any> = {}) => {
+    const { prisma, executedSql, state } = makePrisma(order, extra);
+    const audit: any = { write: jest.fn().mockResolvedValue({}) };
+    const erp: any = {
+      addDocumentComment: jest.fn().mockResolvedValue(undefined),
+      createDocumentShipping: jest.fn().mockResolvedValue({
+        shippingId: 4242,
+        guideNumber: 5158,
+        guideSerial: 'DC01-DUP',
+      }),
+    };
+    const action = new DispatchFlowAction(prisma, audit, erp);
+    const outcome = await action
+      .execute('uuid-#1744', { responsibleName: 'Fernando' }, user)
+      .catch((e) => e);
+    return { prisma, audit, erp, state, executedSql, outcome };
+  };
+
+  const closedCases: Array<[string, Record<string, any>, Record<string, any>]> = [
+    ['DISPATCHED', makeOrder({ shipping_flow_state: 'DISPATCHED' }), {}],
+    ['DELIVERED_STORE', makeOrder({ shipping_flow_state: 'DELIVERED_STORE' }), {}],
+    [
+      'PREPARED con DC01',
+      makeOrder({ shipping_flow_state: 'PREPARED' }),
+      { shipping_dispatch_serial: 'DC01-5251' },
+    ],
+  ];
+
+  for (const [label, order, extra] of closedCases) {
+    it(`T47: re-despacho sobre pedido ${label} → 400 sin un segundo DC01 en BSale`, async () => {
+      const { prisma, audit, erp, state, executedSql, outcome } = await runDispatch(
+        order,
+        extra,
+      );
+      const originalFlowState = order.shipping_flow_state;
+      const originalSerial = extra.shipping_dispatch_serial ?? null;
+
+      // Reproducción T47 (RED): hoy el re-despacho SÍ llega a la ERP (segundo
+      // DC01 real) y SÍ reescribe el estado — el guard debe dejar todo en cero.
+      expect({
+        rejected: outcome instanceof BadRequestException,
+        messageHasCode: String((outcome as any)?.message ?? '').includes(
+          'ORDER_ALREADY_DISPATCHED',
+        ),
+        erpShippingCalls: erp.createDocumentShipping.mock.calls.length,
+        erpCommentCalls: erp.addDocumentComment.mock.calls.length,
+        stateWrites:
+          prisma.orderShipment.upsert.mock.calls.length +
+          prisma.orderShipment.update.mock.calls.length,
+        auditWrites: audit.write.mock.calls.length,
+        legacyWrites: executedSql.length,
+      }).toEqual({
+        rejected: true,
+        messageHasCode: true,
+        erpShippingCalls: 0,
+        erpCommentCalls: 0,
+        stateWrites: 0,
+        auditWrites: 0,
+        legacyWrites: 0,
+      });
+      expect(state.shipping_flow_state).toBe(originalFlowState);
+      expect(state.shipping_dispatch_serial).toBe(originalSerial);
+    });
+  }
+});

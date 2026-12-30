@@ -13,6 +13,7 @@ describe('SalesBsalePollingScheduler (T9c — S5 multi-canal)', () => {
     BSALE_POLL_OFFICE_ID: process.env.BSALE_POLL_OFFICE_ID,
     BSALE_POLL_DOCUMENT_TYPE_IDS: process.env.BSALE_POLL_DOCUMENT_TYPE_IDS,
     BSALE_POLL_MIN_DATE: process.env.BSALE_POLL_MIN_DATE,
+    BSALE_VOID_SWEEP_BATCH: process.env.BSALE_VOID_SWEEP_BATCH,
   };
 
   beforeEach(() => {
@@ -20,6 +21,7 @@ describe('SalesBsalePollingScheduler (T9c — S5 multi-canal)', () => {
     delete process.env.BSALE_POLL_OFFICE_ID;
     delete process.env.BSALE_POLL_DOCUMENT_TYPE_IDS;
     delete process.env.BSALE_POLL_MIN_DATE;
+    delete process.env.BSALE_VOID_SWEEP_BATCH;
 
     mockBsaleErp = {
       listDocuments: jest.fn().mockResolvedValue([]),
@@ -367,6 +369,71 @@ describe('SalesBsalePollingScheduler (T9c — S5 multi-canal)', () => {
       mockIngestUseCase.execute.mockRejectedValueOnce(new Error('boom')).mockResolvedValueOnce({ success: true });
       const sweeper = new SalesBsalePollingScheduler(mockBsaleErp as any, mockIngestUseCase as any, prisma as any);
       expect(await sweeper.sweepOpenDocumentsForVoids()).toEqual({ checked: 1, errors: 1 });
+    });
+
+    /**
+     * R2.15 — paginación keyset del barrido de anulaciones. El set elegible
+     * ENCOGECE a mitad de ciclo (una orden que pasa a DISPATCHED sale del
+     * NOT EXISTS): con OFFSET una fila que se vuelve excluida hace saltar a
+     * las demás y algunos documentos abiertos NUNCA se barren. Con keyset
+     * (`WHERE "bsaleDocumentId" > lastId … LIMIT`) cada id elegible se
+     * visita exactamente una vez por ciclo y el ciclo reinicia al completarse.
+     */
+    it('keyset: una fila que se vuelve excluida a mitad de ciclo no hace saltar a las demás (cada id elegible se visita exactamente una vez por ciclo)', async () => {
+      process.env.BSALE_VOID_SWEEP_BATCH = '2';
+      // Set elegible simulado: al visitar el 12 su orden pasa a DISPATCHED y
+      // la fila sale del conjunto (misma dinámica que el NOT EXISTS real).
+      const eligible = [11, 12, 13, 14, 15];
+      const visited: number[] = [];
+      const sweepSql: string[] = [];
+      const prisma = {
+        $queryRaw: jest.fn(async (strings: TemplateStringsArray, ...values: any[]) => {
+          const sql = strings.join('?');
+          sweepSql.push(sql);
+          const limit = Number(values[values.length - 1]);
+          const ids = [...eligible].sort((a, b) => a - b);
+          if (sql.includes('OFFSET')) {
+            // Semántica OFFSET legada (solo para observar el fallo del RED).
+            const offset = Number(values[0]);
+            return ids
+              .slice(offset, offset + limit)
+              .map((bsaleDocumentId) => ({ bsaleDocumentId }));
+          }
+          // Semántica keyset: ids > lastId, orden ASC, LIMIT batch.
+          const lastId = Number(values[0]);
+          return ids
+            .filter((id) => id > lastId)
+            .slice(0, limit)
+            .map((bsaleDocumentId) => ({ bsaleDocumentId }));
+        }),
+      };
+      mockIngestUseCase.execute.mockImplementation(async ({ bsaleDocumentId }: any) => {
+        visited.push(bsaleDocumentId);
+        if (bsaleDocumentId === 12) {
+          eligible.splice(eligible.indexOf(12), 1);
+        }
+        return { success: true, salesId: `j-${bsaleDocumentId}`, isDuplicate: true };
+      });
+      const sweeper = new SalesBsalePollingScheduler(
+        mockBsaleErp as unknown as BsaleErpAdapter,
+        mockIngestUseCase as any,
+        prisma as any,
+      );
+
+      await sweeper.sweepOpenDocumentsForVoids(); // página 1: [11, 12]
+      await sweeper.sweepOpenDocumentsForVoids(); // 12 salió del set: keyset → [13, 14]
+      await sweeper.sweepOpenDocumentsForVoids(); // [15] → ciclo completo
+
+      // Sin saltos ni duplicados dentro del ciclo: el 13 NO puede perderse
+      // porque el 12 desapareció del conjunto a mitad de ciclo.
+      expect(visited).toEqual([11, 12, 13, 14, 15]);
+      // La consulta pagina con keyset, nunca con OFFSET.
+      expect(sweepSql.every((sql) => !sql.includes('OFFSET'))).toBe(true);
+      expect(sweepSql[1]).toContain('"bsaleDocumentId" >');
+
+      // Ciclo completado → reinicia desde el inicio del set elegible.
+      await sweeper.sweepOpenDocumentsForVoids();
+      expect(visited).toEqual([11, 12, 13, 14, 15, 11, 13]);
     });
   });
 

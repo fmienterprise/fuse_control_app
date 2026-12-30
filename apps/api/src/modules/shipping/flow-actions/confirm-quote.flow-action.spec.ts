@@ -367,3 +367,97 @@ describe('ConfirmQuoteFlowAction — alcance Olva Lima/Callao en el servidor (L1
     expect(result.success).toBe(true);
   });
 });
+
+/**
+ * T47 (S1) — guard de estado (patrón emit-guide): un pedido ya despachado
+ * (DISPATCHED / DELIVERED_STORE) o con correlativo de despacho BSale (DC01)
+ * JAMÁS vuelve a confirmar cotización por API: 400 ORDER_ALREADY_DISPATCHED
+ * ANTES de cualquier escritura (nunca «re-cotizar» un pedido despachado).
+ * Re-confirmar una QUOTE_CONFIRMED sigue permitida (límite del guard).
+ */
+describe('ConfirmQuoteFlowAction — T47: pedidos ya despachados (ORDER_ALREADY_DISPATCHED)', () => {
+  const closedFixture = (over: Record<string, any>) =>
+    makeOrder({
+      id: 'uuid-#1727',
+      orderNumber: '#1727',
+      documentTypeId: 50,
+      bsaleDocumentId: 65928,
+      ...over,
+    } as any);
+
+  const closedCases: Array<[string, ReturnType<typeof makeOrder>]> = [
+    ['DISPATCHED', closedFixture({ shipping_flow_state: 'DISPATCHED' })],
+    ['DELIVERED_STORE', closedFixture({ shipping_flow_state: 'DELIVERED_STORE' })],
+    ['PREPARED con DC01', closedFixture({ shipping_flow_state: 'PREPARED', shipping_dispatch_serial: 'DC01-5251' })],
+  ];
+
+  for (const [label, order] of closedCases) {
+    it(`T47: confirm-quote sobre pedido ${label} → 400 ORDER_ALREADY_DISPATCHED sin reescribir estado ni auditar`, async () => {
+      const prisma = makePrisma(order);
+      const audit: any = makeAudit();
+      const action = new ConfirmQuoteFlowAction(prisma, audit);
+      const originalFlowState = order.shipping_flow_state;
+      const originalSerial = (order as any).shipping_dispatch_serial ?? null;
+
+      const outcome = await action
+        .execute(
+          order.id,
+          {
+            courier: 'olva',
+            bulto: 'caja_xs',
+            zona: 'lima',
+            deliveryAddress: 'Av. Los Olivos 123, Lima',
+          },
+          user,
+        )
+        .catch((e) => e);
+
+      // Reproducción T47 (RED): hoy la acción termina bien REESCRIBIENDO el
+      // estado hacia QUOTE_CONFIRMED; el guard debe dejar todo en cero.
+      expect({
+        rejected: outcome instanceof BadRequestException,
+        messageHasCode: String((outcome as any)?.message ?? '').includes(
+          'ORDER_ALREADY_DISPATCHED',
+        ),
+        stateWrites:
+          prisma.orderShipment.upsert.mock.calls.length +
+          prisma.orderShipment.update.mock.calls.length,
+        auditWrites: audit.write.mock.calls.length,
+        legacyWrites: prisma.$executeRaw.mock.calls.length,
+      }).toEqual({
+        rejected: true,
+        messageHasCode: true,
+        stateWrites: 0,
+        auditWrites: 0,
+        legacyWrites: 0,
+      });
+      // Ni el estado de flujo ni el correlativo DC01 se tocan.
+      expect(order.shipping_flow_state).toBe(originalFlowState);
+      expect((order as any).shipping_dispatch_serial ?? null).toBe(originalSerial);
+    });
+  }
+
+  it('T47 (límite): re-confirmar una cotización ya QUOTE_CONFIRMED sigue permitida', async () => {
+    const prisma = makePrisma(closedFixture({ shipping_flow_state: 'QUOTE_CONFIRMED' }));
+    const audit: any = makeAudit();
+    const action = new ConfirmQuoteFlowAction(prisma, audit);
+
+    const result = await action.execute(
+      'uuid-#1727',
+      {
+        courier: 'olva',
+        bulto: 'caja_xs',
+        zona: 'lima',
+        deliveryAddress: 'Av. Los Olivos 123, Lima',
+      },
+      user,
+    );
+
+    expect(result.success).toBe(true);
+    expect(prisma.orderShipment.upsert).toHaveBeenCalledWith(
+      expect.objectContaining({
+        create: expect.objectContaining({ flowState: 'QUOTE_CONFIRMED' }),
+      }),
+    );
+  });
+});

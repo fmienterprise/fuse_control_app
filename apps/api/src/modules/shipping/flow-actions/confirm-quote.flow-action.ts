@@ -1,7 +1,7 @@
 import { BadRequestException, Injectable, Optional } from '@nestjs/common';
 import { AuthUser } from '@fuse/shared-types';
 import { PrismaService } from '../../../shared/infrastructure/prisma.service';
-import { AuditLogWriter } from '../../../shared/infrastructure/audit-log.writer';
+import { AuditEntry, AuditLogWriter } from '../../../shared/infrastructure/audit-log.writer';
 import { isOperationalPickup } from '../../../shared/utils/bsale-document-type';
 import {
   courierLabel,
@@ -21,6 +21,7 @@ import {
   shouldRestrictOlvaToLimaCallao,
 } from '../domain/olva-destination-scope';
 import { writeTypedState } from '../../sales/application/dual-write-orders.service';
+import { runWithTransactionalAudit, loadFullFlowOrder } from './flow-audit-snapshot';
 
 /** Cuerpo de POST /api/sales/orders/:orderId/confirm-quote (T15). */
 export interface ConfirmQuoteInput {
@@ -72,6 +73,30 @@ export class ConfirmQuoteFlowAction {
     user?: AuthUser,
   ): Promise<ConfirmQuoteResult> {
     const order = await loadSalesFlowOrder(this.prisma, orderId);
+
+    // T47 (S1) — defensa en backend (patrón emit-guide): un pedido ya
+    // despachado (DISPATCHED / DELIVERED_STORE) o con correlativo de despacho
+    // BSale (DC01) JAMÁS re-confirma cotización por API: 400 honesto ANTES
+    // de tocar el estado. Re-confirmar una QUOTE_CONFIRMED sigue permitida.
+    const flow = await loadFullFlowOrder(this.prisma, order.id);
+    if (
+      flow.shipping_flow_state === 'DISPATCHED' ||
+      flow.shipping_flow_state === 'DELIVERED_STORE' ||
+      Boolean(flow.shipping_dispatch_serial)
+    ) {
+      const closedFor = [
+        flow.shipping_flow_state ? `flujo ${flow.shipping_flow_state}` : null,
+        flow.shipping_dispatch_serial
+          ? `despacho BSale ${flow.shipping_dispatch_serial}`
+          : null,
+      ]
+        .filter(Boolean)
+        .join(' · ');
+      throw new BadRequestException(
+        `ORDER_ALREADY_DISPATCHED: el pedido ${order.orderNumber} ya está cerrado para confirmar la cotización (${closedFor}). ` +
+          'La cotización ya confirmada sigue vigente; para corregirla usa el flujo de reversa.',
+      );
+    }
 
     const courier = String(body?.courier ?? '').trim().toLowerCase();
     const bulto = String(body?.bulto ?? '').trim();
@@ -220,49 +245,60 @@ export class ConfirmQuoteFlowAction {
       // viva, como hacía el legado al no tocar `delivery_branch_found`).
       destinationPatch.branch = { id: null, name: null, address: null, department: null };
     }
-    await writeTypedState(this.prisma, orderId, {
-      groups: [
-        'flowState', 'carrier', 'quote', 'destination',
-        ...(olvaDeliveryType ? ['deliveryMode' as const] : []),
-      ],
-      values: {
-        flowState: SALES_FLOW_STATES.QUOTE_CONFIRMED,
-        carrier: courier,
-        quote: {
+    await runWithTransactionalAudit(
+      this.prisma,
+      // T40 (R2.10): escritura de estado + auditoría en la MISMA transacción
+      // (patrón revert-flow). Fallback sin $transaction (dobles unitarios):
+      // conserva el userId literal de sesión; la ruta transaccional normaliza
+      // al cast ::uuid del INSERT (guardia 42804).
+      {
+        write: (entry: AuditEntry) =>
+          this.audit.write({ ...entry, userId: user?.id ?? null }),
+      } as unknown as AuditLogWriter,
+      {
+        user,
+        actionCode: 'QUOTE_CONFIRMED',
+        targetRef: order.id,
+        payloadDiff: {
+          orderNumber: order.orderNumber,
+          courier,
           bulto,
           zona,
           tariffPen,
-          // El legado solo escribía `delivery_courier` en las variantes
-          // Olva; en Shalom/recojo la clave se conserva de la fila viva.
-          ...(olvaDeliveryType ? { courier } : {}),
-        },
-        destination: destinationPatch,
-        ...(olvaDeliveryType === 'O'
-          ? { deliveryMode: 'courier_branch' }
-          : olvaDeliveryType === 'D'
-            ? { deliveryMode: 'home_delivery' }
+          ...(olvaDeliveryType ? { olvaDeliveryType } : {}),
+          ...(olvaDeliveryType === 'O'
+            ? { olvaOfficeId, ...(olvaOfficeName ? { olvaOfficeName } : {}) }
             : {}),
+          text: `Cotización confirmada — ${courierLabel(courier)} · ${bulto} · ${zona} · ${tariffPen}`,
+        },
       },
-    });
-
-    await this.audit.write({
-      userId: user?.id ?? null,
-      actorRole: user?.role || 'Sistema',
-      actionCode: 'QUOTE_CONFIRMED',
-      targetRef: order.id,
-      payloadDiff: {
-        orderNumber: order.orderNumber,
-        courier,
-        bulto,
-        zona,
-        tariffPen,
-        ...(olvaDeliveryType ? { olvaDeliveryType } : {}),
-        ...(olvaDeliveryType === 'O'
-          ? { olvaOfficeId, ...(olvaOfficeName ? { olvaOfficeName } : {}) }
-          : {}),
-        text: `Cotización confirmada — ${courierLabel(courier)} · ${bulto} · ${zona} · ${tariffPen}`,
+      async (tx) => {
+        await writeTypedState(tx, orderId, {
+          groups: [
+            'flowState', 'carrier', 'quote', 'destination',
+            ...(olvaDeliveryType ? ['deliveryMode' as const] : []),
+          ],
+          values: {
+            flowState: SALES_FLOW_STATES.QUOTE_CONFIRMED,
+            carrier: courier,
+            quote: {
+              bulto,
+              zona,
+              tariffPen,
+              // El legado solo escribía `delivery_courier` en las variantes
+              // Olva; en Shalom/recojo la clave se conserva de la fila viva.
+              ...(olvaDeliveryType ? { courier } : {}),
+            },
+            destination: destinationPatch,
+            ...(olvaDeliveryType === 'O'
+              ? { deliveryMode: 'courier_branch' }
+              : olvaDeliveryType === 'D'
+                ? { deliveryMode: 'home_delivery' }
+                : {}),
+          },
+        });
       },
-    });
+    );
 
     return {
       success: true,

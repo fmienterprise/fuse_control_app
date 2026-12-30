@@ -149,6 +149,34 @@ export class ReissueSalesOrderUseCase {
       }),
     );
 
+    // T40 (R2.17): la auditoría es una op MÁS del MISMO `$transaction` que
+    // las escrituras de estado — una re-emisión fiscal ya no puede terminar
+    // commiteada SIN su fila de auditoría (antes era try/catch best-effort
+    // posterior al commit).
+    ops.push(
+      this.data.auditLog.create({
+        data: {
+          userId: user?.id ?? null,
+          actorRole,
+          actionCode: 'ORDER_REISSUED_AFTER_VOID',
+          targetRef: order.id,
+          payloadDiff: {
+            orderNumber: order.orderNumber,
+            voidedBsaleDocumentId: previousDocId,
+            bsaleVoid: voidOutcome.info,
+            oldSalesId,
+            nextSalesId,
+            replacements: diff,
+            observationText: obsText,
+            reason: trimmedReason,
+            resolvedBy: actorName,
+            resolvedAt,
+          } as any,
+          ipAddress: reqIp || '127.0.0.1',
+        },
+      }),
+    );
+
     ops.push(
       this.data.orderJournal.update({
         // La ruta acepta salesId/UUID/orderNumber además del Shopify ID: el
@@ -179,32 +207,6 @@ export class ReissueSalesOrderUseCase {
 
     const results = await this.data.$transaction(ops);
     const updated = results[results.length - 1];
-
-    try {
-      await this.data.auditLog.create({
-        data: {
-          userId: user?.id ?? null,
-          actorRole,
-          actionCode: 'ORDER_REISSUED_AFTER_VOID',
-          targetRef: order.id,
-          payloadDiff: {
-            orderNumber: order.orderNumber,
-            voidedBsaleDocumentId: previousDocId,
-            bsaleVoid: voidOutcome.info,
-            oldSalesId,
-            nextSalesId,
-            replacements: diff,
-            observationText: obsText,
-            reason: trimmedReason,
-            resolvedBy: actorName,
-            resolvedAt,
-          } as any,
-          ipAddress: reqIp || '127.0.0.1',
-        },
-      });
-    } catch {
-      // Auditoría best-effort
-    }
 
     let emission: any = null;
     if (typeof this.emitUseCase?.execute === 'function') {

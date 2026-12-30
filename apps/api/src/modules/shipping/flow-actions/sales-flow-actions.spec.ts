@@ -7,6 +7,7 @@ import {
   applySenderEnv,
   clearSenderEnv,
 } from './guide-flow-actions.harness';
+import { DispatchFlowAction } from './dispatch.flow-action';
 import { makeAudit, makeOrder, makePrisma, user } from './sales-flow-actions.harness';
 
 /** Último `create` del satélite tipado (§4.2 — la escritura es 100% tipada). */
@@ -16,6 +17,44 @@ const typedCreateOf = (prisma: any): any =>
 /** Sentencias legadas ejecutadas por la ruta (guard §4.2). */
 const legacySqlOf = (prisma: any): string =>
   prisma.$executeRaw.mock.calls.map((c: any[]) => c[0].join('?')).join('\n');
+
+/**
+ * T40 (R2.10/R2.13/R2.17) — doble con `$transaction` ACTIVO que registra si
+ * cada escritura (estado tipado + auditoría) ocurre dentro del callback de la
+ * transacción, siguiendo el patrón de revert-flow (`runWithTransactionalAudit`).
+ */
+const withTxTracking = (prisma: any) => {
+  const trace: Array<{ step: string; inTx: boolean }> = [];
+  let depth = 0;
+  prisma.$transaction = jest.fn(async (cb: (tx: any) => Promise<any>) => {
+    depth += 1;
+    try {
+      return await cb(prisma);
+    } finally {
+      depth -= 1;
+    }
+  });
+  const mark = (step: string) => trace.push({ step, inTx: depth > 0 });
+  for (const method of ['upsert', 'update'] as const) {
+    const original = prisma.orderShipment[method].bind(prisma.orderShipment);
+    prisma.orderShipment[method] = jest.fn(async (...args: any[]) => {
+      mark('state-write');
+      return original(...args);
+    });
+  }
+  prisma.auditLog.create = jest.fn(async (args: any) => {
+    mark('audit');
+    return { id: 'audit-tx', ...args?.data };
+  });
+  return { trace };
+};
+
+/** Usuario con id UUID real: la ruta transaccional lo conserva tal cual
+ * (mismo contenido de auditoría que antes; sin normalización visible). */
+const txUser = {
+  id: 'a1b2c3d4-e5f6-4a7b-8c9d-0e1f2a3b4c5d',
+  role: 'Ow',
+} as any;
 
 describe('ConfirmQuoteFlowAction — POST /api/sales/orders/:orderId/confirm-quote', () => {
   let prisma: ReturnType<typeof makePrisma>;
@@ -276,6 +315,51 @@ describe('ConfirmQuoteFlowAction — POST /api/sales/orders/:orderId/confirm-quo
       }),
     );
   });
+
+  it('T40 (R2.10): la escritura de flujo y la auditoría QUOTE_CONFIRMED ocurren dentro de UNA $transaction', async () => {
+    const { trace } = withTxTracking(prisma);
+    action = new ConfirmQuoteFlowAction(prisma, audit);
+
+    await action.execute(
+      'uuid-#1727',
+      {
+        courier: 'olva',
+        bulto: 'caja_xs',
+        zona: 'lima',
+        tariffPen: 'S/ 13.00',
+        deliveryAddress: 'Av. Los Olivos 123',
+      },
+      txUser,
+    );
+
+    expect(prisma.$transaction).toHaveBeenCalledTimes(1);
+    // Escritura de estado Y auditoría, ambas dentro del callback de la transacción.
+    expect(trace).toEqual([
+      { step: 'state-write', inTx: true },
+      { step: 'audit', inTx: true },
+    ]);
+    expect(prisma.auditLog.create).toHaveBeenCalledWith({
+      data: expect.objectContaining({
+        actionCode: 'QUOTE_CONFIRMED',
+        userId: txUser.id,
+        actorRole: 'Ow',
+        targetRef: 'uuid-#1727',
+        ipAddress: '127.0.0.1',
+        payloadDiff: expect.objectContaining({
+          orderNumber: '#1727',
+          courier: 'olva',
+          bulto: 'caja_xs',
+          zona: 'lima',
+          // La tarifa la manda el servidor (F5 #2): el rango oficial gana
+          // sobre el monto del cliente — mismo contenido que antes del cambio.
+          tariffPen: 'S/ 13.00 – 16.00',
+          text: expect.stringContaining('Cotización confirmada'),
+        }),
+      }),
+    });
+    // En la ruta transaccional la auditoría NO viaja por el writer separado.
+    expect(audit.write).not.toHaveBeenCalled();
+  });
 });
 
 describe('PrepareFlowAction (HU-010) — POST /api/sales/orders/:orderId/prepare', () => {
@@ -359,6 +443,34 @@ describe('PrepareFlowAction (HU-010) — POST /api/sales/orders/:orderId/prepare
     await expect(action.execute('uuid-9999', { preparedByName: 'X' }, user)).rejects.toThrow(
       NotFoundException,
     );
+  });
+
+  it('T40 (R2.13): la escritura PREPARED y la auditoría ORDER_PREPARED ocurren dentro de UNA $transaction', async () => {
+    const { trace } = withTxTracking(prisma);
+    action = new PrepareFlowAction(prisma, audit);
+
+    const result = await action.execute('uuid-#1725', { preparedByName: 'Samir' }, txUser);
+
+    expect(prisma.$transaction).toHaveBeenCalledTimes(1);
+    expect(trace).toEqual([
+      { step: 'state-write', inTx: true },
+      { step: 'audit', inTx: true },
+    ]);
+    expect(prisma.auditLog.create).toHaveBeenCalledWith({
+      data: expect.objectContaining({
+        actionCode: 'ORDER_PREPARED',
+        userId: txUser.id,
+        actorRole: 'Ow',
+        targetRef: 'uuid-#1725',
+        ipAddress: '127.0.0.1',
+        payloadDiff: expect.objectContaining({
+          name: 'Samir',
+          at: result.responsibleAt,
+          text: expect.stringContaining('Pedido alistado'),
+        }),
+      }),
+    });
+    expect(audit.write).not.toHaveBeenCalled();
   });
 });
 
@@ -504,6 +616,84 @@ describe('DeliverStoreFlowAction (HU-008/HU-011) — POST /api/sales/orders/:ord
     await expect(
       action.execute('uuid-9999', { dniVerified: true, confirmed: true }, user),
     ).rejects.toThrow(NotFoundException);
+  });
+
+  it('T40 (R2.17): la escritura DELIVERED_STORE y la auditoría ORDER_DELIVERED_STORE ocurren dentro de UNA $transaction', async () => {
+    const { trace } = withTxTracking(prisma);
+    action = new DeliverStoreFlowAction(prisma, audit, erp as any);
+
+    await action.execute('uuid-#1725', { dniVerified: true, confirmed: true }, txUser);
+
+    expect(prisma.$transaction).toHaveBeenCalledTimes(1);
+    expect(trace).toEqual([
+      { step: 'state-write', inTx: true },
+      { step: 'audit', inTx: true },
+    ]);
+    expect(prisma.auditLog.create).toHaveBeenCalledWith({
+      data: expect.objectContaining({
+        actionCode: 'ORDER_DELIVERED_STORE',
+        userId: txUser.id,
+        actorRole: 'Ow',
+        targetRef: 'uuid-#1725',
+        ipAddress: '127.0.0.1',
+        payloadDiff: expect.objectContaining({
+          dniVerified: true,
+          confirmed: true,
+          text: 'Entregado en mostrador — DNI físico verificado',
+        }),
+      }),
+    });
+    expect(audit.write).not.toHaveBeenCalled();
+  });
+});
+
+describe('DispatchFlowAction (HU-010) — POST /api/sales/orders/:orderId/dispatch', () => {
+  let prisma: ReturnType<typeof makePrisma>;
+  let audit: any;
+  let erp: { addDocumentComment: jest.Mock };
+
+  const envioOrder = () =>
+    makeOrder({
+      id: 'uuid-#1727',
+      orderNumber: '#1727',
+      documentTypeId: 50,
+      bsaleDocumentId: 65928,
+      shipping_guide_number: '46003610-26',
+    });
+
+  beforeEach(() => {
+    prisma = makePrisma(envioOrder());
+    audit = makeAudit();
+    erp = { addDocumentComment: jest.fn().mockResolvedValue(undefined) };
+  });
+
+  it('T40 (R2.10): la escritura DISPATCHED y la auditoría ORDER_DISPATCHED ocurren dentro de UNA $transaction', async () => {
+    const { trace } = withTxTracking(prisma);
+    const action = new DispatchFlowAction(prisma, audit, erp as any);
+
+    const result = await action.execute('uuid-#1727', { responsibleName: 'Farid' }, txUser);
+
+    expect(result.success).toBe(true);
+    expect(prisma.$transaction).toHaveBeenCalledTimes(1);
+    expect(trace).toEqual([
+      { step: 'state-write', inTx: true },
+      { step: 'audit', inTx: true },
+    ]);
+    expect(prisma.auditLog.create).toHaveBeenCalledWith({
+      data: expect.objectContaining({
+        actionCode: 'ORDER_DISPATCHED',
+        userId: txUser.id,
+        actorRole: 'Ow',
+        targetRef: 'uuid-#1727',
+        ipAddress: '127.0.0.1',
+        payloadDiff: expect.objectContaining({
+          name: 'Farid',
+          guide: '46003610-26',
+          text: expect.stringContaining('Despachado'),
+        }),
+      }),
+    });
+    expect(audit.write).not.toHaveBeenCalled();
   });
 });
 

@@ -85,86 +85,95 @@ export class ConvertSalesOrderToPickupUseCase {
       nextSalesId = rotateSalesId(oldSalesId);
     }
 
-    const ops: any[] = [];
-    if (shippingLines.length > 0 && this.data.orderLine?.deleteMany) {
+    // T46 (S1, R2.13): UNA sola transacción para el cambio de estado, el
+    // espejo tipado y la auditoría — un corte entre ellos ya no puede dejar
+    // `orders`/`order_shipments` desincronizados ni la conversión sin su fila
+    // de auditoría (antes: espejo y auditoría ejecutados tras el commit).
+    return this.data.$transaction(async (tx) => {
+      const ops: any[] = [];
+      if (shippingLines.length > 0 && tx.orderLine?.deleteMany) {
+        ops.push(
+          tx.orderLine.deleteMany({
+            where: { orderJournalId: order.id, isShippingService: true },
+          }),
+        );
+      }
+
+      const shippingNote =
+        removedShippingAmountPen > 0
+          ? ` · Flete descontado: S/ ${removedShippingAmountPen.toFixed(2)}`
+          : '';
+      const obsText = `Cambio de Envío a RT (Recojo en Tienda) — ${
+        previousDocId ? `reemplaza doc BSale ${bsaleDocRef(order, previousDocId)} anulado` : 'sin comprobante previo'
+      }${shippingNote} · Motivo: ${trimmedReason}`;
+
       ops.push(
-        this.data.orderLine.deleteMany({
-          where: { orderJournalId: order.id, isShippingService: true },
+        tx.orderObservation.create({
+          data: {
+            orderId: order.id,
+            authorName: actorName,
+            authorRole: actorRole,
+            kind: 'OTRO',
+            text: obsText,
+          },
         }),
       );
-    }
 
-    const shippingNote =
-      removedShippingAmountPen > 0
-        ? ` · Flete descontado: S/ ${removedShippingAmountPen.toFixed(2)}`
-        : '';
-    const obsText = `Cambio de Envío a RT (Recojo en Tienda) — ${
-      previousDocId ? `reemplaza doc BSale ${bsaleDocRef(order, previousDocId)} anulado` : 'sin comprobante previo'
-    }${shippingNote} · Motivo: ${trimmedReason}`;
+      const updateData: Record<string, any> = {
+        documentTypeId: 49,
+        shippingServiceVariantId: null,
+        ...(nextGrossTotalPen !== undefined ? { grossTotalPen: nextGrossTotalPen } : {}),
+        ...(previousDocId
+          ? {
+              salesId: nextSalesId,
+              bsaleDocumentId: null,
+              bsaleSerialNumber: null,
+              state: OrderState.VALIDATED,
+              errorCode: null,
+            }
+          : {}),
+        reviewContext: {
+          resolution: 'convert_shipping_to_rt',
+          voidedBsaleDocumentId: previousDocId,
+          bsaleVoid: voidOutcome.info,
+          removedShippingAmountPen,
+          reason: trimmedReason,
+          resolvedBy: actorName,
+          resolvedAt,
+        } as any,
+      };
 
-    ops.push(
-      this.data.orderObservation.create({
-        data: {
-          orderId: order.id,
-          authorName: actorName,
-          authorRole: actorRole,
-          kind: 'OTRO',
-          text: obsText,
-        },
-      }),
-    );
+      ops.push(
+        tx.orderJournal.update({
+          where: { id: order.id },
+          data: updateData,
+        }),
+      );
 
-    const updateData: Record<string, any> = {
-      documentTypeId: 49,
-      shippingServiceVariantId: null,
-      ...(nextGrossTotalPen !== undefined ? { grossTotalPen: nextGrossTotalPen } : {}),
-      ...(previousDocId
-        ? {
-            salesId: nextSalesId,
-            bsaleDocumentId: null,
-            bsaleSerialNumber: null,
-            state: OrderState.VALIDATED,
-            errorCode: null,
-          }
-        : {}),
-      reviewContext: {
-        resolution: 'convert_shipping_to_rt',
-        voidedBsaleDocumentId: previousDocId,
-        bsaleVoid: voidOutcome.info,
-        removedShippingAmountPen,
-        reason: trimmedReason,
-        resolvedBy: actorName,
-        resolvedAt,
-      } as any,
-    };
+      // Mismo orden que la forma de arreglo: operaciones en secuencia.
+      const results: any[] = [];
+      for (const op of ops) results.push(await op);
+      const updated = results[results.length - 1];
 
-    ops.push(
-      this.data.orderJournal.update({
-        where: { id: order.id },
-        data: updateData,
-      }),
-    );
-
-    const results = await this.data.$transaction(ops);
-    const updated = results[results.length - 1];
-
-    try {
-      if (typeof (this.data as any).$executeRaw === 'function') {
+      if (typeof (tx as any).$executeRaw === 'function') {
         // Escritura 100% tipada (§4.2): el vaciado de `shipping_carrier`
         // (columna dropeada) ya no toca `orders_journal`. `carrier: null` es
         // un valor explícito: gana sobre la fila tipada viva y sobre el
-        // legado congelado.
-        await writeTypedState(this.data as unknown as TypedWriteDb, order.id, {
+        // legado congelado. T40 (R2.10): el fallo del espejo SE SUPERFICA al
+        // llamador (antes: try/catch best-effort que dejaba
+        // `order_shipments.carrier` viejo en silencio para siempre).
+        // T46 (S1): además corre DENTRO de esta transacción — el espejo se
+        // revierte junto al cambio de estado si algo falla.
+        await writeTypedState(tx as unknown as TypedWriteDb, order.id, {
           groups: ['carrier'],
           values: { carrier: null },
         });
       }
-    } catch {
-      // Limpieza best-effort del carrier tipado
-    }
 
-    try {
-      await this.data.auditLog.create({
+      // T46 (S1): auditoría atómica (patrón runWithTransactionalAudit de las
+      // acciones de flujo): una conversión ya no puede terminar commiteada
+      // SIN su fila de auditoría (antes: try/catch best-effort post-commit).
+      await tx.auditLog.create({
         data: {
           userId: user?.id ?? null,
           actorRole,
@@ -188,10 +197,8 @@ export class ConvertSalesOrderToPickupUseCase {
           ipAddress: reqIp || '127.0.0.1',
         },
       });
-    } catch {
-      // Auditoría best-effort
-    }
 
-    return updated;
+      return updated;
+    });
   }
 }
