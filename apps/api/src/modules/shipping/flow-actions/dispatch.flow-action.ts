@@ -11,7 +11,7 @@ import {
 } from './sales-flow-persistence';
 import { reflectToBsale } from './bsale-reflection';
 import { assertNotFraudHeld } from './fraud-hold';
-import { writeTypedState } from '../../sales/application/dual-write-orders.service';
+import { writeTypedState, TypedWriteRequest } from '../../sales/application/dual-write-orders.service';
 import { runWithTransactionalAudit, loadFullFlowOrder } from './flow-audit-snapshot';
 import { CustomerNotificationService, CustomerNotificationResult } from './customer-notification.service';
 
@@ -65,6 +65,24 @@ export class DispatchFlowAction {
     @Optional() @Inject(ERP_PORT) private readonly erp?: IErpPort | null,
     @Optional() private readonly customerNotifications?: CustomerNotificationService,
   ) {}
+
+  /**
+   * T60 (R2.14) — los call sites `:302/:362/:388` pasaban el cliente RAÍZ en
+   * autocommit: el `SELECT … FOR UPDATE` de la relectura de `writeTypedState`
+   * se liberaba al terminar el statement y el read-modify-write tipado quedaba
+   * sin la protección de lost updates que R2.14 estableció. Ahora corre dentro
+   * de UNA `$transaction` (mismo guard que `runWithTransactionalAudit`): el
+   * bloqueo por pedido se retiene hasta el commit. Sin `$transaction` (dobles
+   * de test) se ejecuta directo — mismo comportamiento y mismos errores.
+   */
+  private async writeTypedStateTx(orderId: string, req: TypedWriteRequest): Promise<void> {
+    const prisma = this.prisma as any;
+    if (typeof prisma?.$transaction === 'function') {
+      await prisma.$transaction((tx: any) => writeTypedState(tx, orderId, req));
+      return;
+    }
+    await writeTypedState(this.prisma, orderId, req);
+  }
 
   /** Fase 2 (T4): una sola sync por ejecución pública, tras todas las escrituras. */
   async execute(
@@ -299,7 +317,7 @@ export class DispatchFlowAction {
       if (serialShipment?.dispatchRetry === true) {
         // Escritura 100% tipada: `shipping_dispatch_retry` es columna
         // dropeada (§4.2); el serial tipado no se toca.
-        await writeTypedState(this.prisma, orderId, {
+        await this.writeTypedStateTx(orderId, {
           groups: ['dispatch'],
           values: { dispatchSerial: existingSerial, dispatchRetry: false },
         });
@@ -359,7 +377,7 @@ export class DispatchFlowAction {
         // (`serial existente → conservarlo`) se resuelve contra la fila
         // TIPADA viva, que es la verdad del modelo desde la Fase 4.
         const current = await this.loadTypedDispatchSerial(orderId);
-        await writeTypedState(this.prisma, orderId, {
+        await this.writeTypedStateTx(orderId, {
           groups: ['dispatch'],
           values: { dispatchSerial: current || dispatchSerial, dispatchRetry: false },
         });
@@ -385,7 +403,7 @@ export class DispatchFlowAction {
         `[BSALE_SHIPPING] Falló el despacho BSale para doc ${bsaleDocumentId} (pedido ${orderId}): ${reason}. Marcando para reintento.`,
       );
       // Escritura 100% tipada: solo el bit de reintento (columna dropeada §4.2).
-      await writeTypedState(this.prisma, orderId, {
+      await this.writeTypedStateTx(orderId, {
         groups: ['dispatch'],
         values: { dispatchRetry: true },
       });

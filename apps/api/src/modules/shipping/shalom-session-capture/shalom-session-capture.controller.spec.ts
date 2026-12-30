@@ -63,7 +63,18 @@ describe('ShalomSessionCaptureController — control de roles (R2.2)', () => {
   let base: string;
   let service: { capture: jest.Mock };
 
-  beforeAll(async () => {
+  /**
+   * T60 (S1) — aislamiento de estado POR PRUEBA: el módulo de prueba (y con
+   * él el `JwtAuthGuard` con su caché de rol por usuario de 60 s) se
+   * reconstruye en cada test y `lastRole` vuelve a su valor inicial, así que
+   * ninguna prueba puede heredar el estado de otra y el orden de ejecución
+   * deja de importar. Antes el módulo se construía UNA vez en `beforeAll` y
+   * la caché del guard vivía durante toda la suite.
+   * Las aserciones no cambian (403 CATALOG / 200 Ow-Sa-Op byte a byte).
+   */
+  beforeEach(async () => {
+    lastRole = UserRole.OWNER;
+    jest.clearAllMocks();
     service = { capture: jest.fn().mockResolvedValue({ ok: true, message: 'Sesión lista ✅' }) };
     const moduleRef = await Test.createTestingModule({
       controllers: [ShalomSessionCaptureController],
@@ -80,13 +91,8 @@ describe('ShalomSessionCaptureController — control de roles (R2.2)', () => {
     base = await app.getUrl();
   });
 
-  afterAll(async () => {
+  afterEach(async () => {
     await app.close();
-  });
-
-  beforeEach(() => {
-    jest.clearAllMocks();
-    service.capture.mockResolvedValue({ ok: true, message: 'Sesión lista ✅' });
   });
 
   it('clase declarada con JwtAuthGuard + RolesGuard (contrato R2.2)', () => {

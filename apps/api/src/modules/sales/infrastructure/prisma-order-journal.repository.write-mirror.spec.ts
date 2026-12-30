@@ -364,6 +364,51 @@ describe('PrismaOrderJournalRepository — espejo de transiciones de estado a or
     );
   });
 
+  /**
+   * T60 (S1) — paridad residual reportada por la unidad void-delta:
+   * `reclassifyDeliveryModality` escribía `documentTypeId` /
+   * `shippingServiceVariantId` (campos con paridad §4.2) SOLO en el journal
+   * y no los espejaba a `orders`, dejando la modalidad operativa divergida
+   * (journal=51 vs orders=50) hasta el siguiente backfill.
+   */
+  it('reclassifyDeliveryModality replica documentTypeId/shippingServiceVariantId a orders (paridad §4.2)', async () => {
+    const journalRow = stateRow({ documentTypeId: 49, shippingServiceVariantId: 453 });
+    const ordersRow = {
+      salesId: journalRow.salesId,
+      state: 'COMPLETED',
+      errorCode: null,
+      documentTypeId: 50,
+      shippingServiceVariantId: null,
+    };
+    const dbl = makeStateDouble(journalRow, ordersRow);
+    const repo = new PrismaOrderJournalRepository(dbl as any);
+
+    await repo.reclassifyDeliveryModality('journal-t51', {
+      documentTypeId: 51,
+      shippingServiceVariantId: 777,
+    });
+
+    expect(dbl.orderJournal.update).toHaveBeenCalledTimes(1);
+    // RED observado: el journal cambiaba de modalidad y orders seguía en 50/null.
+    expect(ordersRow.documentTypeId).toBe(51);
+    expect(ordersRow.shippingServiceVariantId).toBe(777);
+    expect(ordersRow.documentTypeId).toBe(journalRow.documentTypeId);
+    expect(ordersRow.shippingServiceVariantId).toBe(journalRow.shippingServiceVariantId);
+  });
+
+  it('reclassifyDeliveryModality degrada sin superficie tipada (patrón writeTypedState): solo escribe el legado', async () => {
+    const update = jest.fn().mockResolvedValue({ id: 'journal-legacy' });
+    const repo = new PrismaOrderJournalRepository({ orderJournal: { update } } as any);
+
+    await expect(
+      repo.reclassifyDeliveryModality('journal-legacy', {
+        documentTypeId: 51,
+        shippingServiceVariantId: null,
+      }),
+    ).resolves.toBeUndefined();
+    expect(update).toHaveBeenCalledTimes(1);
+  });
+
   it('degrada sin superficie tipada (patrón writeTypedState): dobles sin modelo orders escriben el legado sin romper', async () => {
     const update = jest.fn().mockResolvedValue({ id: 'journal-legacy' });
     const repo = new PrismaOrderJournalRepository({ orderJournal: { update } } as any);

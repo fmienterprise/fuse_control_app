@@ -37,7 +37,7 @@ import {
 } from '../../../shared/adapters/shalom/shalom-shipping.adapter';
 import { findOrderInWindow, loadPersistedCarrier, loadPersistedDeliveryMode, loadPersistedGuideState, loadQuoteBulto, persistGuideRecord } from './guide-persistence';
 import { loadFullFlowOrder } from './flow-audit-snapshot';
-import { writeTypedState } from '../../sales/application/dual-write-orders.service';
+import { writeTypedState, TypedWriteRequest } from '../../sales/application/dual-write-orders.service';
 import { assertNotFraudHeld } from './fraud-hold';
 
 /** Subconjunto del adaptador Olva que usa este flujo (fácil de mockear). */
@@ -99,6 +99,24 @@ export class EmitGuideFlowAction {
     private readonly detailsProvider: EmissionDetailsProvider,
     private readonly audit: AuditLogWriter,
   ) {}
+
+  /**
+   * T60 (R2.14) — el override de dirección (`emit-guide.flow-action.ts:201`)
+   * pasaba el cliente RAÍZ en autocommit: el `SELECT … FOR UPDATE` de la
+   * relectura de `writeTypedState` se liberaba al terminar el statement. Ahora
+   * corre dentro de UNA `$transaction` (mismo guard que
+   * `runWithTransactionalAudit`): el bloqueo por pedido se retiene hasta el
+   * commit. Sin `$transaction` (dobles de test) se ejecuta directo — mismo
+   * comportamiento y mismos errores de siempre.
+   */
+  private async writeTypedStateTx(orderId: string, req: TypedWriteRequest): Promise<void> {
+    const prisma = this.prisma as any;
+    if (typeof prisma?.$transaction === 'function') {
+      await prisma.$transaction((tx: any) => writeTypedState(tx, orderId, req));
+      return;
+    }
+    await writeTypedState(this.prisma, orderId, req);
+  }
 
   async execute(
     orderNumber: string,
@@ -198,7 +216,7 @@ export class EmitGuideFlowAction {
       try {
         // Escritura 100% tipada (§4.2): `customer_address` es columna
         // dropeada; la dirección corregida vive en `destination.address`.
-        await writeTypedState(this.prisma, order.id, {
+        await this.writeTypedStateTx(order.id, {
           groups: ['destination'],
           values: { destination: { address: overrideAddress } },
         });

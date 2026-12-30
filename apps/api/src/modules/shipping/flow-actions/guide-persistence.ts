@@ -6,6 +6,7 @@ import {
   mapCourierCodes,
   writeTypedState,
   TypedWriteDb,
+  TypedWriteRequest,
 } from '../../sales/application/dual-write-orders.service';
 
 /**
@@ -71,6 +72,36 @@ interface PrismaLike {
   $executeRaw(...args: any[]): Promise<number>;
   $queryRaw(...args: any[]): Promise<any[]>;
   queryRaw?(...args: any[]): Promise<any[]>;
+  /**
+   * T60 (R2.14): runner de transacción del cliente RAÍZ. Ausente en los
+   * dobles de test y en los handles de transacción (que ya están dentro de
+   * una): en ambos casos la escritura corre directa, como siempre.
+   */
+  $transaction?<R>(fn: (tx: any) => Promise<R>): Promise<R>;
+}
+
+/**
+ * T60 (R2.14) — `persistGuideRecord` (`guide-persistence.ts:289`) pasaba el
+ * cliente RAÍZ en autocommit: el `SELECT … FOR UPDATE` de la relectura de
+ * `writeTypedState` se liberaba al terminar el statement y el
+ * read-modify-write tipado quedaba sin la protección de lost updates que
+ * R2.14 estableció. Ahora corre dentro de UNA `$transaction` (mismo guard que
+ * `runWithTransactionalAudit`): el bloqueo por pedido se retiene hasta el
+ * commit. Sin `$transaction` (dobles de test / handle de tx) se ejecuta
+ * directo — mismo comportamiento y mismos errores de siempre.
+ */
+async function writeTypedStateTx(
+  prisma: PrismaLike,
+  orderId: string,
+  req: TypedWriteRequest,
+): Promise<void> {
+  if (typeof prisma.$transaction === 'function') {
+    await prisma.$transaction((tx: any) =>
+      writeTypedState(tx as unknown as TypedWriteDb, orderId, req),
+    );
+    return;
+  }
+  await writeTypedState(prisma as unknown as TypedWriteDb, orderId, req);
 }
 
 /**
@@ -286,7 +317,7 @@ export async function persistGuideRecord(
     shipping_carrier: record.carrier,
   } as any);
   const document = documentRefFacts(record.documentUrl);
-  await writeTypedState(prisma as unknown as TypedWriteDb, record.orderId, {
+  await writeTypedStateTx(prisma, record.orderId, {
     groups: ['carrier', 'guide', 'codes', 'document', 'emission'],
     values: {
       carrier: record.carrier,

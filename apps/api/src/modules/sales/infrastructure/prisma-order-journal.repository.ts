@@ -89,6 +89,10 @@ export class PrismaOrderJournalRepository
         shippingServiceVariantId: modality.shippingServiceVariantId,
       },
     });
+    // T60: paridad journal → orders de la nueva modalidad (mismo espejo de
+    // superficie degradable de las transiciones de estado: sin modelo
+    // `orders` no se espeja, con él el valor sale de la fila YA escrita).
+    await this.mirrorStateToTypedOrder(orderId);
   }
 
   async updateStateToCompleted(
@@ -266,8 +270,10 @@ export class PrismaOrderJournalRepository
    * Los valores salen del mapa ÚNICO `mapLegacyRowToOrder` releyendo la fila
    * YA escrita (misma semántica byte-a-byte que backfill/paridad); solo se
    * consumen campos keep-list del modelo (`state`, `errorCode`, `customerName`,
-   * identidad BSale, `reviewContext`, `updatedAt`), por eso el cast: el modelo
-   * Prisma no declara las columnas dropeadas que el mapa tolera ausentes.
+   * identidad BSale, `reviewContext`, `updatedAt`) y la modalidad operativa
+   * (`documentTypeId`/`shippingServiceVariantId` — T60), por eso el cast: el
+   * modelo Prisma no declara las columnas dropeadas que el mapa tolera
+   * ausentes.
    *
    * Degradación de superficie idéntica a `writeTypedState`: un doble sin
    * modelo `order` o sin re-lectura del journal simplemente no espeja (los
@@ -292,6 +298,8 @@ export class PrismaOrderJournalRepository
         state: mapped.state,
         errorCode: mapped.errorCode,
         customerName: mapped.customerName,
+        documentTypeId: mapped.documentTypeId,
+        shippingServiceVariantId: mapped.shippingServiceVariantId,
         bsaleDocumentId: mapped.bsaleDocumentId,
         bsaleSerialNumber: mapped.bsaleSerialNumber,
         reviewContext: mapped.reviewContext as any,
