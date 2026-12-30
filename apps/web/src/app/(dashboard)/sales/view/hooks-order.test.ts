@@ -422,6 +422,46 @@ test('A2: toda rama que pone `notFound = true` limpia también order y shipment'
   );
 });
 
+test('A2/recíproca: la rama EXITOSA de refreshData limpia notFound (la pantalla se recupera sola)', () => {
+  const falseIdx = lines.findIndex(
+    (line) => !line.trim().startsWith('//') && /setNotFound\(false\)/.test(line),
+  );
+  assert.notEqual(
+    falseIdx,
+    -1,
+    'INV: refreshData debe ejecutar `setNotFound(false)` cuando el pedido SÍ se encuentra; sin eso, ' +
+      'un fallo transitorio de recarga (red/401/500) deja la pantalla en «No se encontró el pedido» ' +
+      'para un pedido que sí existe',
+  );
+
+  const refreshIdx = lines.findIndex((line) => /const refreshData = async \(\) => \{/.test(line));
+  assert.notEqual(refreshIdx, -1, 'No se encontró `refreshData` en page.tsx');
+  const notFoundGuardIdx = lines.findIndex(
+    (line, i) => i > refreshIdx && /^\s*if \(!found\) \{\s*$/.test(line),
+  );
+  assert.notEqual(notFoundGuardIdx, -1, 'No se encontró el guard `if (!found)` en refreshData');
+  assert.ok(
+    falseIdx > notFoundGuardIdx,
+    '`setNotFound(false)` debe estar en la RAMA EXITOSA (después del guard `if (!found)` de L' +
+      `${notFoundGuardIdx + 1}); está en L${falseIdx + 1}`,
+  );
+
+  // Antes de `setOrder(found)`: ningún frame debe renderizar notFound + pedido cargado.
+  const setOrderIdx = lines.findIndex(
+    (line, i) =>
+      i > notFoundGuardIdx &&
+      !line.trim().startsWith('//') &&
+      /setOrder\(found\)/.test(line),
+  );
+  assert.notEqual(setOrderIdx, -1, 'No se encontró `setOrder(found)` en refreshData');
+  assert.ok(
+    falseIdx < setOrderIdx,
+    '`setNotFound(false)` (L' +
+      `${falseIdx + 1}) debe preceder a \`setOrder(found)\` (L${setOrderIdx + 1}) para no renderizar ` +
+      'nunca notFound=true junto a un pedido cargado',
+  );
+});
+
 test('fichaFleteRaw se coacciona con String( antes de cualquier .trim() (quoteTariffPen JSONB numérico)', () => {
   // T22 documenta que quoteTariffPen puede llegar como número crudo («22»)
   // desde el JSONB: un valor numérico en fichaFleteRaw hacía lanzar TypeError
