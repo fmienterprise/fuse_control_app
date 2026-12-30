@@ -1,0 +1,123 @@
+name: Adversarial
+on:
+  pull_request:
+    branches: [main]
+    types: [opened, synchronize, reopened, ready_for_review, labeled, unlabeled]
+
+concurrency:
+  group: adversarial-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  protegidos:
+    name: Invariantes intactos
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          fetch-depth: 0
+      - env:
+          BASE: origin/${{ github.base_ref }}
+          CAMBIOS_APROBADOS: ${{ contains(github.event.pull_request.labels.*.name, 'cambio-invariantes-aprobado') && '1' || '0' }}
+        run: |
+          git rev-parse --verify "$BASE"
+          # Se usa el guard de la base, no el que traiga el PR.
+          if git cat-file -e "$BASE:.adversarial/guard.sh" 2>/dev/null; then
+            git show "$BASE:.adversarial/guard.sh" > "$RUNNER_TEMP/guard.sh"
+            bash "$RUNNER_TEMP/guard.sh" "$BASE"
+          else
+            echo "Primera instalación: la base aún no tiene guard."
+          fi
+
+  tests:
+    name: Tests e invariantes
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/preparar
+      - run: bash .adversarial/gate.sh invariantes
+      - run: bash .adversarial/gate.sh tests
+
+  atacar:
+    name: Agente atacante
+    needs: tests
+    if: github.event.pull_request.draft == false && github.event.pull_request.head.repo.full_name == github.repository && !contains(github.event.pull_request.labels.*.name, 'adversarial-omitir')
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      pull-requests: read
+      issues: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          fetch-depth: 0
+      - uses: ./.github/actions/preparar
+      - id: cfg
+        run: |
+          source .adversarial/config.env
+          echo "dir=$DIR_ADVERSARIAL" >> "$GITHUB_OUTPUT"
+      - uses: anthropics/claude-code-action@v1
+        with:
+          anthropic_api_key: ${{ secrets.ANTHROPIC_API_KEY }}
+          prompt: "/test-adversarial ci origin/${{ github.base_ref }}"
+          claude_args: |
+            --max-turns 60
+            --allowedTools "Read,Write,Edit,Glob,Grep,Bash"
+      - name: Exigir informe
+        run: test -s adversarial-report.md
+      - uses: actions/upload-artifact@v7
+        with:
+          name: adversarial
+          path: |
+            adversarial-report.md
+            ${{ steps.cfg.outputs.dir }}
+          overwrite: true
+
+  veredicto:
+    name: Veredicto adversarial
+    needs: atacar
+    # Sin esto, un agente caído dejaría el job "omitido" y GitHub lo daría por aprobado.
+    if: ${{ !cancelled() }}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pull-requests: write
+    env:
+      OMITIR: ${{ contains(github.event.pull_request.labels.*.name, 'adversarial-omitir') }}
+    steps:
+      - name: El agente debe haber terminado
+        if: env.OMITIR != 'true' && needs.atacar.result != 'success'
+        run: |
+          echo "El agente no corrió o falló. Revisa, o añade la etiqueta adversarial-omitir."
+          exit 1
+      - uses: actions/checkout@v6
+        if: env.OMITIR != 'true'
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v8
+        if: env.OMITIR != 'true'
+        with:
+          name: adversarial
+      - uses: ./.github/actions/preparar
+        if: env.OMITIR != 'true'
+      - name: Ejecutar tests del agente
+        if: env.OMITIR != 'true'
+        run: bash .adversarial/gate.sh adversarial
+      - name: Publicar informe
+        if: always() && env.OMITIR != 'true' && needs.atacar.result == 'success'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR: ${{ github.event.pull_request.number }}
+        run: |
+          test -f adversarial-report.md || exit 0
+          cat adversarial-report.md >> "$GITHUB_STEP_SUMMARY"
+          head -c 60000 adversarial-report.md > "$RUNNER_TEMP/comentario.md"
+          gh pr comment "$PR" --repo "$GITHUB_REPOSITORY" --body-file "$RUNNER_TEMP/comentario.md"
