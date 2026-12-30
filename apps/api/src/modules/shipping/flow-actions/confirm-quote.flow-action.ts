@@ -1,7 +1,7 @@
 import { BadRequestException, Injectable, Optional } from '@nestjs/common';
 import { AuthUser } from '@fuse/shared-types';
 import { PrismaService } from '../../../shared/infrastructure/prisma.service';
-import { AuditLogWriter } from '../../../shared/infrastructure/audit-log.writer';
+import { AuditEntry, AuditLogWriter } from '../../../shared/infrastructure/audit-log.writer';
 import { isOperationalPickup } from '../../../shared/utils/bsale-document-type';
 import {
   courierLabel,
@@ -21,6 +21,7 @@ import {
   shouldRestrictOlvaToLimaCallao,
 } from '../domain/olva-destination-scope';
 import { writeTypedState } from '../../sales/application/dual-write-orders.service';
+import { runWithTransactionalAudit } from './flow-audit-snapshot';
 
 /** Cuerpo de POST /api/sales/orders/:orderId/confirm-quote (T15). */
 export interface ConfirmQuoteInput {
@@ -220,49 +221,60 @@ export class ConfirmQuoteFlowAction {
       // viva, como hacía el legado al no tocar `delivery_branch_found`).
       destinationPatch.branch = { id: null, name: null, address: null, department: null };
     }
-    await writeTypedState(this.prisma, orderId, {
-      groups: [
-        'flowState', 'carrier', 'quote', 'destination',
-        ...(olvaDeliveryType ? ['deliveryMode' as const] : []),
-      ],
-      values: {
-        flowState: SALES_FLOW_STATES.QUOTE_CONFIRMED,
-        carrier: courier,
-        quote: {
+    await runWithTransactionalAudit(
+      this.prisma,
+      // T40 (R2.10): escritura de estado + auditoría en la MISMA transacción
+      // (patrón revert-flow). Fallback sin $transaction (dobles unitarios):
+      // conserva el userId literal de sesión; la ruta transaccional normaliza
+      // al cast ::uuid del INSERT (guardia 42804).
+      {
+        write: (entry: AuditEntry) =>
+          this.audit.write({ ...entry, userId: user?.id ?? null }),
+      } as unknown as AuditLogWriter,
+      {
+        user,
+        actionCode: 'QUOTE_CONFIRMED',
+        targetRef: order.id,
+        payloadDiff: {
+          orderNumber: order.orderNumber,
+          courier,
           bulto,
           zona,
           tariffPen,
-          // El legado solo escribía `delivery_courier` en las variantes
-          // Olva; en Shalom/recojo la clave se conserva de la fila viva.
-          ...(olvaDeliveryType ? { courier } : {}),
-        },
-        destination: destinationPatch,
-        ...(olvaDeliveryType === 'O'
-          ? { deliveryMode: 'courier_branch' }
-          : olvaDeliveryType === 'D'
-            ? { deliveryMode: 'home_delivery' }
+          ...(olvaDeliveryType ? { olvaDeliveryType } : {}),
+          ...(olvaDeliveryType === 'O'
+            ? { olvaOfficeId, ...(olvaOfficeName ? { olvaOfficeName } : {}) }
             : {}),
+          text: `Cotización confirmada — ${courierLabel(courier)} · ${bulto} · ${zona} · ${tariffPen}`,
+        },
       },
-    });
-
-    await this.audit.write({
-      userId: user?.id ?? null,
-      actorRole: user?.role || 'Sistema',
-      actionCode: 'QUOTE_CONFIRMED',
-      targetRef: order.id,
-      payloadDiff: {
-        orderNumber: order.orderNumber,
-        courier,
-        bulto,
-        zona,
-        tariffPen,
-        ...(olvaDeliveryType ? { olvaDeliveryType } : {}),
-        ...(olvaDeliveryType === 'O'
-          ? { olvaOfficeId, ...(olvaOfficeName ? { olvaOfficeName } : {}) }
-          : {}),
-        text: `Cotización confirmada — ${courierLabel(courier)} · ${bulto} · ${zona} · ${tariffPen}`,
+      async (tx) => {
+        await writeTypedState(tx, orderId, {
+          groups: [
+            'flowState', 'carrier', 'quote', 'destination',
+            ...(olvaDeliveryType ? ['deliveryMode' as const] : []),
+          ],
+          values: {
+            flowState: SALES_FLOW_STATES.QUOTE_CONFIRMED,
+            carrier: courier,
+            quote: {
+              bulto,
+              zona,
+              tariffPen,
+              // El legado solo escribía `delivery_courier` en las variantes
+              // Olva; en Shalom/recojo la clave se conserva de la fila viva.
+              ...(olvaDeliveryType ? { courier } : {}),
+            },
+            destination: destinationPatch,
+            ...(olvaDeliveryType === 'O'
+              ? { deliveryMode: 'courier_branch' }
+              : olvaDeliveryType === 'D'
+                ? { deliveryMode: 'home_delivery' }
+                : {}),
+          },
+        });
       },
-    });
+    );
 
     return {
       success: true,

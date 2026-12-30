@@ -108,4 +108,35 @@ describe('ConvertSalesOrderToShippingUseCase — espejo tipado Fase 4 (writeType
       expect.objectContaining({ where: { salesId: 'SHOPIFY-9004' } }),
     );
   });
+
+  it('T40 (R2.10): un fallo del espejo tipado writeTypedState SE SUPERFICA (no se traga en silencio)', async () => {
+    const row = makeOrder();
+    const data = makeData(row);
+    // La lectura de la fila legada dentro del espejo falla: antes el try/catch
+    // best-effort lo tragaba y `order_shipments.carrier`/`destination`
+    // quedaban viejos para siempre sin que nadie se enterara.
+    data.$queryRaw.mockRejectedValue(new Error('MIRROR_WRITE_FAILED: order_shipments no disponible'));
+    const lookup = { findByAnyIdentifier: jest.fn().mockResolvedValue(row) };
+    const voidGuard = {
+      resolveBsaleVoidForChange: jest.fn().mockResolvedValue({ previousDocId: null, info: null }),
+    };
+    const shippingVariants = { resolveShippingVariantId: jest.fn().mockReturnValue(453) };
+    const useCase = new ConvertSalesOrderToShippingUseCase(
+      data as any,
+      lookup as any,
+      voidGuard as any,
+      shippingVariants as any,
+    );
+
+    await expect(
+      useCase.execute({
+        identifier: '9004',
+        body: {
+          reason: 'Cliente cambió a envío',
+          shippingAddress: 'Av. Los Olivos 123',
+        },
+        user: { id: 'u1', role: 'Op' } as any,
+      }),
+    ).rejects.toThrow('MIRROR_WRITE_FAILED');
+  });
 });

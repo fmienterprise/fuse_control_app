@@ -196,28 +196,27 @@ export class ConvertSalesOrderToShippingUseCase {
     const results = await this.data.$transaction(ops);
     const updated = results[results.length - 1];
 
-    try {
-      if (typeof (this.data as any).$executeRaw === 'function') {
-        // Escritura 100% tipada (§4.2): dirección/distrito/provincia →
-        // `destination` y courier → `carrier` del satélite; las columnas
-        // dropeadas (`customer_address`/`customer_district`/
-        // `customer_province`/`shipping_carrier`) ya no se escriben en
-        // `orders_journal`. Los campos no provistos conservan el valor vivo
-        // (mismo resultado que el COALESCE/CASE del legado de antes).
-        await writeTypedState(this.data as unknown as TypedWriteDb, order.id, {
-          groups: ['destination', 'carrier'],
-          values: {
-            ...(shippingCarrier ? { carrier: shippingCarrier } : {}),
-            destination: {
-              address: trimmedAddress,
-              ...(trimmedDistrict ? { district: trimmedDistrict } : {}),
-              ...(trimmedProvince ? { province: trimmedProvince } : {}),
-            },
+    if (typeof (this.data as any).$executeRaw === 'function') {
+      // Escritura 100% tipada (§4.2): dirección/distrito/provincia →
+      // `destination` y courier → `carrier` del satélite; las columnas
+      // dropeadas (`customer_address`/`customer_district`/
+      // `customer_province`/`shipping_carrier`) ya no se escriben en
+      // `orders_journal`. Los campos no provistos conservan el valor vivo
+      // (mismo resultado que el COALESCE/CASE del legado de antes).
+      // T40 (R2.10): el fallo del espejo SE SUPERFICA al llamador (antes:
+      // try/catch best-effort que dejaba `destination`/`carrier` viejos en
+      // silencio para siempre).
+      await writeTypedState(this.data as unknown as TypedWriteDb, order.id, {
+        groups: ['destination', 'carrier'],
+        values: {
+          ...(shippingCarrier ? { carrier: shippingCarrier } : {}),
+          destination: {
+            address: trimmedAddress,
+            ...(trimmedDistrict ? { district: trimmedDistrict } : {}),
+            ...(trimmedProvince ? { province: trimmedProvince } : {}),
           },
-        });
-      }
-    } catch {
-      // Columnas de envío opcionales
+        },
+      });
     }
 
     try {

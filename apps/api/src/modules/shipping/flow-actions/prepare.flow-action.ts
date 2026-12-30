@@ -1,10 +1,11 @@
 import { BadRequestException, Injectable, Optional } from '@nestjs/common';
 import { AuthUser } from '@fuse/shared-types';
 import { PrismaService } from '../../../shared/infrastructure/prisma.service';
-import { AuditLogWriter } from '../../../shared/infrastructure/audit-log.writer';
+import { AuditEntry, AuditLogWriter } from '../../../shared/infrastructure/audit-log.writer';
 import { isOperationalPickup } from '../../../shared/utils/bsale-document-type';
 import { loadSalesFlowOrder, SALES_FLOW_STATES } from './sales-flow-persistence';
 import { writeTypedState } from '../../sales/application/dual-write-orders.service';
+import { runWithTransactionalAudit } from './flow-audit-snapshot';
 import { CustomerNotificationService, CustomerNotificationResult } from './customer-notification.service';
 
 /** Cuerpo de POST /api/sales/orders/:orderId/prepare (HU-010, T15). */
@@ -55,33 +56,45 @@ export class PrepareFlowAction {
     // Solo hechos de flujo — jamás `state` (fiscal, terminal). La escritura
     // es 100% tipada: las columnas `responsibleName`/`responsibleAt`/
     // `shipping_flow_state` son de la lista dropeada del contract (§4.2) y ya
-    // no se escriben en `orders_journal`.
+    // no se escriben en `orders_journal`. T40 (R2.13): el hecho y su
+    // auditoría ORDER_PREPARED corren en la MISMA transacción (patrón
+    // revert-flow `runWithTransactionalAudit`). `at` es el instante que se
+    // persiste explícitamente (mismo valor que relee el read-back de abajo).
     const preparedAt = new Date();
-    await writeTypedState(this.prisma, orderId, {
-      groups: ['prepared', 'flowState'],
-      values: {
-        preparedBy: name,
-        preparedAt,
-        flowState: SALES_FLOW_STATES.PREPARED,
+    await runWithTransactionalAudit(
+      this.prisma,
+      // Fallback sin $transaction (dobles unitarios): conserva el userId
+      // literal de sesión; la ruta transaccional normaliza al cast ::uuid.
+      {
+        write: (entry: AuditEntry) =>
+          this.audit.write({ ...entry, userId: user?.id ?? null }),
+      } as unknown as AuditLogWriter,
+      {
+        user,
+        actionCode: 'ORDER_PREPARED',
+        targetRef: order.id,
+        payloadDiff: {
+          name,
+          at: preparedAt.toISOString(),
+          text: `Pedido alistado — responsable: ${name}`,
+        },
       },
-    });
+      async (tx) => {
+        await writeTypedState(tx, orderId, {
+          groups: ['prepared', 'flowState'],
+          values: {
+            preparedBy: name,
+            preparedAt,
+            flowState: SALES_FLOW_STATES.PREPARED,
+          },
+        });
+      },
+    );
 
     // Lectura de vuelta: la fecha/hora REAL persistida (no el eco del request)
     // desde el modelo tipado (misma fuente que la escritura de arriba).
     const saved = await this.readPersistedPrepared(orderId);
     const responsibleAt = new Date(saved.responsibleAt ?? Date.now()).toISOString();
-
-    await this.audit.write({
-      userId: user?.id ?? null,
-      actorRole: user?.role || 'Sistema',
-      actionCode: 'ORDER_PREPARED',
-      targetRef: order.id,
-      payloadDiff: {
-        name,
-        at: responsibleAt,
-        text: `Pedido alistado — responsable: ${name}`,
-      },
-    });
 
     // Recojo listo: Shopify envía el correo «Ready For Pickup» al email real
     // del checkout. La notificación nunca revierte el alistado ya persistido.

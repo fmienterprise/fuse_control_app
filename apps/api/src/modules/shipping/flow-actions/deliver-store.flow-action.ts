@@ -1,7 +1,7 @@
 import { BadRequestException, Inject, Injectable, Logger, Optional } from '@nestjs/common';
 import { AuthUser } from '@fuse/shared-types';
 import { PrismaService } from '../../../shared/infrastructure/prisma.service';
-import { AuditLogWriter } from '../../../shared/infrastructure/audit-log.writer';
+import { AuditEntry, AuditLogWriter } from '../../../shared/infrastructure/audit-log.writer';
 import { ERP_PORT, IErpPort } from '../../../shared/ports/erp.port';
 import { isOperationalPickup } from '../../../shared/utils/bsale-document-type';
 import {
@@ -10,6 +10,7 @@ import {
   SALES_FLOW_STATES,
 } from './sales-flow-persistence';
 import { writeTypedState } from '../../sales/application/dual-write-orders.service';
+import { runWithTransactionalAudit } from './flow-audit-snapshot';
 import { reflectToBsale } from './bsale-reflection';
 
 /** Cuerpo de POST /api/sales/orders/:orderId/deliver-store (HU-008/HU-011). */
@@ -72,25 +73,37 @@ export class DeliverStoreFlowAction {
       );
     }
 
-    // Solo el hecho de flujo — jamás `state` (fiscal, terminal). Escritura
-    // 100% tipada: `shipping_flow_state` es columna dropeada del contract
-    // (§4.2) y ya no se escribe en `orders_journal`.
-    await writeTypedState(this.prisma, orderId, {
-      groups: ['flowState'],
-      values: { flowState: SALES_FLOW_STATES.DELIVERED_STORE },
-    });
-
-    await this.audit.write({
-      userId: user?.id ?? null,
-      actorRole: user?.role || 'Sistema',
-      actionCode: 'ORDER_DELIVERED_STORE',
-      targetRef: order.id,
-      payloadDiff: {
-        dniVerified: true,
-        confirmed: true,
-        text: 'Entregado en mostrador — DNI físico verificado',
+    // T40 (R2.17): el hecho de flujo y su auditoría viajan en la MISMA
+    // transacción (patrón revert-flow `runWithTransactionalAudit`) — un
+    // corte entre ambos ya no puede dejar DELIVERED_STORE sin su auditoría.
+    await runWithTransactionalAudit(
+      this.prisma,
+      // Fallback sin $transaction (dobles unitarios): conserva el userId
+      // literal de sesión; la ruta transaccional normaliza al cast ::uuid.
+      {
+        write: (entry: AuditEntry) =>
+          this.audit.write({ ...entry, userId: user?.id ?? null }),
+      } as unknown as AuditLogWriter,
+      {
+        user,
+        actionCode: 'ORDER_DELIVERED_STORE',
+        targetRef: order.id,
+        payloadDiff: {
+          dniVerified: true,
+          confirmed: true,
+          text: 'Entregado en mostrador — DNI físico verificado',
+        },
       },
-    });
+      async (tx) => {
+        // Solo el hecho de flujo — jamás `state` (fiscal, terminal). Escritura
+        // 100% tipada: `shipping_flow_state` es columna dropeada del contract
+        // (§4.2) y ya no se escribe en `orders_journal`.
+        await writeTypedState(tx, orderId, {
+          groups: ['flowState'],
+          values: { flowState: SALES_FLOW_STATES.DELIVERED_STORE },
+        });
+      },
+    );
 
     const guide = order.shipping_guide_number?.trim();
     const comment = `ENTREGADO ${formatFechaEs()} — Guía ${guide || 'sin guía'}`;

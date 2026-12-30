@@ -154,7 +154,10 @@ export class SalesBsalePollingScheduler {
   private lastRunAt: Date | null = null;
   private lastCronTriggeredAt = 0;
   private isSweeping = false;
-  private sweepOffset = 0;
+  /** R2.15 — keyset del ciclo de barrido: último `bsaleDocumentId` visitado
+   * en el ciclo actual; 0 = ciclo nuevo (sin OFFSET: el set elegible
+   * se encoge a mitad de ciclo y OFFSET saltaba filas nunca visitadas). */
+  private sweepLastId = 0;
 
   constructor(
     @Optional()
@@ -236,6 +239,7 @@ export class SalesBsalePollingScheduler {
         SELECT "bsaleDocumentId"
           FROM orders_journal
          WHERE "bsaleDocumentId" IS NOT NULL
+           AND "bsaleDocumentId" > ${this.sweepLastId}
            AND NOT (state = 'FAILED' AND "errorCode" = 'BSALE_VOIDED')
            AND NOT EXISTS (
              SELECT 1
@@ -245,9 +249,14 @@ export class SalesBsalePollingScheduler {
                 AND s.flow_state IN ('DISPATCHED', 'DELIVERED_STORE')
            )
          ORDER BY "bsaleDocumentId" ASC
-         OFFSET ${this.sweepOffset} LIMIT ${batch}
+         LIMIT ${batch}
       `;
-      this.sweepOffset = rows.length < batch ? 0 : this.sweepOffset + batch;
+      // Página corta ⇒ ciclo completo → reinicia desde el inicio; página llena
+      // ⇒ avanza el keyset al último id visitado (la siguiente llamada retoma
+      // exactamente donde esta terminó, sin saltar filas aunque el set se
+      // haya encogido).
+      this.sweepLastId =
+        rows.length < batch ? 0 : Number(rows[rows.length - 1].bsaleDocumentId);
       for (const row of rows) {
         try {
           await this.ingestBsaleDocumentUseCase.execute({

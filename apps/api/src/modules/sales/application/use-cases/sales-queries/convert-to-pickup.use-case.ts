@@ -148,19 +148,17 @@ export class ConvertSalesOrderToPickupUseCase {
     const results = await this.data.$transaction(ops);
     const updated = results[results.length - 1];
 
-    try {
-      if (typeof (this.data as any).$executeRaw === 'function') {
-        // Escritura 100% tipada (§4.2): el vaciado de `shipping_carrier`
-        // (columna dropeada) ya no toca `orders_journal`. `carrier: null` es
-        // un valor explícito: gana sobre la fila tipada viva y sobre el
-        // legado congelado.
-        await writeTypedState(this.data as unknown as TypedWriteDb, order.id, {
-          groups: ['carrier'],
-          values: { carrier: null },
-        });
-      }
-    } catch {
-      // Limpieza best-effort del carrier tipado
+    if (typeof (this.data as any).$executeRaw === 'function') {
+      // Escritura 100% tipada (§4.2): el vaciado de `shipping_carrier`
+      // (columna dropeada) ya no toca `orders_journal`. `carrier: null` es
+      // un valor explícito: gana sobre la fila tipada viva y sobre el
+      // legado congelado. T40 (R2.10): el fallo del espejo SE SUPERFICA al
+      // llamador (antes: try/catch best-effort que dejaba
+      // `order_shipments.carrier` viejo en silencio para siempre).
+      await writeTypedState(this.data as unknown as TypedWriteDb, order.id, {
+        groups: ['carrier'],
+        values: { carrier: null },
+      });
     }
 
     try {

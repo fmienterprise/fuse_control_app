@@ -103,4 +103,32 @@ describe('ConvertSalesOrderToPickupUseCase — espejo tipado Fase 4 (writeTypedS
       expect.objectContaining({ where: { salesId: 'SHOPIFY-9003' } }),
     );
   });
+
+  it('T40 (R2.10): un fallo del espejo tipado writeTypedState SE SUPERFICA (no se traga en silencio)', async () => {
+    const row = makeOrder();
+    const data = makeData(row);
+    // La lectura de la fila legada dentro del espejo falla: antes el try/catch
+    // best-effort lo tragaba y `order_shipments.carrier` quedaba viejo para
+    // siempre sin que nadie se enterara.
+    data.$queryRaw.mockRejectedValue(new Error('MIRROR_WRITE_FAILED: order_shipments no disponible'));
+    const lookup = {
+      findByAnyIdentifier: jest.fn().mockResolvedValue(row),
+    };
+    const voidGuard = {
+      resolveBsaleVoidForChange: jest.fn().mockResolvedValue({ previousDocId: null, info: null }),
+    };
+    const useCase = new ConvertSalesOrderToPickupUseCase(
+      data as any,
+      lookup as any,
+      voidGuard as any,
+    );
+
+    await expect(
+      useCase.execute({
+        identifier: '9003',
+        body: { reason: 'Cliente prefiere recoger en tienda' },
+        user: { id: 'u1', role: 'Op' } as any,
+      }),
+    ).rejects.toThrow('MIRROR_WRITE_FAILED');
+  });
 });
