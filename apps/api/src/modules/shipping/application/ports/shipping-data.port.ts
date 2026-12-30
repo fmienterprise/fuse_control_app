@@ -47,8 +47,14 @@ export interface GuideRecordInput {
 export interface ShippingDataPort {
   /** Pedido en la ventana de 50 recientes (mismo orden que el listado). */
   findOrderWindow(orderNumber: string): Promise<{ order: any; idx: number }>;
-  /** Tier cotizada (`quote_bulto`) por pedido para el bulto del listado. */
-  fetchQuoteBultoTiers(): Promise<Array<{ id: string; quote_bulto: string | null }>>;
+  /**
+   * Tier cotizada (`quote_bulto`) por pedido para el bulto del listado.
+   * Con `orderNumber` (opcional) la lectura se acota al UN pedido — la
+   * cadena del historial; sin él, la lista completa de siempre.
+   */
+  fetchQuoteBultoTiers(
+    orderNumber?: string,
+  ): Promise<Array<{ id: string; quote_bulto: string | null }>>;
   /** Fila de tracking (con fallback si la columna snapshot no existe). */
   findShipmentTrackingRow(orderNumber: string): Promise<any | null>;
   /** Carrier/guía/OSE/documento de la guía de un pedido. */

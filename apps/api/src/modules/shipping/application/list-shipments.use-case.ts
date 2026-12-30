@@ -32,7 +32,7 @@ export class ListShipmentsUseCase {
 
   async execute(orderNumber?: string): Promise<{ total: number; items: any[] }> {
     const list = await this.mapper.listShipments(orderNumber);
-    const items = await this.withRouteBoxFit(list.items);
+    const items = await this.withRouteBoxFit(list.items, orderNumber);
     return {
       total: list.total,
       items,
@@ -47,13 +47,19 @@ export class ListShipmentsUseCase {
    * registro manual) es del EQUIPO: FUSE jamás cambia agencia ni courier.
    * Solo Shalom tiene catálogo de categorías → en Olva `boxFit` es null.
    */
-  private async withRouteBoxFit(items: any[]): Promise<any[]> {
+  private async withRouteBoxFit(
+    items: any[],
+    orderNumber?: string,
+  ): Promise<any[]> {
     if (!Array.isArray(items) || items.length === 0) return items;
 
     // Tier cotizada de cada pedido (quote_bulto, columna añadida con SQL plano)
     let tiers = new Map<string, string | null>();
     try {
-      const rows = await this.data.fetchQuoteBultoTiers();
+      // T45 (BURRADA #1): el orderNumber se hilvana hasta el puerto para que
+      // el adaptador acote sus lecturas al UN pedido (historial de la venta);
+      // sin él, la lista completa de siempre.
+      const rows = await this.data.fetchQuoteBultoTiers(orderNumber);
       tiers = new Map((rows ?? []).map((r) => [String(r.id), r.quote_bulto ?? null]));
     } catch {
       tiers = new Map();
