@@ -37,7 +37,10 @@ export class WebhooksController {
     }
 
     // 1. Verificación Criptográfica en tiempo constante (Base64)
-    // Usamos el buffer crudo si está disponible, o el payload serializado
+    // Se verifica SIEMPRE sobre los bytes crudos reales: req.rawBody (que el
+    // bootstrap habilita con { rawBody: true } — R2.8). El fallback a la
+    // re-serialización solo se usa cuando no hay rawBody (escenarios de test
+    // que no lo proveen); con rawBody presente la firma se calcula sobre él.
     const rawBody = (req as any).rawBody || Buffer.from(JSON.stringify(req.body));
 
     // Fail-safe: la firma se verifica SIEMPRE salvo en 'development' o 'test'.

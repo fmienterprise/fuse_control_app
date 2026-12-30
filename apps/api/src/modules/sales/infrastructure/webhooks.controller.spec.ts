@@ -1,4 +1,7 @@
 import { UnauthorizedException } from '@nestjs/common';
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
+import * as crypto from 'node:crypto';
 import { WebhooksController } from './webhooks.controller';
 import { IngestPaidOrderUseCase } from '../application/use-cases/ingest-paid-order.use-case';
 
@@ -171,5 +174,67 @@ describe('WebhooksController (HU-004 — descuentos reales del webhook)', () => 
     expect(ingest.execute).toHaveBeenCalledWith(
       expect.objectContaining({ shopifyNote: 'Dejar con el vigilante' }),
     );
+  });
+});
+
+/**
+ * R2.8 — El HMAC de Shopify se calcula SOBRE LOS BYTES QUE LLEGARON, no sobre
+ * una re-serialización de `req.body`. Si el body se re-serializa, cualquier
+ * diferencia de bytes (escapes unicode, formato de números) invalida la firma
+ * de un pedido YA PAGADO y el webhook lo rechaza en silencio (pérdida de
+ * pedidos). El rawBody real solo llega a `req.rawBody` si el bootstrap de Nest
+ * lo habilita (`NestFactory.create(AppModule, { rawBody: true })`).
+ */
+describe('R2.8 — HMAC sobre el rawBody real (no la re-serialización)', () => {
+  let controller: WebhooksController;
+  let ingest: { execute: jest.Mock };
+  const secret = 'spec-webhook-secret';
+
+  // Bytes TAL COMO Shopify los envía: nota con escape unicode literal `\u00e9`.
+  const rawBytes = Buffer.from(
+    '{"id":6190482190,"name":"#1620","financial_status":"paid","note":"caf\\u00e9","line_items":[]}',
+    'utf8',
+  );
+  const parsedBody = JSON.parse(rawBytes.toString('utf8'));
+  // Re-serialización (lo que el fallback `Buffer.from(JSON.stringify(req.body))` produciría).
+  const reserialized = Buffer.from(JSON.stringify(parsedBody), 'utf8');
+
+  const hmacOf = (buf: Buffer) =>
+    crypto.createHmac('sha256', secret).update(buf).digest('base64');
+
+  const rawRequest = (rawBody: Buffer) => ({ body: parsedBody, rawBody }) as any;
+
+  beforeEach(() => {
+    process.env.SHOPIFY_WEBHOOK_SECRET = secret;
+    ingest = { execute: jest.fn().mockResolvedValue({ success: true, salesId: 'SHOPIFY-1' }) };
+    controller = new WebhooksController(ingest as unknown as IngestPaidOrderUseCase);
+  });
+
+  it('el bootstrap de Nest habilita rawBody: true (sin esto req.rawBody nunca llega)', () => {
+    const mainTs = readFileSync(join(__dirname, '..', '..', '..', 'main.ts'), 'utf8');
+    expect(mainTs).toMatch(/NestFactory\.create\(\s*AppModule,\s*\{[^}]*rawBody:\s*true/);
+  });
+
+  it('el rawBody real difiere de la re-serialización (precondición del escenario)', () => {
+    // Si estos bytes no difirieran, el test no distinguiría rawBody de re-serialización.
+    expect(rawBytes.equals(reserialized)).toBe(false);
+    expect(parsedBody.note).toBe('café');
+  });
+
+  it('firma VÁLIDA sobre los bytes exactos del rawBody → el pedido se ingiere', async () => {
+    const result = await controller.handleOrdersPaid(rawRequest(rawBytes), hmacOf(rawBytes));
+
+    expect(result.status).toBe('OK');
+    expect(ingest.execute).toHaveBeenCalledWith(
+      expect.objectContaining({ shopifyOrderId: '6190482190' }),
+    );
+  });
+
+  it('firma calculada sobre la RE-SERIALIZACIÓN (bytes distintos) → 401 y NO ingiere', async () => {
+    await expect(
+      controller.handleOrdersPaid(rawRequest(rawBytes), hmacOf(reserialized)),
+    ).rejects.toBeInstanceOf(UnauthorizedException);
+
+    expect(ingest.execute).not.toHaveBeenCalled();
   });
 });
