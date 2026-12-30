@@ -134,6 +134,9 @@ services:
       FUSE_EXTENSION_ORIGINS: ${FUSE_EXTENSION_ORIGINS:-}
       # --- Evidencia de entrega (T8) ---
       EVIDENCE_DIR: /data/evidence
+      # Rótulos/guías PDF (T62): default absoluto del servicio (incidente #1833
+      # fue un default relativo → EACCES al hacer mkdir /app/data).
+      SHIPPING_DOCS_DIR: /data/evidence/shipping-docs
     volumes:
       - fuse_evidence_prod:/data/evidence
     networks:
