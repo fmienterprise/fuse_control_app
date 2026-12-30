@@ -13,8 +13,10 @@ import {
   UseGuards,
 } from '@nestjs/common';
 import { Request, Response } from 'express';
-import { AuthUser } from '@fuse/shared-types';
+import { AuthUser, UserRole } from '@fuse/shared-types';
 import { JwtAuthGuard } from '../../auth/infrastructure/guards/jwt-auth.guard';
+import { RolesGuard } from '../../auth/infrastructure/guards/roles.guard';
+import { Roles } from '../../auth/infrastructure/decorators/roles.decorator';
 import { CurrentUser } from '../../auth/infrastructure/decorators/current-user.decorator';
 import {
   ShalomLoginProxyService,
@@ -22,6 +24,9 @@ import {
   resolveAllowedTarget,
   resolveTargetFromPath,
 } from './shalom-login-proxy.service';
+
+/** Roles que la V1 permite en las rutas de envíos (sales/view + extensión). */
+const SHIPPING_ROLES = [UserRole.OWNER, UserRole.SUPER_ADMIN, UserRole.OPERATOR];
 
 /** Nada de esta ventana puede quedar en caché (contiene credenciales en juego). */
 const NO_STORE = 'no-store, no-cache, must-revalidate, max-age=0';
@@ -36,16 +41,19 @@ const FORBIDDEN_TEXT = 'Dirección no permitida: solo pro.shalom.pe.';
  *  POST …/shalom-login/submit  → reenvío real con la galleta del intento
  *  GET  …/shalom-login/proxy   → activos del portal (lista blanca SSRF estricta)
  *
- * Todas las rutas exigen la sesión de FUSE (JwtAuthGuard): la ventana vive
- * dentro del panel autenticado.
+ * Todas las rutas exigen la sesión de FUSE (JwtAuthGuard) y un rol de envíos
+ * (RolesGuard con SHIPPING_ROLES: Ow/Sa/Op — R2.2: sin roles, cualquier rol
+ * autenticado incl. CATALOG podría lanzar el login con la SHALOM_PASSWORD
+ * almacenada): la ventana vive dentro del panel autenticado.
  */
 @Controller('shipping/couriers/shalom-login')
-@UseGuards(JwtAuthGuard)
+@UseGuards(JwtAuthGuard, RolesGuard)
 export class ShalomLoginProxyController {
   constructor(private readonly proxy: ShalomLoginProxyService) {}
 
   /** Página de login del portal, servida bajo el origen de FUSE. */
   @Get('page')
+  @Roles(...SHIPPING_ROLES)
   async page(@CurrentUser() user: AuthUser, @Res() res: Response): Promise<void> {
     const { html, attemptId } = await this.proxy.buildLoginPage(user);
     this.hold(res);
@@ -60,6 +68,7 @@ export class ShalomLoginProxyController {
    * motivo honesto en cabeceras (para el interceptor) y negocia HTML/JSON.
    */
   @Post('submit')
+  @Roles(...SHIPPING_ROLES)
   @HttpCode(HttpStatus.OK)
   async submit(
     @CurrentUser() user: AuthUser,
@@ -90,6 +99,7 @@ export class ShalomLoginProxyController {
 
   /** Activos por query `?u=` (contrato del proxy) — solo pro.shalom.pe. */
   @Get('proxy')
+  @Roles(...SHIPPING_ROLES)
   async proxyByQuery(
     @Query('u') u: string | undefined,
     @Req() req: Request,
@@ -103,6 +113,7 @@ export class ShalomLoginProxyController {
    * contra la URL del módulo, así que `/proxy/assets/x.js` → pro.shalom.pe/assets/x.js.
    */
   @Get('proxy/*rest')
+  @Roles(...SHIPPING_ROLES)
   async proxyByPath(
     @Param('rest') rest: string[],
     @Req() req: Request,
