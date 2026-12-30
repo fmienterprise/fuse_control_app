@@ -45,6 +45,14 @@ export const OLVA_REGISTRY_PUBLIC_CLIENT_ID = 'app_web_id';
 export const OLVA_REGISTRY_PUBLIC_CLIENT_SECRET = '123456';
 
 /**
+ * T57 — timeouts del Registro de Envíos: 15 s para el intercambio de token
+ * (JSON pequeño) y 30 s para `request()` (catálogo de ubigeos/tiendas y el
+ * flujo de `POST /api/shipping/quote`) y el probe de la extranet.
+ */
+const OLVA_TOKEN_TIMEOUT_MS = 15_000;
+const OLVA_REQUEST_TIMEOUT_MS = 30_000;
+
+/**
  * Cliente HTTP del registro oficial de envíos Olva.
  * Autenticación OAuth2 client_credentials con la credencial PÚBLICA de la
  * propia web (app_web_id / 123456, extraída del bundle de
@@ -97,6 +105,7 @@ export class OlvaRegistryClient implements OlvaRegistryPort {
         client_id: this.clientId,
         client_secret: this.clientSecret,
       }),
+      signal: AbortSignal.timeout(OLVA_TOKEN_TIMEOUT_MS),
     });
     if (!res.ok) {
       const body = await res.text().catch(() => '');
@@ -125,6 +134,7 @@ export class OlvaRegistryClient implements OlvaRegistryPort {
           client_id: this.clientId,
           client_secret: this.clientSecret,
         }),
+        signal: AbortSignal.timeout(OLVA_TOKEN_TIMEOUT_MS),
       });
       if (!res.ok) {
         const text = await res.text().catch(() => '');
@@ -176,6 +186,7 @@ export class OlvaRegistryClient implements OlvaRegistryPort {
             'User-Agent': 'FUSE-Control-App/1.0',
           },
           body: form.toString(),
+          signal: AbortSignal.timeout(OLVA_REQUEST_TIMEOUT_MS),
         },
       );
       const setCookie = res.headers.get('set-cookie') || '';
@@ -212,6 +223,7 @@ export class OlvaRegistryClient implements OlvaRegistryPort {
       method,
       headers,
       body: body === undefined ? undefined : JSON.stringify(body),
+      signal: AbortSignal.timeout(OLVA_REQUEST_TIMEOUT_MS),
     });
     const text = await res.text().catch(() => '');
     if (!res.ok) {

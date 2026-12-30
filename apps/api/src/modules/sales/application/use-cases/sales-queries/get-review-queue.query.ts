@@ -6,7 +6,15 @@ import { SALES_DATA_PORT, SalesDataPort } from '../../ports/sales-data.port';
  * `GET /sales/review-queue` — pedidos en `REVIEW_REQUIRED` con sus líneas
  * homologadas (nombre, talla, SKU, id BSale y stock de la oficina) para la
  * cola de revisión del panel.
+ *
+ * T57 — la consulta traía TODAS las órdenes del estado sin `take`: ahora se
+ * acota a `REVIEW_QUEUE_TAKE` filas con orden determinista (`createdAt asc`,
+ * `id` como desempate). La respuesta conserva la MISMA forma que consume el
+ * front (spread de la orden + líneas homologadas); el badge del sidebar usa
+ * el conteo aparte (`GET review-queue/count`).
  */
+const REVIEW_QUEUE_TAKE = 200;
+
 @Injectable()
 export class GetSalesReviewQueueUseCase {
   constructor(@Inject(SALES_DATA_PORT) private readonly data: SalesDataPort) {}
@@ -15,7 +23,8 @@ export class GetSalesReviewQueueUseCase {
     const orders = await this.data.orderJournal.findMany({
       where: { state: OrderState.REVIEW_REQUIRED },
       include: { lines: true },
-      orderBy: { createdAt: 'asc' },
+      orderBy: { createdAt: 'asc', id: 'asc' },
+      take: REVIEW_QUEUE_TAKE,
     });
 
     const variantIds = Array.from(

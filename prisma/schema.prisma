@@ -73,6 +73,11 @@ model AuditLog {
   @@index([userId])
   @@index([actionCode])
   @@index([createdAt])
+  // T57 (R2.25) — índice compuesto de la consulta caliente del panel de
+  // auditoría (filtro `actionCode` + `targetRef`); espejo de la migración
+  // `20261230000000_audit_logs_action_target_idx` (ADDITIVE-SAFE, aplicada
+  // por el padre en el deploy con backup).
+  @@index([actionCode, targetRef])
   @@map("audit_logs")
 }
 
