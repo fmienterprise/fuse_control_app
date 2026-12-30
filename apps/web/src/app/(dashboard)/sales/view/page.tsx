@@ -1421,6 +1421,10 @@ export default function SalesViewPage() {
         setNotFound(true);
         return;
       }
+      // T48/A2 (recíproca) — el pedido SÍ existe: la pantalla se recupera sola
+      // de un notFound pasajero (fallo de red/401/500 en una recarga previa).
+      // Antes de setOrder(found) para que ningún frame renderice notFound + pedido.
+      setNotFound(false);
       const shipData = shipmentsRes.ok ? await shipmentsRes.json().catch(() => ({})) : {};
       const shipments: ShipmentLite[] = Array.isArray(shipData?.items) ? shipData.items : [];
       const foundShipment = await resolveShipmentForOrder<ShipmentLite>({
