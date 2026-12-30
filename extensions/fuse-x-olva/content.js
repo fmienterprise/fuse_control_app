@@ -864,10 +864,20 @@
                   pricing: prep.cartData?.pricing || null,
                 };
                 sessionStorage.setItem('shipmentRecordAccessGranted', 'true');
+                // R2.30 — Decisión: el access token SÍ debe cruzar al origen del
+                // portal. El consumidor es el propio SPA de Olva: lee
+                // sessionStorage.token (las mismas claves que escribe su login)
+                // para llamar a su API durante el carrito y el step 3, y no hay
+                // forma de dárselo por otro lado: el service worker no tiene DOM,
+                // page-bridge corre en MAIN world sin chrome.runtime y este
+                // content script (mundo aislado) es el único puente — además el
+                // client_secret para mintar el token vive en el worker (R2.28).
+                // Ventana de exposición reducida: solo el access token de corta
+                // vida (sin refresh_token, que jamás sale del worker), solo si el
+                // carrito se preparó y solo en el tick previo a navegar a step 3;
+                // la copia muere al cerrar la pestaña y la extensión no guarda el
+                // token en chrome.storage.
                 sessionStorage.setItem('token', prep.token);
-                if (prep.refreshToken) {
-                  sessionStorage.setItem('refresh_token', prep.refreshToken);
-                }
                 sessionStorage.setItem('cart', JSON.stringify(cartObj));
               } catch (storageErr) {
                 console.warn('[FUSE x Olva] sessionStorage hydration warning:', storageErr);
