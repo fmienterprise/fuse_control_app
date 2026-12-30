@@ -92,10 +92,23 @@ export class PrismaShippingDataAdapter implements ShippingDataPort {
     return findOrderInWindow(this.prisma, orderNumber);
   }
 
-  async fetchQuoteBultoTiers(): Promise<Array<{ id: string; quote_bulto: string | null }>> {
+  /**
+   * T41 (BURRADA #1 / R2.23): con `orderNumber` la lectura se acota al UN
+   * pedido (historial de la venta); SIN él conserva la lista completa SIN
+   * CAMBIO — el listado de ventas y las páginas de envíos dependen de las
+   * listas completas. El puerto declara el método sin parámetros; el
+   * parámetro opcional es compatible con la interfaz.
+   */
+  async fetchQuoteBultoTiers(
+    orderNumber?: string,
+  ): Promise<Array<{ id: string; quote_bulto: string | null }>> {
     // Fase 3: `quote_bulto` vive en `order_shipments.quote` (JSONB tipado);
     // se devuelve por id LEGADO, que es como lo consume el listado.
+    const target = String(orderNumber ?? '').trim();
     const journals: any[] = await this.prisma.orderJournal.findMany({
+      ...(target
+        ? { where: { OR: [{ orderNumber: target }, { bsaleSerialNumber: target }] } }
+        : {}),
       select: { id: true, salesId: true },
     });
     const salesIds = journals.map((row) => row?.salesId).filter(Boolean);
