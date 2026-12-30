@@ -1395,6 +1395,9 @@ export default function SalesViewPage() {
   const refreshData = async () => {
     const uuid = new URLSearchParams(window.location.search).get('uuid');
     if (!uuid) {
+      // T48/A2 — notFound y pedido cargado son excluyentes.
+      setOrder(null);
+      setShipment(null);
       setNotFound(true);
       return;
     }
@@ -1412,6 +1415,9 @@ export default function SalesViewPage() {
         fetchFn,
       });
       if (!found) {
+        // T48/A2 — notFound y pedido cargado son excluyentes.
+        setOrder(null);
+        setShipment(null);
         setNotFound(true);
         return;
       }
@@ -1458,6 +1464,9 @@ export default function SalesViewPage() {
         // Sin red: los paneles quedan en su estado vacío honesto
       }
     } catch {
+      // T48/A2 — notFound y pedido cargado son excluyentes.
+      setOrder(null);
+      setShipment(null);
       setNotFound(true);
     }
   };
@@ -2644,8 +2653,17 @@ export default function SalesViewPage() {
   // F5 hallazgo #2 — tarifa Shalom desde el BACKEND (POST /api/shipping/quote
   // → domain/courier-tariffs): el navegador solo envía courier/bulto/zona y
   // muestra el valor que la API devuelve (mismos números de siempre).
+  //
+  // T48/A1 — este efecto vive ANTES de los guards de render, pero su callback
+  // lee `envioCarrier`/`effectiveZona`/`effectiveBulto`, consts declaradas
+  // DESPUÉS de `if (notFound)`/`if (!order)`: sin este guard, un render que
+  // retorna temprano deja el closure apuntando a un binding en TDZ y, cuando
+  // cambian las deps (refreshData / sondeo de 3 s), el callback lanza
+  // `ReferenceError: Cannot access 'envioCarrier' before initialization`.
+  // `notFound` es useState declarado ANTES de los guards: es TDZ-safe aquí y
+  // va en las deps para que el guard se re-evalúe cuando el estado cambie.
   useEffect(() => {
-    if (!order || isOperationalPickup(order.documentTypeId, order.deliveryMode)) return;
+    if (!order || notFound || isOperationalPickup(order.documentTypeId, order.deliveryMode)) return;
     if (envioCarrier !== 'shalom') {
       setShalomTariffPen(null);
       setShalomQuoteLoading(false);
@@ -2675,7 +2693,7 @@ export default function SalesViewPage() {
       cancelled = true;
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [order, courierChoice, shipment, zonaChoice, bultoChoice]);
+  }, [order, notFound, courierChoice, shipment, zonaChoice, bultoChoice]);
 
   const salesReturnPath = resolveSalesReturnPath(
     new URLSearchParams(window.location.search).get('returnTo'),
