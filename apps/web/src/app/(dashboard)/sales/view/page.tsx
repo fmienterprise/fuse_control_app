@@ -1902,10 +1902,12 @@ export default function SalesViewPage() {
         };
 
     let cancelled = false;
+    const controller = new AbortController();
     setOlvaQuoteLoading(true);
     fetch('/api/shipping/quote', {
       method: 'POST',
       credentials: 'include',
+      signal: controller.signal,
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
         carrier: 'olva',
@@ -1938,6 +1940,7 @@ export default function SalesViewPage() {
       });
     return () => {
       cancelled = true;
+      controller.abort();
     };
   }, [
     order,

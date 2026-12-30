@@ -10,9 +10,15 @@ function makePrisma() {
  * Las 4 queries de `variantMapping` que antes vivían en el controlador:
  * este adaptador debe reconstruir EXACTAMENTE el where/include/orderBy
  * originales para que el JSON de las rutas no cambie (contrato G-04).
+ *
+ * T58 (A): `searchSnapshots` y `searchPrices` suman una VENTANA acotada
+ * (`take: 1000`) — la página de inventario pide el listado completo y
+ * pagina/filtra en cliente; con la ventana la API nunca devuelve más de
+ * 1000 filas. `findForHistory`/`findForResolution` (puntual por sku/id)
+ * quedan intactos.
  */
 describe('PrismaInventoryMappingRepository — queries exactas del contrato', () => {
-  it('searchSnapshots: búsqueda libre por nombre/sku + include snapshot/sharedGroup + orden por nombre', async () => {
+  it('searchSnapshots: búsqueda libre por nombre/sku + include snapshot/sharedGroup + orden por nombre + ventana acotada', async () => {
     const prisma = makePrisma();
     const repo = new PrismaInventoryMappingRepository(prisma);
 
@@ -28,10 +34,11 @@ describe('PrismaInventoryMappingRepository — queries exactas del contrato', ()
       },
       include: { snapshot: true, sharedGroup: true },
       orderBy: { productName: 'asc' },
+      take: 1000,
     });
   });
 
-  it('searchSnapshots sin término: where undefined (nunca un OR vacío)', async () => {
+  it('searchSnapshots sin término: where undefined (nunca un OR vacío) + ventana acotada', async () => {
     const prisma = makePrisma();
     const repo = new PrismaInventoryMappingRepository(prisma);
 
@@ -41,10 +48,11 @@ describe('PrismaInventoryMappingRepository — queries exactas del contrato', ()
       where: undefined,
       include: { snapshot: true, sharedGroup: true },
       orderBy: { productName: 'asc' },
+      take: 1000,
     });
   });
 
-  it('searchPrices: mismo where de búsqueda libre pero SIN include (solo lectura de precios)', async () => {
+  it('searchPrices: mismo where de búsqueda libre pero SIN include (solo lectura de precios) + ventana acotada', async () => {
     const prisma = makePrisma();
     const repo = new PrismaInventoryMappingRepository(prisma);
 
@@ -59,6 +67,7 @@ describe('PrismaInventoryMappingRepository — queries exactas del contrato', ()
         ],
       },
       orderBy: { productName: 'asc' },
+      take: 1000,
     });
   });
 

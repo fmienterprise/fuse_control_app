@@ -476,52 +476,40 @@ export class PrismaShippingDataAdapter implements ShippingDataPort {
     phoneLast9: string,
     limit: number,
   ): Promise<Array<{ id: string; orderNumber: string }>> {
-    // Fase 3: el filtro SQL con `regexp_replace`/`right()` no es expresable en
-    // Prisma; se cargan los candidatos tipados (teléfono en `orders`, guía en
-    // `order_shipments`) y se normaliza el teléfono en JS con el MISMO criterio
-    // (solo dígitos, últimos 9), conservando orden y límite.
-    const journals: any[] = await this.prisma.orderJournal.findMany({
-      where: { id: { not: excludeOrderId }, state: { not: 'FAILED' } },
-      orderBy: { createdAt: 'desc' },
-      select: { id: true, orderNumber: true, salesId: true },
-    });
-    if (journals.length === 0) return [];
-    const salesIds = journals
-      .map((row) => row?.salesId)
-      .filter((salesId) => Boolean(salesId));
-    const [orders, shipments]: [any[], any[]] =
-      salesIds.length > 0
-        ? await Promise.all([
-            this.prisma.order.findMany({
-              where: { salesId: { in: salesIds } },
-              select: { salesId: true, customerPhone: true },
-            }),
-            this.prisma.orderShipment.findMany({
-              where: { order: { salesId: { in: salesIds } } },
-              select: {
-                guideNumber: true,
-                order: { select: { salesId: true } },
-              },
-            }),
-          ])
-        : [[], []];
-    const phoneBySalesId = new Map<string, string | null>(
-      orders.map((row) => [String(row.salesId), row.customerPhone ?? null]),
-    );
-    const guidedSalesIds = new Set<string>(
-      shipments
-        .filter((row) => row?.guideNumber != null)
-        .map((row) => String(row?.order?.salesId)),
-    );
-    const digitsOnly = (value: unknown): string => String(value ?? '').replace(/[^0-9]/g, '');
-    const out: Array<{ id: string; orderNumber: string }> = [];
-    for (const journal of journals) {
-      if (!journal?.salesId || guidedSalesIds.has(String(journal.salesId))) continue;
-      if (digitsOnly(phoneBySalesId.get(String(journal.salesId))).slice(-9) !== phoneLast9) continue;
-      out.push({ id: journal.id, orderNumber: journal.orderNumber });
-      if (out.length >= limit) break;
-    }
-    return out;
+    // B6 (T58): el filtro y el límite bajan a UNA consulta SQL acotada
+    // (antes: TODOS los journals no-FAILED + 2 findMany de apoyo y el
+    // filtro en JS). Paridad exacta con la implementación anterior:
+    //  · `regexp_replace(..., '[^0-9]', '', 'g')` + `right(..., 9)` equivale
+    //    a `digitsOnly(phone).slice(-9)` (right devuelve la cadena completa
+    //    si tiene < 9 dígitos, igual que slice(-9));
+    //  · journals SIN fila en `orders` no pueden igualar el teléfono (INNER
+    //    JOIN, como el mapa vacío de antes);
+    //  · `NOT EXISTS` sobre `order_shipments.guide_number IS NOT NULL`
+    //    replica `guidedSalesIds`;
+    //  · `j.state <> 'FAILED'` = `state: { not: 'FAILED' }` de Prisma
+    //    (columna NOT NULL); `j."salesId" <> ''` = el filtro `Boolean(salesId)`;
+    //  · `ORDER BY j."createdAt" DESC` + `LIMIT` = el orden y el corte en
+    //    JS (`break` al llegar a `limit`). Parámetros ATADOS, jamás
+    //    interpolados en el texto SQL (tagged template del repo).
+    const rows: Array<{ id: string; orderNumber: string }> = await this.prisma.$queryRaw`
+      SELECT j.id AS "id", j."orderNumber" AS "orderNumber"
+      FROM orders_journal j
+      INNER JOIN orders o ON o."sales_id" = j."salesId"
+      WHERE j.id <> ${excludeOrderId}
+        AND j.state <> 'FAILED'
+        AND j."salesId" <> ''
+        AND NOT EXISTS (
+          SELECT 1
+          FROM order_shipments s
+          INNER JOIN orders so ON so.id = s."order_id"
+          WHERE so."sales_id" = j."salesId"
+            AND s."guide_number" IS NOT NULL
+        )
+        AND right(regexp_replace(o."customer_phone", '[^0-9]', '', 'g'), 9) = ${phoneLast9}
+      ORDER BY j."createdAt" DESC
+      LIMIT ${limit}
+    `;
+    return (rows ?? []).map((row) => ({ id: row.id, orderNumber: row.orderNumber }));
   }
 
   async stageOlvaLabel(row: StagedOlvaLabel): Promise<void> {

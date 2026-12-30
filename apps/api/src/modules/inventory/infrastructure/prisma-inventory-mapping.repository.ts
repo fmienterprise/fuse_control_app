@@ -9,10 +9,21 @@ import {
 } from '../application/inventory.ports';
 
 /**
+ * T58 (A) — ventana de lectura de `searchSnapshots`/`searchPrices` (mismo
+ * patrón documentado que T41/R2.23 en el listado de pedidos): la página de
+ * inventario pide SIEMPRE el listado completo y pagina/filtra en cliente,
+ * así que la API nunca devuelve más de 1000 filas. TRADEOFF: con más de
+ * 1000 mapeos, los productos fuera de la ventana alfabética no aparecen
+ * (hoy el catálogo real queda muy por debajo).
+ */
+const MAPPING_READ_WINDOW = 1000;
+
+/**
  * Adaptador Prisma del puerto de lectura de `variantMapping` (G-04): los 4
  * queries reconstruyen EXACTAMENTE el where/include/orderBy que ejecutaba el
  * controlador, para que el JSON de snapshots, prices, history y de las
- * acciones de stock no cambie.
+ * acciones de stock no cambie. `searchSnapshots`/`searchPrices` suman la
+ * ventana acotada `MAPPING_READ_WINDOW` (T58).
  */
 @Injectable()
 export class PrismaInventoryMappingRepository implements InventoryMappingReadPort {
@@ -34,6 +45,7 @@ export class PrismaInventoryMappingRepository implements InventoryMappingReadPor
         sharedGroup: true,
       },
       orderBy: { productName: 'asc' },
+      take: MAPPING_READ_WINDOW,
     });
     return rows as unknown as VariantMappingDetailRow[];
   }
@@ -50,6 +62,7 @@ export class PrismaInventoryMappingRepository implements InventoryMappingReadPor
           }
         : undefined,
       orderBy: { productName: 'asc' },
+      take: MAPPING_READ_WINDOW,
     });
     return rows as unknown as VariantMappingPriceRow[];
   }
