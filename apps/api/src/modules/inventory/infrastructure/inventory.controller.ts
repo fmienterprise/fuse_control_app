@@ -9,13 +9,13 @@ import {
   UseGuards,
 } from '@nestjs/common';
 import { AuthUser, UserRole } from '@fuse/shared-types';
+import { CreateInventoryAdjustmentInput } from '../interface/dto/stock-adjustment.dto';
 import { JwtAuthGuard } from '../../auth/infrastructure/guards/jwt-auth.guard';
 import { RolesGuard } from '../../auth/infrastructure/guards/roles.guard';
 import { Roles } from '../../auth/infrastructure/decorators/roles.decorator';
 import { CurrentUser } from '../../auth/infrastructure/decorators/current-user.decorator';
 import { StockCronScheduler } from './stock-cron.scheduler';
 import {
-  CreateInventoryAdjustmentInput,
   CreateStockAdjustmentUseCase,
   InventoryAdjustmentResponse,
 } from '../application/create-stock-adjustment.use-case';

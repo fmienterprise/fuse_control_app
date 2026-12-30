@@ -13,12 +13,12 @@ import { RolesGuard } from '../../auth/infrastructure/guards/roles.guard';
 import { Roles } from '../../auth/infrastructure/decorators/roles.decorator';
 import { CurrentUser } from '../../auth/infrastructure/decorators/current-user.decorator';
 import { AuthUser, UserRole } from '@fuse/shared-types';
+import { UploadCampaignBody } from '../interface/dto/campaign.dto';
 import {
   ListCampaignsResponse,
   ListCampaignsUseCase,
 } from '../application/list-campaigns.use-case';
 import {
-  UploadCampaignBody,
   UploadCampaignResponse,
   UploadCampaignUseCase,
 } from '../application/upload-campaign.use-case';
