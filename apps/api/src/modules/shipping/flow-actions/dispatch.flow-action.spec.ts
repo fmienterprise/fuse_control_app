@@ -389,3 +389,126 @@ describe('DispatchFlowAction — T47: nunca un segundo despacho/DC01 (ORDER_ALRE
     });
   }
 });
+
+/**
+ * T60 (R2.14) — los tres call sites de `writeTypedState` que recibían el
+ * cliente RAÍZ en autocommit (`dispatch.flow-action.ts:302/362/388`): el
+ * `SELECT … FOR UPDATE` de la relectura se liberaba al terminar el statement y
+ * el read-modify-write tipado quedaba sin protección de lost updates. Cada
+ * escritura corre ahora en el handle de UNA `$transaction`.
+ */
+describe('DispatchFlowAction — T60 (R2.14): escrituras tipadas DENTRO de $transaction', () => {
+  const forUpdateReads = (db: any) =>
+    db.$queryRaw.mock.calls.filter(([s]: any[]) =>
+      String(s.join('?')).includes('FOR UPDATE'),
+    ).length;
+  const typedWrites = (db: any) =>
+    db.orderShipment.upsert.mock.calls.map((c: any[]) => c[0]?.create ?? {});
+
+  /** Doble raíz + handle de transacción con la MISMA superficie del doble. */
+  const withTx = (order: Record<string, any>, extra: Record<string, any>) => {
+    const root = makePrisma(order, extra);
+    const tx = makePrisma(order, extra).prisma;
+    root.prisma.$transaction = jest.fn(async (arg: any) =>
+      typeof arg === 'function' ? arg(tx) : arg,
+    );
+    return { prisma: root.prisma, tx };
+  };
+
+  it(':302 — retryPendingDispatch limpia el bit de reintento DENTRO de $transaction', async () => {
+    const { prisma, tx } = withTx(makeOrder({ shipping_flow_state: 'DISPATCHED' }), {
+      shipping_dispatch_serial: 'DC01-7001',
+      shipping_dispatch_retry: true,
+    });
+    const audit: any = { write: jest.fn().mockResolvedValue({}) };
+    const erp: any = { createDocumentShipping: jest.fn() };
+    const action = new DispatchFlowAction(prisma, audit, erp);
+
+    const result = await action.retryPendingDispatch('uuid-#1744', user);
+
+    expect(result).toEqual({ retried: false, created: false, dispatchSerial: 'DC01-7001' });
+    // RED observado: rootForUpdateReads=1, txForUpdateReads=0, txCalls=0.
+    expect({
+      rootForUpdateReads: forUpdateReads(prisma),
+      txForUpdateReads: forUpdateReads(tx),
+      txCalls: prisma.$transaction.mock.calls.length,
+      clearOnTx: typedWrites(tx).some((w: any) => w?.dispatchRetry === false),
+      clearOnRoot: typedWrites(prisma).some((w: any) => w?.dispatchRetry === false),
+    }).toEqual({
+      rootForUpdateReads: 0,
+      txForUpdateReads: 1,
+      txCalls: 1,
+      clearOnTx: true,
+      clearOnRoot: false,
+    });
+  });
+
+  it(':362 — el serial DC01 del reintento exitoso se escribe DENTRO de $transaction', async () => {
+    const { prisma, tx } = withTx(makeOrder({ shipping_flow_state: 'DISPATCHED' }), {
+      shipping_dispatch_serial: null,
+      shipping_dispatch_retry: true,
+    });
+    const audit: any = { write: jest.fn().mockResolvedValue({}) };
+    const erp: any = {
+      createDocumentShipping: jest.fn().mockResolvedValue({
+        shippingId: 12001,
+        guideNumber: 5163,
+        guideSerial: 'DC01-5163',
+      }),
+    };
+    const action = new DispatchFlowAction(prisma, audit, erp);
+
+    const result = await action.retryPendingDispatch('uuid-#1744', user);
+
+    expect(result).toEqual({ retried: true, created: true, dispatchSerial: 'DC01-5163' });
+    // RED observado: rootForUpdateReads=1, txForUpdateReads=0, txCalls=0.
+    expect({
+      rootForUpdateReads: forUpdateReads(prisma),
+      txForUpdateReads: forUpdateReads(tx),
+      txCalls: prisma.$transaction.mock.calls.length,
+      serialOnTx: typedWrites(tx).some((w: any) => w?.dispatchSerial === 'DC01-5163'),
+      serialOnRoot: typedWrites(prisma).some((w: any) => w?.dispatchSerial === 'DC01-5163'),
+    }).toEqual({
+      rootForUpdateReads: 0,
+      txForUpdateReads: 1,
+      txCalls: 1,
+      serialOnTx: true,
+      serialOnRoot: false,
+    });
+  });
+
+  it(':388 — el bit de reintento del fallo BSale se escribe DENTRO de $transaction', async () => {
+    const { prisma, tx } = withTx(makeOrder({ shipping_flow_state: 'DISPATCHED' }), {
+      shipping_dispatch_serial: null,
+      shipping_dispatch_retry: true,
+    });
+    const audit: any = { write: jest.fn().mockResolvedValue({}) };
+    const erp: any = {
+      createDocumentShipping: jest.fn().mockRejectedValue(new Error('BSALE_HTTP_ERROR: 500')),
+    };
+    const action = new DispatchFlowAction(prisma, audit, erp);
+
+    const result = await action.retryPendingDispatch('uuid-#1744', user);
+
+    expect(result).toEqual({
+      retried: true,
+      created: false,
+      dispatchSerial: null,
+      reason: 'BSALE_HTTP_ERROR: 500',
+    });
+    // RED observado: rootForUpdateReads=1, txForUpdateReads=0, txCalls=0.
+    expect({
+      rootForUpdateReads: forUpdateReads(prisma),
+      txForUpdateReads: forUpdateReads(tx),
+      txCalls: prisma.$transaction.mock.calls.length,
+      retryOnTx: typedWrites(tx).some((w: any) => w?.dispatchRetry === true),
+      retryOnRoot: typedWrites(prisma).some((w: any) => w?.dispatchRetry === true),
+    }).toEqual({
+      rootForUpdateReads: 0,
+      txForUpdateReads: 1,
+      txCalls: 1,
+      retryOnTx: true,
+      retryOnRoot: false,
+    });
+  });
+});

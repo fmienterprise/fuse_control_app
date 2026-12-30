@@ -107,6 +107,50 @@ describe('EmitGuideFlowAction — emisión real de guía por courier', () => {
     );
   });
 
+  /**
+   * T60 (R2.14) — `emit-guide.flow-action.ts:201` pasaba el cliente RAÍZ:
+   * el `SELECT … FOR UPDATE` de la relectura de `writeTypedState` salía en
+   * autocommit y el bloqueo por pedido se liberaba al terminar el statement.
+   */
+  it('T60 (R2.14): el override de dirección escribe el tipado DENTRO de $transaction', async () => {
+    const tx: any = makePrisma(buildOrders());
+    prisma.$transaction = jest.fn(async (arg: any) => (typeof arg === 'function' ? arg(tx) : arg));
+
+    await action.execute(
+      '#1727',
+      { id: 'u1', email: 'a@b.c', fullName: 'X', role: 'ADMIN' } as any,
+      'olva',
+      { destinationAddress: 'Mz A Lt 5, Puente Piedra, Lima' },
+    );
+
+    const forUpdateReads = (db: any) =>
+      db.$queryRaw.mock.calls.filter(([s]: any[]) =>
+        String(s.join('?')).includes('FOR UPDATE'),
+      ).length;
+    const typedWrites = (db: any) =>
+      db.orderShipment.upsert.mock.calls.map((c: any[]) => c[0]?.create ?? {});
+
+    // RED observado: rootForUpdateReads=2, txForUpdateReads=0, txCalls=0
+    // (dirección + persistGuideRecord, ambas en autocommit al cliente raíz).
+    expect({
+      rootForUpdateReads: forUpdateReads(prisma),
+      txForUpdateReads: forUpdateReads(tx),
+      txCalls: prisma.$transaction.mock.calls.length,
+      addressOnTx: typedWrites(tx).some(
+        (w: any) => w?.destination?.address === 'Mz A Lt 5, Puente Piedra, Lima',
+      ),
+      addressOnRoot: typedWrites(prisma).some(
+        (w: any) => w?.destination?.address === 'Mz A Lt 5, Puente Piedra, Lima',
+      ),
+    }).toEqual({
+      rootForUpdateReads: 0,
+      txForUpdateReads: 2,
+      txCalls: 2,
+      addressOnTx: true,
+      addressOnRoot: false,
+    });
+  });
+
   it('para #1727 resuelve carrier=olva y emite PREPAGADO (who_pays=STORE) con la dirección real', async () => {
     const result = await action.execute('#1727', { id: 'u1', email: 'samir@fuseapprl.com', fullName: 'Samir', role: 'ADMIN' } as any);
 

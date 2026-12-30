@@ -219,6 +219,47 @@ describe('RegisterGuideFlowAction — registro manual de guía emitida en el por
     expect(audit.write).toHaveBeenCalledTimes(1);
   });
 
+  /**
+   * T60 (R2.14) — `guide-persistence.ts:289` (`persistGuideRecord`) pasaba el
+   * cliente RAÍZ: el `SELECT … FOR UPDATE` de la relectura salía en autocommit
+   * y el bloqueo por pedido se liberaba al terminar el statement.
+   */
+  it('T60 (R2.14): persistGuideRecord escribe el satélite DENTRO de $transaction', async () => {
+    const tx: any = makePrisma(buildOrders());
+    prisma.$transaction = jest.fn(async (arg: any) => (typeof arg === 'function' ? arg(tx) : arg));
+    const user = { id: 'u7', email: 'op@f.c', fullName: 'Op', role: 'OPERATOR' } as any;
+
+    await action.execute(
+      '#1731',
+      { guideNumber: '103149077', securityCode: 'HC7N', shalomClave: '4827' },
+      user,
+    );
+
+    const forUpdateReads = (db: any) =>
+      db.$queryRaw.mock.calls.filter(([s]: any[]) =>
+        String(s.join('?')).includes('FOR UPDATE'),
+      ).length;
+    const typedWrites = (db: any) =>
+      db.orderShipment.upsert.mock.calls.map((c: any[]) => c[0]?.create ?? {});
+
+    // RED observado: rootForUpdateReads=1, txForUpdateReads=0, txCalls=0.
+    expect({
+      rootForUpdateReads: forUpdateReads(prisma),
+      txForUpdateReads: forUpdateReads(tx),
+      txCalls: prisma.$transaction.mock.calls.length,
+      guideOnTx: typedWrites(tx).some(
+        (w: any) => w?.carrier === 'shalom' && w?.guideNumber === '103149077',
+      ),
+      guideOnRoot: typedWrites(prisma).some((w: any) => w?.carrier === 'shalom'),
+    }).toEqual({
+      rootForUpdateReads: 0,
+      txForUpdateReads: 1,
+      txCalls: 1,
+      guideOnTx: true,
+      guideOnRoot: false,
+    });
+  });
+
   // --- Prevención DATA LOSS #1731 (2026-11-24) ---------------------------
   // El PDF que Olva devuelve en la emisión es IRRECUPERABLE: el registro
   // solo expone GET /v1/shipping-records/cart/{cartId}/label (por carrito,

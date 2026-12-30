@@ -172,4 +172,46 @@ describe('UpdateSalesCustomerUseCase — espejo tipado Fase 4 (writeTypedState)'
       salesChannel: null,
     });
   });
+
+  /**
+   * T60 (R2.14) — llamador autocommit: el `SELECT … FOR UPDATE` de la relectura
+   * de `writeTypedState` salía en el CLIENTE RAÍZ y el bloqueo por pedido se
+   * liberaba al terminar el statement, dejando el read-modify-write tipado
+   * sin la protección de lost updates que R2.14 estableció.
+   */
+  it('T60 (R2.14): la escritura tipada corre en el handle de $transaction (FOR UPDATE hasta el commit)', async () => {
+    const row = makeOrder();
+    const data: any = makeData(row);
+    const tx: any = makeData(row);
+    data.$transaction = jest.fn(async (arg: any) => (typeof arg === 'function' ? arg(tx) : arg));
+    const useCase = build(data, row);
+
+    await useCase.execute({
+      id: ORDER_ID,
+      body: { customerAddress: 'Av. Nueva 456' },
+      user: { id: 'u1', fullName: 'Samir Admin', role: 'Ow' } as any,
+    });
+
+    const forUpdateReads = (db: any) =>
+      db.$queryRaw.mock.calls.filter(([s]: any[]) =>
+        String(s.join('?')).includes('FOR UPDATE'),
+      ).length;
+    const typedWrites = (db: any) => db.orderShipment.upsert.mock.calls.length;
+
+    // RED observado: rootForUpdateReads=1, txForUpdateReads=0, txCalls=0
+    // (la llamada iba en autocommit al cliente raíz).
+    expect({
+      rootForUpdateReads: forUpdateReads(data),
+      txForUpdateReads: forUpdateReads(tx),
+      txCalls: data.$transaction.mock.calls.length,
+      writeOnTx: typedWrites(tx),
+      writeOnRoot: typedWrites(data),
+    }).toEqual({
+      rootForUpdateReads: 0,
+      txForUpdateReads: 1,
+      txCalls: 1,
+      writeOnTx: 1,
+      writeOnRoot: 0,
+    });
+  });
 });

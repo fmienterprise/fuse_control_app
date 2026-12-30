@@ -19,6 +19,7 @@ import {
   splitSocialHandle,
   writeTypedState,
   TypedWriteDb,
+  TypedWriteRequest,
 } from '../../dual-write-orders.service';
 import { UpdateCustomerBody } from '../../../interface/dto/update-customer.dto';
 
@@ -45,6 +46,27 @@ export class UpdateSalesCustomerUseCase {
     @Inject(SALES_DATA_PORT) private readonly data: SalesDataPort,
     private readonly lookup: SalesOrderLookupService,
   ) {}
+
+  /**
+   * T60 (R2.14) — la escritura tipada pasaba por el cliente RAÍZ en
+   * autocommit: el `SELECT … FOR UPDATE` de la relectura de `writeTypedState`
+   * se liberaba al terminar el statement y el read-modify-write tipado
+   * quedaba sin la protección de lost updates que R2.14 estableció. Ahora
+   * corre dentro de UNA `$transaction` (mismo guard que
+   * `runWithTransactionalAudit`): el bloqueo por pedido se retiene hasta el
+   * commit. Sin `$transaction` (dobles de test) se ejecuta directo — mismo
+   * comportamiento y mismos errores de siempre.
+   */
+  private async writeTypedStateTx(orderId: string, req: TypedWriteRequest): Promise<void> {
+    const data = this.data as any;
+    if (typeof data?.$transaction === 'function') {
+      await data.$transaction((tx: any) =>
+        writeTypedState(tx as unknown as TypedWriteDb, orderId, req),
+      );
+      return;
+    }
+    await writeTypedState(this.data as unknown as TypedWriteDb, orderId, req);
+  }
 
   async execute(input: { id: string; body: UpdateCustomerBody; user?: AuthUser; ip?: string }) {
     const { id, body, user, ip } = input;
@@ -233,7 +255,7 @@ export class UpdateSalesCustomerUseCase {
       // producía el CASE/COALESCE del legado. Los campos NO provistos
       // conservan la fila tipada viva (equivalente post-cambio al legado
       // congelado en pre-cambio, donde ambas coincidían por paridad).
-      await writeTypedState(this.data as unknown as TypedWriteDb, order.id, {
+      await this.writeTypedStateTx(order.id, {
         groups: ['destination', 'social'],
         values: {
           destination: {
