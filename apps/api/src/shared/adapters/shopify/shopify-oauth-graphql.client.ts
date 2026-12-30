@@ -18,6 +18,14 @@ interface CachedShopifyToken {
   fetchRef: typeof fetch;
 }
 
+/**
+ * T57 — timeouts por defecto del cliente Shopify: 15 s para el intercambio
+ * de token (JSON pequeño) y 30 s para las consultas GraphQL (pueden traer
+ * lotes grandes). El caller puede imponer su propia señal y esa prevalece.
+ */
+const SHOPIFY_TOKEN_TIMEOUT_MS = 15_000;
+const SHOPIFY_REQUEST_TIMEOUT_MS = 30_000;
+
 function normalizeScopes(scopes?: string | string[]): string {
   if (!scopes) return '';
   const list = Array.isArray(scopes) ? scopes : scopes.split(',');
@@ -112,6 +120,7 @@ export class DefaultShopifyGraphqlClient implements ShopifyGraphqlClient {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(payload),
+      signal: AbortSignal.timeout(SHOPIFY_TOKEN_TIMEOUT_MS),
     });
 
     if (!res.ok) {
@@ -211,7 +220,7 @@ export class DefaultShopifyGraphqlClient implements ShopifyGraphqlClient {
       body: JSON.stringify(
         variables !== undefined ? { query, variables } : { query },
       ),
-      ...(options.signal ? { signal: options.signal } : {}),
+      signal: options.signal ?? AbortSignal.timeout(SHOPIFY_REQUEST_TIMEOUT_MS),
     });
 
     if (!res.ok) {
@@ -259,7 +268,7 @@ export class DefaultShopifyGraphqlClient implements ShopifyGraphqlClient {
         'Content-Type': 'application/json',
       },
       body: JSON.stringify({ query, variables }),
-      ...(options.signal ? { signal: options.signal } : {}),
+      signal: options.signal ?? AbortSignal.timeout(SHOPIFY_REQUEST_TIMEOUT_MS),
     });
 
     if (!res.ok) {

@@ -4,10 +4,12 @@ import { BsaleHttpClient } from './bsale-erp.adapter';
 const BASE_FALLBACK = 'https://api.bsale.io/v1';
 const MAX_BODY_SNIPPET = 300;
 
-// T51 — delta de anulaciones: las consultas recientes acotan su espera para
-// no colgar el tick de 5 minutos (R2.F: SOLO los métodos nuevos llevan
-// timeout; los métodos existentes quedan intactos, fuera de alcance).
-const RECENT_QUERY_TIMEOUT_MS = 20_000;
+// T57 — timeout en TODOS los métodos de este cliente: los cinco base
+// (get/post/patch/put/delete) + los del delta de anulaciones. R2.F (T51)
+// solo acotaba los métodos nuevos; T57 extiende el mismo
+// `AbortSignal.timeout(20_000)` a los existentes SIN tocar su manejo de
+// errores (mismo `BSALE_HTTP_ERROR`, mismo `err.status`).
+const BSALE_HTTP_TIMEOUT_MS = 20_000;
 const DEFAULT_RECENT_WINDOW_HOURS = 48;
 const DEFAULT_RECENT_PAGE_LIMIT = 100;
 const RECENT_QUERY_MAX_PAGES = 3;
@@ -136,27 +138,6 @@ export class DefaultBsaleHttpClient implements BsaleHttpClient, BsaleVoidDeltaCl
   }
 
   /**
-   * `get` con timeout (T51): el error conserva status + cuerpo de BSale
-   * exactamente igual que `get` (`BSALE_HTTP_ERROR` + `err.status`).
-   * R2.F — solo lo usan los métodos nuevos del delta de anulaciones.
-   */
-  private async getWithTimeout<T = any>(path: string): Promise<T> {
-    const res = await fetch(`${apiBase()}${path}`, {
-      headers: this.baseHeaders(),
-      signal: AbortSignal.timeout(RECENT_QUERY_TIMEOUT_MS),
-    });
-    if (!res.ok) {
-      const bodyText = typeof res.text === 'function' ? await res.text() : '';
-      const err: any = new Error(
-        `BSALE_HTTP_ERROR: ${res.status} ${res.statusText} | ${snippet(bodyText)}`,
-      );
-      err.status = res.status;
-      throw err;
-    }
-    return res.json();
-  }
-
-  /**
    * T51 — documentos anulados recientes: `GET /v1/documents.json` con el
    * filtro `state=1` + ventana `emissiondaterange` acotada (una sola página
    * de `limit`). Fail-closed: solo devuelve items con `state`/`status` == 1
@@ -168,7 +149,7 @@ export class DefaultBsaleHttpClient implements BsaleHttpClient, BsaleVoidDeltaCl
     const windowHours = positiveInt(options.windowHours, DEFAULT_RECENT_WINDOW_HOURS);
     const limit = positiveInt(options.limit, DEFAULT_RECENT_PAGE_LIMIT);
     const { sinceSeconds, untilSeconds } = recentWindowSeconds(windowHours);
-    const data = await this.getWithTimeout<any>(
+    const data = await this.get<any>(
       `/documents.json?state=1&emissiondaterange=[${sinceSeconds},${untilSeconds}]` +
         `&limit=${limit}&offset=0`,
     );
@@ -197,7 +178,7 @@ export class DefaultBsaleHttpClient implements BsaleHttpClient, BsaleVoidDeltaCl
     const out: BsaleRecentReturn[] = [];
     for (let page = 0; page < RECENT_QUERY_MAX_PAGES; page += 1) {
       const offset = page * limit;
-      const data = await this.getWithTimeout<any>(`/returns.json?limit=${limit}&offset=${offset}`);
+      const data = await this.get<any>(`/returns.json?limit=${limit}&offset=${offset}`);
       const items = Array.isArray(data?.items) ? data.items : Array.isArray(data) ? data : [];
       for (const item of items) {
         const referenceDocumentId = referenceDocumentIdOf(item);
@@ -219,7 +200,10 @@ export class DefaultBsaleHttpClient implements BsaleHttpClient, BsaleVoidDeltaCl
   }
 
   async get<T = any>(path: string): Promise<T> {
-    const res = await fetch(`${apiBase()}${path}`, { headers: this.baseHeaders() });
+    const res = await fetch(`${apiBase()}${path}`, {
+      headers: this.baseHeaders(),
+      signal: AbortSignal.timeout(BSALE_HTTP_TIMEOUT_MS),
+    });
     if (!res.ok) {
       const bodyText = typeof res.text === 'function' ? await res.text() : '';
       const err: any = new Error(
@@ -236,6 +220,7 @@ export class DefaultBsaleHttpClient implements BsaleHttpClient, BsaleVoidDeltaCl
       method: 'POST',
       headers: { ...this.baseHeaders(), 'Content-Type': 'application/json' },
       body: JSON.stringify(body),
+      signal: AbortSignal.timeout(BSALE_HTTP_TIMEOUT_MS),
     });
     if (!res.ok) {
       throw new Error(
@@ -250,6 +235,7 @@ export class DefaultBsaleHttpClient implements BsaleHttpClient, BsaleVoidDeltaCl
       method: 'PATCH',
       headers: { ...this.baseHeaders(), 'Content-Type': 'application/json' },
       body: JSON.stringify(body),
+      signal: AbortSignal.timeout(BSALE_HTTP_TIMEOUT_MS),
     });
     if (!res.ok) {
       throw new Error(
@@ -264,6 +250,7 @@ export class DefaultBsaleHttpClient implements BsaleHttpClient, BsaleVoidDeltaCl
       method: 'PUT',
       headers: { ...this.baseHeaders(), 'Content-Type': 'application/json' },
       body: JSON.stringify(body),
+      signal: AbortSignal.timeout(BSALE_HTTP_TIMEOUT_MS),
     });
     if (!res.ok) {
       throw new Error(
@@ -277,6 +264,7 @@ export class DefaultBsaleHttpClient implements BsaleHttpClient, BsaleVoidDeltaCl
     const res = await fetch(`${apiBase()}${path}`, {
       method: 'DELETE',
       headers: this.baseHeaders(),
+      signal: AbortSignal.timeout(BSALE_HTTP_TIMEOUT_MS),
     });
     if (!res.ok) {
       throw new Error(

@@ -20,6 +20,13 @@ export interface ShalomHttpClient {
 
 /** Timeout mínimo documentado para el flujo pesado de Shalom (login 90–120 s). */
 const SHALOM_LOGIN_TIMEOUT_MS = 150_000;
+/**
+ * T57 — timeout del camino AUTENTICADO (`request()` → get/post/delete, el
+ * que usa emit/register-guide), del csrf-cookie (`rawFetch`) y de
+ * `GET /auth/me`. Mismo valor (30 s) y estilo que la descarga binaria del
+ * portal; el login conserva su 150 s.
+ */
+const SHALOM_REQUEST_TIMEOUT_MS = 30_000;
 const SESSION_TTL_MS = 48 * 60 * 60 * 1000;
 
 /**
@@ -148,6 +155,7 @@ export class ShalomHttpClient implements OnModuleInit {
       }
 
       // 1) Cookie de sesión + token XSRF (Sanctum)
+      // T57: rawFetch aplica 30_000 por defecto cuando el caller no manda signal.
       const csrf = await this.rawFetch(`${this.origin}/sanctum/csrf-cookie`, {
         method: 'GET',
         redirect: 'manual',
@@ -302,6 +310,7 @@ export class ShalomHttpClient implements OnModuleInit {
       const me = await fetch(`${this.baseUrl}/auth/me`, {
         method: 'GET',
         headers: this.getAuthHeaders(),
+        signal: AbortSignal.timeout(SHALOM_REQUEST_TIMEOUT_MS),
       });
       const meBody: any = await me.json().catch(() => ({}));
       const u = meBody?.data?.user || meBody?.user;
@@ -367,7 +376,12 @@ export class ShalomHttpClient implements OnModuleInit {
   }
 
   private async rawFetch(url: string, init: RequestInit): Promise<Response> {
-    const res = await fetch(url, init);
+    // T57: ninguna llamada queda sin tope; el caller puede imponer el suyo
+    // (p. ej. el login con SHALOM_LOGIN_TIMEOUT_MS) y ese prevalece.
+    const res = await fetch(url, {
+      ...init,
+      signal: init.signal ?? AbortSignal.timeout(SHALOM_REQUEST_TIMEOUT_MS),
+    });
     if (res.status === 401 || res.status === 409) {
       // Sesión perdida/vencida: el caller decide re-login (ver request())
     }
@@ -454,6 +468,7 @@ export class ShalomHttpClient implements OnModuleInit {
       method,
       headers: this.getAuthHeaders(),
       body: body === undefined ? undefined : JSON.stringify(body),
+      signal: AbortSignal.timeout(SHALOM_REQUEST_TIMEOUT_MS),
     });
 
     if ((res.status === 401 || res.status === 409) && !isRetry) {
@@ -637,6 +652,7 @@ export class ShalomHttpClient implements OnModuleInit {
       const res = await fetch(`${this.baseUrl}/auth/me`, {
         method: 'GET',
         headers: this.getAuthHeaders(),
+        signal: AbortSignal.timeout(SHALOM_REQUEST_TIMEOUT_MS),
       });
       const body: any = await res.json().catch(() => ({}));
       const u = body?.data?.user || body?.user;

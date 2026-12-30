@@ -1,0 +1,21 @@
+-- Remediación guardian-remediation-v1 (T57, R2.25) — índice de las
+-- consultas CALIENTES de auditoría: el panel /settings/audit filtra
+-- `audit_logs` por `actionCode` + `targetRef`, pero solo existían índices
+-- parciales por `userId`, `actionCode` (aislado) y `createdAt`.
+--
+-- CLASE: ADDITIVE-SAFE — sólo `CREATE INDEX IF NOT EXISTS`; no crea ni altera
+-- tablas, no toca datos, no es destructivo. Idempotente.
+--
+-- ESTADO: LISTA PARA APLICAR — se aplica en el próximo deploy con backup
+-- previo (`pnpm db:deploy` / `prisma migrate deploy`, con un `backup.sh
+-- --label <tag>` antes). Todavía NO está aplicada a ninguna base de datos;
+-- el padre la aplica en producción en el momento del deploy (esta tarea no
+-- toca ninguna base). Idempotente: repetir `CREATE INDEX IF NOT EXISTS` sobre
+-- un índice ya existente es un no-op, así que re-ejecutarla es seguro.
+-- Rollback: DROP INDEX "AuditLog_actionCode_targetRef_idx".
+--
+-- Nombres al estilo Prisma (convención `Model_campo_idx`), espejo del
+-- `@@index([actionCode, targetRef])` añadido al modelo AuditLog en
+-- prisma/schema.prisma (db push lo crea desde allí).
+
+CREATE INDEX IF NOT EXISTS "AuditLog_actionCode_targetRef_idx" ON "audit_logs"("actionCode","targetRef");

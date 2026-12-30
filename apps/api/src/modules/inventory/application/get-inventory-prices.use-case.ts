@@ -55,6 +55,26 @@ export interface InventoryPricesResponse {
 }
 
 /**
+ * T57 — caché en memoria de `GET /api/inventory/prices`.
+ *
+ * Cada request ejecutaba paginación viva de BSale + lote GraphQL de Shopify
+ * (el panel remonta por cada clic de fila y ManagePanel vive dos veces en el
+ * DOM). TTL de 60 s por argument-set, single-flight (las idénticas
+ * concurrentes comparten UNA promesa) y memoria acotada a
+ * `PRICES_MAX_ENTRIES` entradas con evicción por orden de inserción.
+ * Las respuestas degradadas (fuente caída → `ok:false`) también se cachean:
+ * si no, un proveedor caído seguiría golpeándose en cada request. Un error
+ * LANZADO (p. ej. Prisma) jamás se cachea: no envenena la caché.
+ */
+const PRICES_TTL_MS = 60_000;
+const PRICES_MAX_ENTRIES = 8;
+
+interface PricesCacheSlot {
+  expiresAt: number;
+  entry: Promise<InventoryPricesResponse>;
+}
+
+/**
  * G-04 — Caso de uso de `GET inventory/prices`: lee los mapeos por el puerto,
  * consulta precios de BSale y Shopify en paralelo (cada fuente degrada con su
  * propio motivo honesto) y compara item a item con la paridad del dominio.
@@ -72,8 +92,39 @@ export class GetInventoryPricesUseCase {
     private readonly shopifyPort?: IShopifyPort,
   ) {}
 
+  /** Caché por argument-set: solo la consulta de precios usa este caso. */
+  private readonly pricesCache = new Map<string, PricesCacheSlot>();
+
   async execute(search?: string): Promise<InventoryPricesResponse> {
-    const trimmedSearch = search?.trim();
+    const key = search?.trim() ?? '';
+    const now = Date.now();
+    const cached = this.pricesCache.get(key);
+    if (cached && now < cached.expiresAt) return cached.entry;
+
+    const entry = this.computePrices(key).catch((err) => {
+      this.pricesCache.delete(key);
+      throw err;
+    });
+    this.pricesCache.set(key, { expiresAt: now + PRICES_TTL_MS, entry });
+    this.evictPricesCache(key);
+    return entry;
+  }
+
+  /** Descarta la entrada más antigua cuando la memoria acotada está llena. */
+  private evictPricesCache(justSetKey: string): void {
+    while (this.pricesCache.size > PRICES_MAX_ENTRIES) {
+      let evicted = false;
+      for (const existingKey of this.pricesCache.keys()) {
+        if (existingKey === justSetKey) continue;
+        this.pricesCache.delete(existingKey);
+        evicted = true;
+        break;
+      }
+      if (!evicted) return;
+    }
+  }
+
+  private async computePrices(trimmedSearch: string): Promise<InventoryPricesResponse> {
     const mappings = await this.mappings.searchPrices(trimmedSearch);
 
     const shopifyVariantIds = mappings
