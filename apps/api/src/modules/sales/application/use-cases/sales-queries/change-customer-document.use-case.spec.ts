@@ -89,6 +89,45 @@ const build = (data: any, erp: any, emit: any) =>
 const actor = { id: 'u-1', email: 'farid@fmienterprise.com', fullName: 'Farid', role: 'Sa' } as any;
 const REASON = 'DNI mal registrado en el pedido';
 
+/**
+ * T55 (S1) — doble con estado COMPARTIDO journal↔orders: ambas filas parten
+ * iguales y el espejo de paridad debe mantenerlas iguales tras la
+ * transición. `order.updateMany` es la superficie tipada (sin ella la
+ * guardia de degradación no espeja, igual que `writeTypedState`).
+ */
+const makeParityData = (order: any) => {
+  const data = makeData(order);
+  const journalRow = { ...order };
+  const ordersRow: any = {
+    id: 'typed-parity-cd',
+    salesId: order.salesId,
+    state: order.state,
+    errorCode: order.errorCode ?? null,
+    customerName: order.customerName ?? null,
+    bsaleDocumentId: order.bsaleDocumentId ?? null,
+    bsaleSerialNumber: order.bsaleSerialNumber ?? null,
+    reviewContext: order.reviewContext ?? null,
+  };
+  data.orderJournal.findUnique = jest.fn(async (args: any) =>
+    args?.where?.id === journalRow.id ? { ...journalRow } : null,
+  );
+  const baseUpdate = data.orderJournal.update;
+  data.orderJournal.update = jest.fn(async (args: any) => {
+    const res = await baseUpdate(args);
+    Object.assign(journalRow, args?.data);
+    return res;
+  });
+  data.order = {
+    ...data.order,
+    updateMany: jest.fn(async (args: any) => {
+      if (args?.where?.salesId !== ordersRow.salesId) return { count: 0 };
+      Object.assign(ordersRow, args.data);
+      return { count: 1 };
+    }),
+  };
+  return { data, journalRow, ordersRow };
+};
+
 describe('ChangeSalesCustomerDocumentUseCase — anulación + re-emisión (S4)', () => {
   it('anula el comprobante BSale, rota el salesId, reescribe la orden en VALIDATED y re-emite UNA vez', async () => {
     const order = makeOrder();
@@ -207,6 +246,37 @@ describe('ChangeSalesCustomerDocumentUseCase — anulación + re-emisión (S4)',
       orderId: ORDER_ID,
       outcome: 'EMITTED',
       bsaleDocumentId: 18340,
+    });
+  });
+
+  it('T55 (S1): la transición a VALIDATED del journal queda espejada en orders (paridad journal↔orders)', async () => {
+    const order = makeOrder({ state: 'REVIEW_REQUIRED', errorCode: 'CLIENT_DNI_UNVERIFIED' });
+    const { data, journalRow, ordersRow } = makeParityData(order);
+    const erp = makeErp();
+    const emit = makeEmit();
+    const useCase = build(data, erp, emit);
+
+    await useCase.execute({
+      identifier: '7001',
+      body: { customerDniRuc: '71234567', reason: REASON },
+      user: actor,
+      ip: '10.0.0.8',
+    });
+
+    // El journal SÍ ejecutó la transición (y rotó el salesId)…
+    expect(journalRow.state).toBe('VALIDATED');
+    expect(journalRow.errorCode).toBe(null);
+    expect(journalRow.salesId).toBe('SHOPIFY-7001-R1');
+    // …y el tipado debe quedar IGUAL. RED previo: `orders` se quedaba en
+    // REVIEW_REQUIRED/CLIENT_DNI_UNVERIFIED mientras el journal avanzaba
+    // (la divergencia viva reportada en producción).
+    expect(ordersRow.state).toBe('VALIDATED');
+    expect(ordersRow.errorCode).toBe(journalRow.errorCode);
+    expect(ordersRow.state).toBe(journalRow.state);
+    expect(data.order.updateMany).toHaveBeenCalledTimes(1);
+    expect(data.order.updateMany).toHaveBeenCalledWith({
+      where: { salesId: 'SHOPIFY-7001' },
+      data: expect.objectContaining({ state: 'VALIDATED', errorCode: null }),
     });
   });
 

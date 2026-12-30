@@ -15,6 +15,7 @@ import {
   buildRemoveLinesBsaleComment,
   resolveReviewOrderTotal,
 } from './resolve-review-order-total';
+import { mirrorStateToTypedOrder } from './update-customer-and-emit.use-case';
 
 /** Body crudo de `POST /sales/orders/:shopifyOrderId/resolve-review`. */
 export interface ResolveSalesReviewBody {
@@ -98,6 +99,11 @@ export class ResolveSalesReviewUseCase {
         where: { id: existing.id },
         data,
       });
+
+      // T55 (S1): paridad journal → orders de la transición recién escrita
+      // (ruta sin transacción: mismo orden secuencial post-write que
+      // `mirrorStateToTypedOrder` del repositorio).
+      await mirrorStateToTypedOrder(this.data, existing.id, existing.salesId);
 
       return updated;
     }
@@ -210,6 +216,13 @@ export class ResolveSalesReviewUseCase {
       const results = await this.data.$transaction(ops);
       const updated = results[results.length - 1];
 
+      // T55 (S1): paridad journal → orders. El `$transaction` de arreglo
+      // (ops pinnadas) no puede alojar la relectura post-write dentro del
+      // tx: el espejo corre tras el commit, con el mismo orden secuencial
+      // que `mirrorStateToTypedOrder` del repositorio (residual documentado:
+      // corte commit → espejo).
+      await mirrorStateToTypedOrder(this.data, order.id, order.salesId);
+
       if (order.bsaleDocumentId) {
         if (bsaleComment) {
           try {
@@ -266,6 +279,9 @@ export class ResolveSalesReviewUseCase {
         },
       });
 
+      // T55 (S1): paridad journal → orders de la transición recién escrita.
+      await mirrorStateToTypedOrder(this.data, order.id, order.salesId);
+
       await writeAudit('STOCK_REVIEW_APPROVED_PHYSICAL', {
         orderNumber: order.orderNumber,
         note,
@@ -289,6 +305,9 @@ export class ResolveSalesReviewUseCase {
           },
         },
       });
+
+      // T55 (S1): paridad journal → orders de la transición recién escrita.
+      await mirrorStateToTypedOrder(this.data, order.id, order.salesId);
 
       await writeAudit('STOCK_REVIEW_CANCELLED_NO_STOCK', {
         orderNumber: order.orderNumber,
@@ -389,6 +408,10 @@ export class ResolveSalesReviewUseCase {
 
       const results = await this.data.$transaction(ops);
       const updated = results[results.length - 1];
+
+      // T55 (S1): paridad journal → orders (misma nota de residual que la
+      // rama remove_lines_and_emit: espejo tras el commit del arreglo).
+      await mirrorStateToTypedOrder(this.data, order.id, order.salesId);
 
       await writeAudit('STOCK_REVIEW_VARIANT_REPLACED', {
         orderNumber: order.orderNumber,
