@@ -86,16 +86,18 @@ describe('DocumentStorageService (Fase 1 Expand — PDFs fuera de Postgres)', ()
       await expect(storage.get('/etc/passwd')).rejects.toThrow();
     });
 
-    it('defaults the directory to SHIPPING_DOCS_DIR env (fallback ./data/shipping-docs)', () => {
+    it('defaults the directory to SHIPPING_DOCS_DIR env (fallback absoluto /data/evidence/shipping-docs)', () => {
       const previous = process.env.SHIPPING_DOCS_DIR;
+      const previousEvidence = process.env.EVIDENCE_DIR;
       try {
         process.env.SHIPPING_DOCS_DIR = '/tmp/custom-shipping-docs';
         expect(new DocumentStorageService().baseDir).toBe(
           path.resolve('/tmp/custom-shipping-docs'),
         );
         delete process.env.SHIPPING_DOCS_DIR;
+        delete process.env.EVIDENCE_DIR;
         expect(new DocumentStorageService().baseDir).toBe(
-          path.resolve('./data/shipping-docs'),
+          '/data/evidence/shipping-docs',
         );
       } finally {
         if (previous === undefined) {
@@ -103,6 +105,93 @@ describe('DocumentStorageService (Fase 1 Expand — PDFs fuera de Postgres)', ()
         } else {
           process.env.SHIPPING_DOCS_DIR = previous;
         }
+        if (previousEvidence === undefined) {
+          delete process.env.EVIDENCE_DIR;
+        } else {
+          process.env.EVIDENCE_DIR = previousEvidence;
+        }
+      }
+    });
+  });
+
+  describe('baseDir default absoluto (T62 — incidente EACCES #1833)', () => {
+    let savedShippingDocsDir: string | undefined;
+    let savedEvidenceDir: string | undefined;
+    let cwdSpy: jest.SpyInstance<string, []> | undefined;
+
+    beforeEach(() => {
+      savedShippingDocsDir = process.env.SHIPPING_DOCS_DIR;
+      savedEvidenceDir = process.env.EVIDENCE_DIR;
+      delete process.env.SHIPPING_DOCS_DIR;
+      delete process.env.EVIDENCE_DIR;
+    });
+
+    afterEach(() => {
+      if (savedShippingDocsDir === undefined) {
+        delete process.env.SHIPPING_DOCS_DIR;
+      } else {
+        process.env.SHIPPING_DOCS_DIR = savedShippingDocsDir;
+      }
+      if (savedEvidenceDir === undefined) {
+        delete process.env.EVIDENCE_DIR;
+      } else {
+        process.env.EVIDENCE_DIR = savedEvidenceDir;
+      }
+      cwdSpy?.mockRestore();
+      cwdSpy = undefined;
+    });
+
+    it('(a) sin SHIPPING_DOCS_DIR ni EVIDENCE_DIR, baseDir es /data/evidence/shipping-docs: absoluto y NO bajo el cwd', () => {
+      // cwd=/app reproduce el contenedor de producción (incidente #1833:
+      // el default relativo ./data/shipping-docs resolvía a /app/data/shipping-docs
+      // y el usuario nestjs no puede mkdir /app/data → EACCES).
+      // Nota: jest inyecta una COPIA de `process` en el sandbox (jest-util
+      // createProcessObject) y `require('process')` devuelve esa copia, pero el
+      // `path.resolve` de los módulos core de Node lee el process REAL; por eso
+      // el espía va en el process real obtenido vía Module._load.
+      const nativeModule = require('module') as {
+        _load(name: string, parent: unknown, isMain: boolean): NodeJS.Process;
+      };
+      const realProcess = nativeModule._load('process', null, false);
+      cwdSpy = jest.spyOn(realProcess, 'cwd').mockReturnValue('/app');
+
+      const service = new DocumentStorageService();
+
+      expect(service.baseDir).toBe('/data/evidence/shipping-docs');
+      expect(path.isAbsolute(service.baseDir)).toBe(true);
+      expect(service.baseDir.startsWith('/app')).toBe(false);
+    });
+
+    it('(b) con EVIDENCE_DIR definido, baseDir es <EVIDENCE_DIR>/shipping-docs', () => {
+      process.env.EVIDENCE_DIR = '/var/tmp/evidence';
+
+      expect(new DocumentStorageService().baseDir).toBe(
+        '/var/tmp/evidence/shipping-docs',
+      );
+    });
+
+    it('(c) SHIPPING_DOCS_DIR gana exactamente como antes (byte-idéntico)', () => {
+      process.env.SHIPPING_DOCS_DIR = '/tmp/custom-shipping-docs';
+      process.env.EVIDENCE_DIR = '/var/tmp/evidence';
+
+      expect(new DocumentStorageService().baseDir).toBe(
+        path.resolve('/tmp/custom-shipping-docs'),
+      );
+    });
+
+    it('(d) write+read round-trip en un tmp dir a través del servicio', async () => {
+      const tmp = await fs.mkdtemp(path.join(os.tmpdir(), 'fuse-t62-roundtrip-'));
+      try {
+        const service = new DocumentStorageService(tmp);
+        const stored = await service.savePdf('1833', PDF_BYTES);
+
+        const loaded = await service.get(stored.storageKey);
+        expect(loaded).not.toBeNull();
+        expect(Buffer.compare(loaded!, PDF_BYTES)).toBe(0);
+        expect(sha256Hex(loaded!)).toBe(stored.sha256);
+        expect(stored.storageKey).toBe(`1833/${stored.sha256}.pdf`);
+      } finally {
+        await fs.rm(tmp, { recursive: true, force: true });
       }
     });
   });

@@ -23,12 +23,20 @@ export {
  * claves `{scope}/{sha256}.{ext}`) y agrega sha256 con verificación de
  * round-trip antes de reportar éxito.
  *
- * Directorio: env `SHIPPING_DOCS_DIR`, default `./data/shipping-docs`.
+ * Directorio: env `SHIPPING_DOCS_DIR`; si no está, `EVIDENCE_DIR` (default
+ * `/data/evidence`) + `/shipping-docs` — siempre ABSOLUTO. El default anterior
+ * era relativo (`./data/shipping-docs`): en el contenedor (cwd=/app) resolvía
+ * a `/app/data/shipping-docs` y el usuario `nestjs` no puede crear `/app/data`
+ * → EACCES `DOCUMENT_STORAGE_UNAVAILABLE` (incidente del pedido #1833).
  */
 export class DocumentStorageService implements DocumentStoragePort {
   readonly baseDir: string;
 
-  constructor(baseDir: string = process.env.SHIPPING_DOCS_DIR || './data/shipping-docs') {
+  constructor(
+    baseDir: string =
+      process.env.SHIPPING_DOCS_DIR ||
+      path.join(process.env.EVIDENCE_DIR || '/data/evidence', 'shipping-docs'),
+  ) {
     this.baseDir = path.resolve(baseDir);
   }
 
