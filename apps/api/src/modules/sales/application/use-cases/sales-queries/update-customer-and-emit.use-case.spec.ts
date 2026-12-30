@@ -59,7 +59,72 @@ const actor = {
   role: 'Op',
 } as any;
 
+/**
+ * T55 (S1) — doble con estado COMPARTIDO journal↔orders para la paridad de
+ * estados: ambas filas parten iguales (REVIEW_REQUIRED) y el espejo debe
+ * mantenerlas iguales tras la verificación manual del cliente.
+ */
+const makeParityData = (order: any) => {
+  const data: any = makeData(order);
+  const journalRow = { ...order };
+  const ordersRow: any = {
+    id: 'typed-parity-uce',
+    salesId: order.salesId,
+    state: order.state,
+    errorCode: order.errorCode ?? null,
+    customerName: order.customerName ?? null,
+    bsaleDocumentId: order.bsaleDocumentId ?? null,
+    bsaleSerialNumber: order.bsaleSerialNumber ?? null,
+    reviewContext: order.reviewContext ?? null,
+  };
+  data.orderJournal.findUnique = jest.fn(async (args: any) =>
+    args?.where?.id === journalRow.id ? { ...journalRow } : null,
+  );
+  const baseUpdate = data.orderJournal.update;
+  data.orderJournal.update = jest.fn(async (args: any) => {
+    const res = await baseUpdate(args);
+    Object.assign(journalRow, args?.data);
+    return res;
+  });
+  data.order = {
+    updateMany: jest.fn(async (args: any) => {
+      if (args?.where?.salesId !== ordersRow.salesId) return { count: 0 };
+      Object.assign(ordersRow, args.data);
+      return { count: 1 };
+    }),
+  };
+  return { data, journalRow, ordersRow };
+};
+
 describe('UpdateSalesCustomerAndEmitUseCase — cliente verificado + emisión (S5)', () => {
+  it('T55 (S1): la transición a VALIDATED queda espejada en orders (paridad journal↔orders)', async () => {
+    const order = makeOrder({ salesId: 'SHOPIFY-6190999999' });
+    const { data, journalRow, ordersRow } = makeParityData(order);
+    const emit = makeEmit();
+    const useCase = build(data, emit);
+
+    await useCase.execute({
+      id: ORDER_ID,
+      body: { customerDniRuc: '72849102', customerName: 'Mateo Quispe Vargas' },
+      user: actor,
+      ip: '10.0.0.5',
+    });
+
+    // El journal SÍ ejecutó la transición…
+    expect(journalRow.state).toBe('VALIDATED');
+    expect(journalRow.errorCode).toBe(null);
+    // …y el tipado debe quedar IGUAL. RED previo: `orders` seguía en
+    // REVIEW_REQUIRED/CLIENT_DNI_UNVERIFIED (la divergencia viva de producción).
+    expect(ordersRow.state).toBe('VALIDATED');
+    expect(ordersRow.errorCode).toBe(journalRow.errorCode);
+    expect(ordersRow.state).toBe(journalRow.state);
+    expect(data.order.updateMany).toHaveBeenCalledTimes(1);
+    expect(data.order.updateMany).toHaveBeenCalledWith({
+      where: { salesId: 'SHOPIFY-6190999999' },
+      data: expect.objectContaining({ state: 'VALIDATED', errorCode: null }),
+    });
+  });
+
   it('escribe los campos del cliente en VALIDATED, audita y dispara la emisión UNA vez', async () => {
     const order = makeOrder();
     const data = makeData(order);

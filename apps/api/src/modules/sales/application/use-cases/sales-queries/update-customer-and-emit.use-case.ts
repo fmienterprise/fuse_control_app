@@ -17,6 +17,60 @@ import {
   normalizeCustomerName,
   validateCustomerName,
 } from '../../../domain/customer-name.rules';
+import { mapLegacyRowToOrder, LegacyOrderRow } from '../../dual-write-orders.service';
+
+/**
+ * T55 (S1) — espejo de la transición de estado recién escrita en
+ * `orders_journal` hacia la fila tipada `orders` (paridad §4.2). Es el
+ * espejo COMPARTIDO de las 6 rutas T55 (change-customer-document,
+ * resolve-review, convert-to-shipping, convert-to-pickup,
+ * reissue-after-void, update-customer-and-emit).
+ *
+ * Semántica idéntica a `PrismaOrderJournalRepository#mirrorStateToTypedOrder`
+ * (T51, ae8c4b3): los valores salen del mapa ÚNICO `mapLegacyRowToOrder`
+ * releyendo la fila YA escrita (misma semántica byte-a-byte que
+ * backfill/paridad) y la guardia de degradación es la de `writeTypedState`:
+ * un doble sin modelo `order` o sin re-lectura del journal simplemente no
+ * espeja (los specs legados siguen verdes); en producción la superficie
+ * siempre existe. Si el espejo falla el error SE PROPOGA (regla T40): la
+ * divergencia no puede quedarse silenciosa.
+ *
+ * `salesId` es la llave BAJO LA CUAL la fila tipada existe (la que el caso
+ * de uso leyó): las rutas que anulan el comprobante rotan el salesId (-R1…)
+ * AL ESCRIBIR, y espejar por la llave nueva no encontraría la fila —
+ * re-keyar `orders` (el puente de rotación) queda fuera de alcance de T55.
+ *
+ * Vive en la capa aplicación porque G-03 prohíbe importar el repositorio
+ * (infraestructura) desde los casos de uso.
+ */
+export async function mirrorStateToTypedOrder(
+  db: { order?: any; orderJournal?: any },
+  orderId: string,
+  salesId?: string | null,
+): Promise<void> {
+  const surface =
+    !!db?.order &&
+    typeof db.orderJournal?.findUnique === 'function' &&
+    typeof db.order.updateMany === 'function';
+  if (!surface) return;
+  const row = await db.orderJournal.findUnique({ where: { id: orderId } });
+  if (!row) return;
+  const key = salesId ?? row.salesId;
+  if (!key) return;
+  const mapped = mapLegacyRowToOrder(row as unknown as LegacyOrderRow);
+  await db.order.updateMany({
+    where: { salesId: key },
+    data: {
+      state: mapped.state,
+      errorCode: mapped.errorCode,
+      customerName: mapped.customerName,
+      bsaleDocumentId: mapped.bsaleDocumentId,
+      bsaleSerialNumber: mapped.bsaleSerialNumber,
+      reviewContext: mapped.reviewContext as any,
+      updatedAt: mapped.updatedAt,
+    },
+  });
+}
 
 export interface UpdateCustomerAndEmitBody {
   customerDniRuc?: string;
@@ -103,6 +157,11 @@ export class UpdateSalesCustomerAndEmitUseCase {
         } as any,
       },
     });
+
+    // T55 (S1): paridad journal → orders de la transición recién escrita
+    // (patrón T51; esta ruta no abre transacción, así que el espejo corre
+    // en el mismo orden secuencial post-write que el repositorio).
+    await mirrorStateToTypedOrder(this.data, order.id, order.salesId);
 
     try {
       await this.data.auditLog.create({

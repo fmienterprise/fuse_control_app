@@ -11,6 +11,7 @@ import { EmitPendingOrdersUseCase } from '../emit-pending-orders.use-case';
 import { bsaleDocRef } from '../../../domain/bsale-doc-ref';
 import { rotateSalesId } from '../../../domain/sales-id-rotation';
 import { BsaleVoidGuardService } from './bsale-void-guard.service';
+import { mirrorStateToTypedOrder } from './update-customer-and-emit.use-case';
 
 export interface ReissueAfterVoidBody {
   reason?: string;
@@ -207,6 +208,14 @@ export class ReissueSalesOrderUseCase {
 
     const results = await this.data.$transaction(ops);
     const updated = results[results.length - 1];
+
+    // T55 (S1): paridad journal → orders de la transición recién escrita.
+    // El arreglo transaccional está pinnado (la auditoría y el update de
+    // estado son ops del tx y el update va el último), así que la relectura
+    // post-write no cabe dentro: el espejo corre tras el commit con el mismo
+    // orden secuencial que `mirrorStateToTypedOrder` del repositorio
+    // (residual documentado: corte commit → espejo).
+    await mirrorStateToTypedOrder(this.data, order.id, order.salesId);
 
     let emission: any = null;
     if (typeof this.emitUseCase?.execute === 'function') {

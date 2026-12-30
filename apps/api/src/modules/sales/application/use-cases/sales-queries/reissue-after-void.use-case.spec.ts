@@ -47,7 +47,74 @@ const build = (data: any, voidGuard: any, emit: any = { execute: jest.fn().mockR
 
 const user = { id: 'user-uuid-9', role: 'Sa' } as any;
 
+/**
+ * T55 (S1) — doble con estado COMPARTIDO journal↔orders para la paridad de
+ * estados: ambas filas parten iguales (FAILED/BSALE_VOIDED) y el espejo
+ * debe mantenerlas iguales tras la re-emisión.
+ */
+const makeParityData = (order: any) => {
+  const data: any = makeData(order);
+  const journalRow = { ...order };
+  const ordersRow: any = {
+    id: 'typed-parity-reissue',
+    salesId: order.salesId,
+    state: order.state,
+    errorCode: order.errorCode ?? null,
+    customerName: order.customerName ?? null,
+    bsaleDocumentId: order.bsaleDocumentId ?? null,
+    bsaleSerialNumber: order.bsaleSerialNumber ?? null,
+    reviewContext: null,
+  };
+  data.orderJournal.findUnique = jest.fn(async (args: any) =>
+    args?.where?.id === journalRow.id ? { ...journalRow } : null,
+  );
+  const baseUpdate = data.orderJournal.update;
+  data.orderJournal.update = jest.fn(async (args: any) => {
+    const res = await baseUpdate(args);
+    Object.assign(journalRow, args?.data);
+    return res;
+  });
+  data.order = {
+    updateMany: jest.fn(async (args: any) => {
+      if (args?.where?.salesId !== ordersRow.salesId) return { count: 0 };
+      Object.assign(ordersRow, args.data);
+      return { count: 1 };
+    }),
+  };
+  return { data, journalRow, ordersRow };
+};
+
 describe('ReissueSalesOrderUseCase — auditoría transaccional (T40 R2.17)', () => {
+  it('T55 (S1): la transición a VALIDATED de la re-emisión queda espejada en orders (paridad journal↔orders)', async () => {
+    const row = makeOrder();
+    const { data, journalRow, ordersRow } = makeParityData(row);
+    const voidGuard = {
+      resolveBsaleVoidForChange: jest.fn().mockResolvedValue({ previousDocId: 18200, info: null }),
+    };
+    const useCase = build(data, voidGuard);
+
+    await useCase.execute({
+      identifier: '19061292925028',
+      body: { reason: 'Prenda perdida; cliente cambia de producto' },
+      user,
+      ip: '10.0.0.8',
+    });
+
+    // El journal SÍ ejecutó la transición (VALIDATED + salesId rotado)…
+    expect(journalRow.state).toBe('VALIDATED');
+    expect(journalRow.salesId).toBe('SHOPIFY-19061292925028-R1');
+    // …y el tipado debe quedar IGUAL. RED previo: `orders` seguía en
+    // FAILED/BSALE_VOIDED (la divergencia viva de producción).
+    expect(ordersRow.state).toBe('VALIDATED');
+    expect(ordersRow.errorCode).toBe(journalRow.errorCode);
+    expect(ordersRow.state).toBe(journalRow.state);
+    expect(data.order.updateMany).toHaveBeenCalledTimes(1);
+    expect(data.order.updateMany).toHaveBeenCalledWith({
+      where: { salesId: 'SHOPIFY-19061292925028' },
+      data: expect.objectContaining({ state: 'VALIDATED', errorCode: null }),
+    });
+  });
+
   it('escribe ORDER_REISSUED_AFTER_VOID en la MISMA $transaction que las escrituras de estado', async () => {
     const row = makeOrder();
     const data = makeData(row);

@@ -23,6 +23,7 @@ import {
 } from '../../../domain/customer-name.rules';
 import { SalesOrderLookupService } from './sales-order-lookup.service';
 import { BsaleVoidGuardService } from './bsale-void-guard.service';
+import { mirrorStateToTypedOrder } from './update-customer-and-emit.use-case';
 
 export interface ChangeCustomerDocumentBody {
   customerDniRuc?: string;
@@ -177,6 +178,15 @@ export class ChangeSalesCustomerDocumentUseCase {
       }),
     ]);
     const updatedOrder = updated[updated.length - 1];
+
+    // T55 (S1): paridad journal → orders de la transición recién escrita.
+    // El `$transaction` de arreglo (ops pinnadas: observación + journal) no
+    // puede alojar la relectura post-write dentro del tx, así que el espejo
+    // corre tras el commit con el mismo orden secuencial que
+    // `mirrorStateToTypedOrder` del repositorio (residual documentado: un
+    // corte entre commit y espejo dejaría la divergencia, ventana mínima
+    // frente al hueco permanente anterior).
+    await mirrorStateToTypedOrder(this.data, order.id, oldSalesId);
 
     try {
       await this.data.auditLog.create({

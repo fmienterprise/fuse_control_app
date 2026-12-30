@@ -69,6 +69,46 @@ const makeData = (row: any) => {
 };
 
 /**
+ * T55 (S1) — doble con estado COMPARTIDO journal↔orders para la paridad de
+ * estados: ambas filas parten iguales (FAILED/BSALE_VOIDED tras anular en
+ * BSale) y el espejo debe mantenerlas iguales tras la conversión.
+ */
+const makeParityData = (row: any) => {
+  const data = makeData(row);
+  const journalRow = { ...row };
+  const ordersRow: any = {
+    id: 'typed-parity-ship',
+    salesId: row.salesId,
+    state: row.state,
+    errorCode: row.errorCode ?? null,
+    customerName: row.customerName ?? null,
+    bsaleDocumentId: row.bsaleDocumentId ?? null,
+    bsaleSerialNumber: row.bsaleSerialNumber ?? null,
+    reviewContext: null,
+  };
+  data.orderJournal.findUnique = jest.fn(async (args: any) =>
+    args?.where?.id === journalRow.id ? { ...journalRow } : null,
+  );
+  const baseUpdate = data.orderJournal.update;
+  data.orderJournal.update = jest.fn(async (args: any) => {
+    const res = await baseUpdate(args);
+    Object.assign(journalRow, args?.data);
+    return res;
+  });
+  data.order.findUnique = jest.fn(async (args: any) =>
+    args?.where?.salesId === ordersRow.salesId
+      ? { ...ordersRow, shipment: { flowState: 'QUOTE_CONFIRMED' } }
+      : null,
+  );
+  data.order.updateMany = jest.fn(async (args: any) => {
+    if (args?.where?.salesId !== ordersRow.salesId) return { count: 0 };
+    Object.assign(ordersRow, args.data);
+    return { count: 1 };
+  });
+  return { data, journalRow, ordersRow };
+};
+
+/**
  * T46 (S1, R2.13) — observador de atomicidad: registra cada escritura con
  * la bandera de «transacción abierta» en el instante de la llamada, para
  * probar que el espejo `writeTypedState` y la auditoría ocurren DENTRO de
@@ -101,6 +141,109 @@ function instrumentAtomicity(data: any) {
 }
 
 describe('ConvertSalesOrderToShippingUseCase — espejo tipado Fase 4 (writeTypedState)', () => {
+  it('T55 (S1): la transición a VALIDATED de la conversión con anulación queda espejada en orders (paridad journal↔orders)', async () => {
+    const row = makeOrder({
+      state: 'FAILED',
+      errorCode: 'BSALE_VOIDED',
+      bsaleDocumentId: 18336,
+      bsaleSerialNumber: 'TK08-1080',
+    });
+    const { data, journalRow, ordersRow } = makeParityData(row);
+    // Observador de atomicidad del espejo de ESTADOS: ¿corrió con la
+    // transacción abierta (T46) o después del commit?
+    let mirrorInTx = false;
+    let inTx = false;
+    const runTx = data.$transaction;
+    data.$transaction = jest.fn(async (arg: any) => {
+      inTx = true;
+      try {
+        return await runTx(arg);
+      } finally {
+        inTx = false;
+      }
+    });
+    const baseUpdateMany = data.order.updateMany;
+    data.order.updateMany = jest.fn(async (args: any) => {
+      mirrorInTx = inTx;
+      return baseUpdateMany(args);
+    });
+    const lookup = { findByAnyIdentifier: jest.fn().mockResolvedValue(row) };
+    const voidGuard = {
+      resolveBsaleVoidForChange: jest.fn().mockResolvedValue({
+        previousDocId: 18336,
+        info: { mode: 'api' },
+      }),
+    };
+    const shippingVariants = { resolveShippingVariantId: jest.fn().mockReturnValue(453) };
+    const useCase = new ConvertSalesOrderToShippingUseCase(
+      data as any,
+      lookup as any,
+      voidGuard as any,
+      shippingVariants as any,
+    );
+
+    await useCase.execute({
+      identifier: '9004',
+      body: {
+        reason: 'Anulado; cliente cambia a envío',
+        shippingAddress: 'Av. Los Olivos 123',
+      },
+      user: { id: 'u1', role: 'Op' } as any,
+    });
+
+    // El journal SÍ ejecutó la transición (VALIDATED + salesId rotado)…
+    expect(journalRow.state).toBe('VALIDATED');
+    expect(journalRow.salesId).toBe('SHOPIFY-9004-R1');
+    // …y el tipado debe quedar IGUAL. RED previo: `orders` seguía en
+    // FAILED/BSALE_VOIDED (la divergencia viva de producción).
+    expect(ordersRow.state).toBe('VALIDATED');
+    expect(ordersRow.errorCode).toBe(journalRow.errorCode);
+    expect(ordersRow.state).toBe(journalRow.state);
+    expect(data.order.updateMany).toHaveBeenCalledTimes(1);
+    expect(data.order.updateMany).toHaveBeenCalledWith({
+      where: { salesId: 'SHOPIFY-9004' },
+      data: expect.objectContaining({ state: 'VALIDATED', errorCode: null }),
+    });
+    // …y DENTRO de la misma transacción que el cambio de estado (T46): un
+    // corte entre el journal y el espejo ya no puede dejarlos divergentes.
+    expect(mirrorInTx).toBe(true);
+  });
+
+  it('T55 (S1): un fallo del espejo de estados SE SUPERFICA (no se traga en silencio)', async () => {
+    const row = makeOrder({
+      state: 'FAILED',
+      errorCode: 'BSALE_VOIDED',
+      bsaleDocumentId: 18336,
+      bsaleSerialNumber: 'TK08-1080',
+    });
+    const { data } = makeParityData(row);
+    data.order.updateMany.mockRejectedValue(
+      new Error('STATE_MIRROR_FAILED: orders no disponible'),
+    );
+    const lookup = { findByAnyIdentifier: jest.fn().mockResolvedValue(row) };
+    const voidGuard = {
+      resolveBsaleVoidForChange: jest.fn().mockResolvedValue({
+        previousDocId: 18336,
+        info: { mode: 'api' },
+      }),
+    };
+    const shippingVariants = { resolveShippingVariantId: jest.fn().mockReturnValue(453) };
+    const useCase = new ConvertSalesOrderToShippingUseCase(
+      data as any,
+      lookup as any,
+      voidGuard as any,
+      shippingVariants as any,
+    );
+
+    await expect(
+      useCase.execute({
+        identifier: '9004',
+        body: { reason: 'Anulado; cliente cambia a envío', shippingAddress: 'Av. Los Olivos 123' },
+        user: { id: 'u1', role: 'Op' } as any,
+      }),
+    ).rejects.toThrow('STATE_MIRROR_FAILED');
+  });
+
   it('persiste la dirección en el legado Y replica destination/carrier al modelo tipado', async () => {
     const row = makeOrder();
     const data = makeData(row);

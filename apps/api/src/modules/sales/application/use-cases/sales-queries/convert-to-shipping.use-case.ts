@@ -18,6 +18,7 @@ import { addShippingToGross } from '../../../domain/shipping-service-totals';
 import { SalesOrderLookupService } from './sales-order-lookup.service';
 import { BsaleVoidGuardService } from './bsale-void-guard.service';
 import { writeTypedState, TypedWriteDb } from '../../dual-write-orders.service';
+import { mirrorStateToTypedOrder } from './update-customer-and-emit.use-case';
 
 export interface ConvertToShippingBody {
   reason?: string;
@@ -202,6 +203,13 @@ export class ConvertSalesOrderToShippingUseCase {
       const results: any[] = [];
       for (const op of ops) results.push(await op);
       const updated = results[results.length - 1];
+
+      // T55 (S1): paridad journal → orders DENTRO de la misma transacción
+      // (T46): la conversión ya no puede commitearse con `orders` en el
+      // estado anterior. Espeja con el mapa compartido la transición que el
+      // update de arriba acaba de escribir (la fila tipada vive bajo el
+      // salesId leído; la rotación -R1 es del journal).
+      await mirrorStateToTypedOrder(tx, order.id, oldSalesId);
 
       if (typeof (tx as any).$executeRaw === 'function') {
         // Escritura 100% tipada (§4.2): dirección/distrito/provincia →
