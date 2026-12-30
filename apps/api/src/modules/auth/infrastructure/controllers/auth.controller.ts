@@ -12,7 +12,8 @@ import {
 import { Request, Response } from 'express';
 import { LoginUseCase } from '../../application/use-cases/login.use-case';
 import { VerifyStepUpUseCase } from '../../application/use-cases/verify-step-up.use-case';
-import { LoginRequestDto, StepUpVerifyDto, AuthUser } from '@fuse/shared-types';
+import { StepUpVerifyDto, AuthUser } from '@fuse/shared-types';
+import { LoginRequestDto } from '../../interface/dto/login-request.dto';
 import { JwtAuthGuard } from '../guards/jwt-auth.guard';
 import { CurrentUser } from '../decorators/current-user.decorator';
 

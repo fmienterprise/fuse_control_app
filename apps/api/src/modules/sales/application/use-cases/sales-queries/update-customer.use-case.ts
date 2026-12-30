@@ -20,18 +20,17 @@ import {
   writeTypedState,
   TypedWriteDb,
 } from '../../dual-write-orders.service';
+import { UpdateCustomerBody } from '../../../interface/dto/update-customer.dto';
 
-export interface UpdateCustomerBody {
-  customerName?: string;
-  customerDniRuc?: string;
-  customerDocument?: string;
-  customerPhone?: string;
-  customerAddress?: string;
-  customerDistrict?: string;
-  customerProvince?: string;
-  salesChannel?: string;
-  sellerName?: string;
-}
+/**
+ * R2.1 — `UpdateCustomerBody` era una `interface` (se borra en runtime), así
+ * que el metatype que el ValidationPipe global veía en `@Body()` era `Object`
+ * y la ruta no validaba nada. Ahora es una CLASE con class-validator
+ * (`interface/dto/update-customer.dto.ts`, forma 1:1 + `customerDocumentType`
+ * que el panel siempre envía) y se re-exporta aquí para conservar el import
+ * de `sales.controller.ts` sin romper a ningún consumidor.
+ */
+export { UpdateCustomerBody };
 
 /**
  * `POST /sales/orders/:id/update-customer` — T18 (S18): Actualiza los
