@@ -36,7 +36,8 @@ import {
  * delega en los casos de uso; ya no consulta Prisma ni orquesta la campaña.
  *
  * `GET/POST promotions/...` — contrato idéntico al original: rutas, guards,
- * roles, `@HttpCode(200)` en rollback/activate, parámetros y JSON de
+ * roles (R2.6: `GET campaigns` acotado a Sa/Ow, el mínimo privilegiado del
+ * módulo), `@HttpCode(200)` en rollback/activate, parámetros y JSON de
  * respuesta (los casos de uso devuelven el payload exacto).
  */
 @Controller('promotions')
@@ -49,7 +50,14 @@ export class PromotionsController {
     private readonly activateCampaignUseCase: ActivateCampaignUseCase,
   ) {}
 
+  /**
+   * R2.6 — lectura con los roles de mínimo privilegio del módulo: igual que
+   * rollback/activate (los explícitos más restrictivos). Sin @Roles el
+   * RolesGuard devuelve true para cualquier rol autenticado y hasta CATALOG
+   * leía el pricing de campañas.
+   */
   @Get('campaigns')
+  @Roles(UserRole.SUPER_ADMIN, UserRole.OWNER)
   getCampaigns(): Promise<ListCampaignsResponse> {
     return this.listCampaignsUseCase.execute();
   }

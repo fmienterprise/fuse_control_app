@@ -1,4 +1,5 @@
-import { RequestMethod, UnauthorizedException } from '@nestjs/common';
+import { ForbiddenException, RequestMethod, UnauthorizedException } from '@nestjs/common';
+import { Reflector } from '@nestjs/core';
 import { AuthUser, UserRole } from '@fuse/shared-types';
 import { JwtAuthGuard } from '../../auth/infrastructure/guards/jwt-auth.guard';
 import { RolesGuard } from '../../auth/infrastructure/guards/roles.guard';
@@ -56,7 +57,12 @@ describe('PromotionsController — contrato HTTP del módulo de promociones', ()
       RequestMethod.GET,
     );
     expect(Reflect.getMetadata('path', proto.getCampaigns)).toBe('campaigns');
-    expect(Reflect.getMetadata(ROLES_KEY, proto.getCampaigns)).toBeUndefined();
+    // R2.6 — ya no hay metadata ausente: GET campaigns exige roles explícitos
+    // (mismo mínimo privilegio que rollback/activate: Sa/Ow).
+    expect(Reflect.getMetadata(ROLES_KEY, proto.getCampaigns)).toEqual([
+      UserRole.SUPER_ADMIN,
+      UserRole.OWNER,
+    ]);
 
     expect(Reflect.getMetadata('method', proto.uploadCampaign)).toBe(
       RequestMethod.POST,
@@ -165,6 +171,25 @@ describe('PromotionsController — contrato HTTP del módulo de promociones', ()
       campaignId: 'camp-1',
     });
     expect(activate.execute).toHaveBeenCalledWith('camp-2');
+  });
+
+  it('R2.6 — RolesGuard exige roles explícitos en GET campaigns (la metadata ya no falta)', () => {
+    const guard = new RolesGuard(new Reflector());
+    const fn = (PromotionsController.prototype as any).getCampaigns;
+    const ctx = (role: string) =>
+      ({
+        getHandler: () => fn,
+        getClass: () => ({}),
+        switchToHttp: () => ({ getRequest: () => ({ user: { role } }) }),
+      }) as any;
+
+    // Antes del fix no había @Roles: el guard devolvía true para CUALQUIER
+    // rol autenticado y cualquier rol leía el pricing de campañas.
+    expect(() => guard.canActivate(ctx(UserRole.CATALOG))).toThrow(ForbiddenException);
+    expect(() => guard.canActivate(ctx(UserRole.OPERATOR))).toThrow(ForbiddenException);
+    expect(() => guard.canActivate(ctx('SinRol'))).toThrow(ForbiddenException);
+    expect(guard.canActivate(ctx(UserRole.OWNER))).toBe(true);
+    expect(guard.canActivate(ctx(UserRole.SUPER_ADMIN))).toBe(true);
   });
 
   it('propaga el error del caso de uso sin traducirlo', async () => {
