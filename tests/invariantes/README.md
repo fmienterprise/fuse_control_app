@@ -1,7 +1,7 @@
 # tests/invariantes — pruebas de las invariantes de INVARIANTES.md
 
 Cada archivo de este directorio prueba una promesa de la tabla de `INVARIANTES.md`
-(la lista PROPUESTA pendiente de corrección del usuario).
+(lista **APROBADA POR EL USUARIO (2026-12-29)**, 9/9 invariantes con test).
 
 ## Cómo se ejecutan
 
@@ -25,8 +25,11 @@ máquina, sin `node_modules`, sin Docker y sin red.
 - Prohibido tocar código de la aplicación desde este directorio (modo atacar:
   atacar no arregla).
 
-## Estado (pase inicial sobre bdb6abf)
+## Estado (2026-12-29): 9/9 invariantes aprobadas con test
 
-Los archivos concretos de esta tabla están **pendientes de aprobación de
-superficie de escritura** por el orquestador; el análisis y la evidencia de
-cada regla viven en `adversarial-report.md` (raíz del repo).
+Las 9 invariantes de `INVARIANTES.md` están **APROBADAS POR EL USUARIO
+(2026-12-29)** y las 9 tienen test ejecutable en este directorio (uno por
+fila): INV-001…INV-007 e INV-009 del pase inicial + INV-008
+(`invariante-008-cambio-contrato.test.ts`, añadido con la aprobación). El
+análisis y la evidencia de cada regla viven en `adversarial-report.md`
+(raíz del repo).

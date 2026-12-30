@@ -156,6 +156,34 @@ configuración → «primera instalación» exit 0; base inexistente → exit 1.
 - **Doble clic/cursores de red** (caso 10) y **carreras webhook** (INV-005): sin entorno determinista de red.
 - **Sin Docker/BD**: nada de pg-int; INV-004 (atomicidad) e INV-005 (carrera) solo verificados por lectura de código.
 
+## Addendum 2026-12-29 — invariantes aprobadas por el usuario (cobertura 9/9)
+
+El usuario aprobó las 9 invariantes de `INVARIANTES.md` tal como están escritas
+(«LAS INVARIANTES, HAZLA TODOS ES CORRECTO»): todas pasan de «PROPUESTA —
+PENDIENTE DE CORRECCIÓN DEL USUARIO» a **APROBADA POR EL USUARIO (2026-12-29)**.
+
+- **Cobertura 9/9:** cada invariante tiene test ejecutable en `tests/invariantes/`
+  (uno por fila). INV-008 (gates de los botones destructivos, Naysha Chain 6)
+  estrenó `tests/invariantes/invariante-008-cambio-contrato.test.ts` (verde):
+  protege por `data-testid` los gates reales de `btn-convert-rt-to-shipping`
+  (Web 49 + canSwapOrReissue), `btn-convert-shipping-to-rt` (Web 50 +
+  canSwapOrReissue), `btn-swap-or-reissue` (canSwapOrReissue) y
+  `btn-void-dispatch-and-revert` (showVoidDispatchButton → canVoidDispatchAndRevert).
+- Suite completa `node --test 'tests/invariantes/**/*.test.ts'` → **23/23 verdes**
+  sobre f70f924 (antes: 20/20 + el test nuevo).
+- Sabotajes verificados en copias scratch (`/tmp/inv-sab-OUHqnX`, fuera del
+  worktree, la app jamás se tocó): verde → rojo en los 3 — INV-008 (retirado
+  `&& canSwapOrReissue` del gate Web 49), INV-005 (eliminada la consulta
+  `findByShopifyOrderId` previa al insert), INV-009 (servidor leyendo
+  `body.recalculatedTotalPen`).
+- Alcance INV-008 reportado al orquestador: la lectura «Web 49/50 +
+  canSwapOrReissue» cubre los botones void↔reissue que gatea la Chain 6 (los
+  que nombra la fila); `btn-void-dispatch-and-revert` («Anular DC01») se gatea
+  con `canVoidDispatchAndRevert` (ADMIN + estado final de flujo, pinneado por
+  `sales-view-helpers.test.ts`) — estrecharlo a 49/50 + canSwapOrReissue
+  requeriría `cambio-invariantes-aprobado` porque lo haría inalcanzable en su
+  caso de uso.
+
 ---
 
 - T43 (S1) — Guardián test-adversarial: init (.adversarial/, INVARIANTES.md, gate, CI) + batería adversarial sobre bdb6abf
