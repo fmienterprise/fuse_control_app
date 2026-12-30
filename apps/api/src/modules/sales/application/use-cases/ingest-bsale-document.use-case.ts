@@ -676,4 +676,53 @@ export class IngestBsaleDocumentUseCase {
       channel,
     };
   }
+
+  /**
+   * T51 — Entrada del delta de anulaciones: aplica la transición
+   * BSALE_VOIDED ya conocida por una señal externa (documento listado en
+   * `state=1`, o Nota de Crédito/devolución cuyo `reference_document` apunta
+   * al documento — el ojo ciego de `mapBsaleStateToInternal`, que solo ve
+   * `state===1` y deja el original en `state:0`) SIN re-leer el documento en
+   * BSale.
+   *
+   * Reutiliza exactamente la ruta existente (`synchronizeExistingOrder` →
+   * CAS winner-only `transitionToBsaleVoided` + auditoría
+   * `SALE_DOCUMENT_VOIDED`), por lo que conserva sus invariantes:
+   * idempotencia (una sola transición por carrera), «active reads never
+   * resurrect FAILED» y «solo el ganador audita».
+   *
+   * `applied` = la fila estaba activa y esta llamada dirigió la transición
+   * por el CAS (una carrera perdida queda en `true`: la anulación ya la estaba
+   * aplicando otro ciclo). `salesId` = id del journal encontrado, o null.
+   */
+  async applyVoidTransition(payload: {
+    bsaleDocumentId: number;
+    documentTypeId: number;
+  }): Promise<{ applied: boolean; salesId: string | null }> {
+    const bsaleDocumentId = Number(payload?.bsaleDocumentId);
+    if (!Number.isFinite(bsaleDocumentId) || bsaleDocumentId <= 0) {
+      throw new Error(`INVALID_BSALE_DOCUMENT_ID: ${String(payload?.bsaleDocumentId)}`);
+    }
+    const documentTypeId = Number(payload?.documentTypeId);
+    if (!Number.isFinite(documentTypeId) || documentTypeId <= 0) {
+      throw new Error(`INVALID_BSALE_DOCUMENT_TYPE_ID: ${String(payload?.documentTypeId)}`);
+    }
+
+    const existing = await this.repo.findByBsaleDocumentId(bsaleDocumentId, documentTypeId);
+    if (!existing) return { applied: false, salesId: null };
+
+    const wasActive = !(
+      existing.state === OrderState.FAILED && existing.errorCode === 'BSALE_VOIDED'
+    );
+    await this.synchronizeExistingOrder({
+      existing,
+      bsaleDocumentId,
+      documentTypeId,
+      serialNumber: existing.bsaleSerialNumber ?? null,
+      externalState: OrderState.FAILED,
+      externalErrorCode: 'BSALE_VOIDED',
+      channel: (existing.channel as OrderChannel) || resolveChannel({}),
+    });
+    return { applied: wasActive, salesId: existing.id };
+  }
 }

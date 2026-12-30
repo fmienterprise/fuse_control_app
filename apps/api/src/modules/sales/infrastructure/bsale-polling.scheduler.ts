@@ -1,7 +1,11 @@
 import { Inject, Injectable, Logger, Optional } from '@nestjs/common';
 import { Cron } from '@nestjs/schedule';
+import { Prisma } from '@prisma/client';
 import { BsaleErpAdapter } from '../../../shared/adapters/bsale/bsale-erp.adapter';
-import { DefaultBsaleHttpClient } from '../../../shared/adapters/bsale/bsale-http.client';
+import {
+  BsaleVoidDeltaClient,
+  DefaultBsaleHttpClient,
+} from '../../../shared/adapters/bsale/bsale-http.client';
 import { ERP_PORT } from '../../../shared/ports/erp.port';
 import { PrismaService } from '../../../shared/infrastructure/prisma.service';
 
@@ -14,6 +18,15 @@ export interface IBsaleDocumentIngestionUseCase {
     isDuplicate: boolean;
     channel?: 'WEB' | 'REDES' | 'TIENDA';
   }>;
+  /**
+   * T51 — delta de anulaciones: aplica la transición BSALE_VOIDED ya
+   * conocida por una señal externa (documents state=1 / Nota de Crédito)
+   * sin re-leer el documento en BSale.
+   */
+  applyVoidTransition(payload: {
+    bsaleDocumentId: number;
+    documentTypeId: number;
+  }): Promise<{ applied: boolean; salesId: string | null }>;
 }
 
 export interface BsalePollingRunSummary {
@@ -29,6 +42,10 @@ const DEFAULT_POLL_LIMIT = 50;
 const DEFAULT_VOID_SWEEP_BATCH = 25;
 const DEFAULT_POLL_INTERVAL_MINUTES = 5;
 const DEFAULT_MIN_POLL_DATE = '2026-12-01T00:00:00.000Z';
+/** T51 — ventana (horas) y límite de página de la consulta directa de
+ * anulaciones por tick (2 HTTP: documents state=1 + returns.json). */
+const VOID_DELTA_WINDOW_HOURS = 48;
+const VOID_DELTA_PAGE_LIMIT = 100;
 
 function resolveMinPollDate(): Date {
   const raw = process.env.BSALE_POLL_MIN_DATE?.trim();
@@ -149,6 +166,7 @@ export function computeNextCronRun(
 export class SalesBsalePollingScheduler {
   private readonly logger = new Logger(SalesBsalePollingScheduler.name);
   private readonly bsaleErp: BsaleErpAdapter;
+  private readonly bsaleHttp: BsaleVoidDeltaClient;
   private isPolling = false;
   private lastSync: Date | null = null;
   private lastRunAt: Date | null = null;
@@ -168,8 +186,12 @@ export class SalesBsalePollingScheduler {
     private readonly ingestBsaleDocumentUseCase?: IBsaleDocumentIngestionUseCase | null,
     @Optional()
     private readonly prisma?: PrismaService | null,
+    /** T51 — cliente HTTP del delta de anulaciones (documents state=1 + returns). */
+    @Optional()
+    bsaleHttp?: DefaultBsaleHttpClient | null,
   ) {
     this.bsaleErp = bsaleErp ?? new BsaleErpAdapter(new DefaultBsaleHttpClient());
+    this.bsaleHttp = bsaleHttp ?? new DefaultBsaleHttpClient();
   }
 
   getLastSync(): Date | null {
@@ -218,6 +240,7 @@ export class SalesBsalePollingScheduler {
     this.lastRunAt = new Date(now);
     await this.pollRecentDocuments();
     await this.sweepOpenDocumentsForVoids();
+    await this.runVoidDelta();
   }
 
   /**
@@ -278,6 +301,132 @@ export class SalesBsalePollingScheduler {
       this.isSweeping = false;
     }
     return { checked, errors };
+  }
+
+  /**
+   * T51 — Paso delta de anulaciones por tick (consulta directa, ~2 HTTP):
+   * (a) documentos BSale en `state=1` de la ventana reciente → cruce con
+   *     órdenes activas del journal → MISMA transición BSALE_VOIDED que el
+   *     barrido;
+   * (b) devoluciones/Notas de Crédito recientes → `reference_document` →
+   *     cruce: la NC deja el documento original en `state:0` (ojo ciego de
+   *     `mapBsaleStateToInternal`), así que la NC ES la señal de anulación.
+   *
+   * Idempotencia: el cruce solo devuelve filas aún activas y la ruta de
+   * transición existente es CAS winner-only con «active reads never resurrect
+   * FAILED», así que una segunda corrida no duplica nada. La red de seguridad
+   * del barrido (`sweepOpenDocumentsForVoids`) queda intacta y sigue
+   * cubriendo lo que el delta no ve (p. ej. anulaciones de documentos cuya
+   * emisión cae fuera de la ventana).
+   */
+  async runVoidDelta(): Promise<{ voidedDocuments: number; voidedReturns: number; errors: number }> {
+    const ingest = this.ingestBsaleDocumentUseCase;
+    const http = this.bsaleHttp;
+    if (!this.prisma || !ingest || !http) {
+      return { voidedDocuments: 0, voidedReturns: 0, errors: 0 };
+    }
+
+    let voidedDocuments = 0;
+    let voidedReturns = 0;
+    let errors = 0;
+
+    const applyMatches = async (
+      documentIds: number[],
+      target: 'voidedDocuments' | 'voidedReturns',
+    ): Promise<void> => {
+      const matches = await this.crossActiveJournalRows(documentIds);
+      for (const match of matches) {
+        try {
+          const result = await ingest.applyVoidTransition({
+            bsaleDocumentId: match.bsaleDocumentId,
+            documentTypeId: match.documentTypeId,
+          });
+          if (result.applied) {
+            if (target === 'voidedDocuments') voidedDocuments += 1;
+            else voidedReturns += 1;
+          }
+        } catch (err: any) {
+          errors += 1;
+          this.logger.error(
+            `[BSALE VOID DELTA] Error aplicando anulación al documento #${match.bsaleDocumentId}: ${String(err?.message || err)}`,
+          );
+        }
+      }
+    };
+
+    try {
+      const voidedDocs = await http.listRecentVoidedDocuments({
+        windowHours: VOID_DELTA_WINDOW_HOURS,
+        limit: VOID_DELTA_PAGE_LIMIT,
+      });
+      if (voidedDocs.length > 0) {
+        await applyMatches(
+          voidedDocs.map((doc) => doc.id),
+          'voidedDocuments',
+        );
+      }
+    } catch (err: any) {
+      errors += 1;
+      this.logger.error(
+        `[BSALE VOID DELTA] Error listando documentos anulados: ${String(err?.message || err)}`,
+      );
+    }
+
+    try {
+      const recentReturns = await http.listRecentReturns({
+        windowHours: VOID_DELTA_WINDOW_HOURS,
+        limit: VOID_DELTA_PAGE_LIMIT,
+      });
+      const referenceIds = recentReturns
+        .map((ret) => ret.referenceDocumentId)
+        .filter((id) => Number.isFinite(id) && id > 0);
+      if (referenceIds.length > 0) {
+        await applyMatches(referenceIds, 'voidedReturns');
+      }
+    } catch (err: any) {
+      errors += 1;
+      this.logger.error(
+        `[BSALE VOID DELTA] Error listando devoluciones: ${String(err?.message || err)}`,
+      );
+    }
+
+    this.logger.log(
+      `[BSALE VOID DELTA] anuladosDocs=${voidedDocuments} anuladosNC=${voidedReturns} errores=${errors}`,
+    );
+    return { voidedDocuments, voidedReturns, errors };
+  }
+
+  /**
+   * Cruce acotado del delta: las filas del journal todavía ACTIVAS (sin
+   * anular) cuyo `bsaleDocumentId` está en la lista consultada. Mismo
+   * predicado de elegibilidad que el barrido (sin FAILED+BSALE_VOIDED y sin
+   * órdenes despachadas/entregadas) para que el delta nunca haga algo que el
+   * barrido deliberadamente no hace. Una sola consulta por lista (los ids
+   * vienen ya limitados por el cliente: ventana + página).
+   */
+  private async crossActiveJournalRows(
+    documentIds: number[],
+  ): Promise<Array<{ bsaleDocumentId: number; documentTypeId: number }>> {
+    const ids = [...new Set(documentIds.map(Number).filter((id) => Number.isFinite(id) && id > 0))];
+    if (!ids.length || !this.prisma) return [];
+    const rows = await this.prisma.$queryRaw<Array<{ bsaleDocumentId: number; documentTypeId: number }>>`
+      SELECT "bsaleDocumentId", "documentTypeId"
+        FROM orders_journal
+       WHERE "bsaleDocumentId" IN (${Prisma.join(ids)})
+         AND "documentTypeId" IS NOT NULL
+         AND NOT (state = 'FAILED' AND "errorCode" = 'BSALE_VOIDED')
+         AND NOT EXISTS (
+           SELECT 1
+             FROM orders o
+             JOIN order_shipments s ON s.order_id = o.id
+            WHERE o.sales_id = orders_journal."salesId"
+              AND s.flow_state IN ('DISPATCHED', 'DELIVERED_STORE')
+         )
+    `;
+    return (rows ?? []).map((row) => ({
+      bsaleDocumentId: Number(row.bsaleDocumentId),
+      documentTypeId: Number(row.documentTypeId),
+    }));
   }
 
   async pollRecentDocuments(): Promise<BsalePollingRunSummary> {
