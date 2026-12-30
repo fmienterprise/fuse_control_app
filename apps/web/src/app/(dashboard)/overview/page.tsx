@@ -102,32 +102,43 @@ export default function OverviewPage() {
   const [isLoading, setIsLoading] = useState(true);
 
   useEffect(() => {
+    let cancelled = false;
+    // T42 — página acotada: el backend soporta `limit`, así que overview pide
+    // solo los 8 pedidos más recientes en lugar de la colección completa.
+    // Los conteos salen de `metrics` del propio endpoint: `total` (global) y
+    // los KPIs de modalidad `shippingCount`/`pickupCount` (campos agregativos
+    // server-side — con la ventana acotada ya no podían derivarse de las 8
+    // filas sin mostrar números equivocados). totalCatalog conserva su fetch
+    // dedicada de /api/catalog-mappings (no acepta limit, solo status/search).
     Promise.all([
-      fetch('/api/sales/orders', { credentials: 'include' }).then((r) => (r.ok ? r.json() : null)),
+      fetch('/api/sales/orders?limit=8', { credentials: 'include' }).then((r) => (r.ok ? r.json() : null)),
       fetch('/api/catalog-mappings', { credentials: 'include' }).then((r) => (r.ok ? r.json() : null)),
     ])
       .then(([salesData, catalogData]) => {
+        if (cancelled) return;
         const orderItems: OrderItem[] = salesData?.items || [];
         setOrders(orderItems);
 
-        const activeOrders = orderItems.filter((o) => !isBsaleVoidedOrder(o));
-        const shipping = activeOrders.filter((o) =>
-          isOperationalShipping(o.documentTypeId, o.deliveryMode),
-        ).length;
-        const pickup = activeOrders.filter((o) =>
-          isOperationalPickup(o.documentTypeId, o.deliveryMode),
-        ).length;
         const rawCatalogTotal = catalogData?.metrics?.total;
+        const rawTotal = salesData?.metrics?.total;
+        const rawShipping = salesData?.metrics?.shippingCount;
+        const rawPickup = salesData?.metrics?.pickupCount;
 
         setMetrics({
-          total: orderItems.length,
-          shippingCount: shipping,
-          pickupCount: pickup,
+          total: typeof rawTotal === 'number' ? rawTotal : orderItems.length,
+          shippingCount: typeof rawShipping === 'number' ? rawShipping : 0,
+          pickupCount: typeof rawPickup === 'number' ? rawPickup : 0,
           totalCatalog: typeof rawCatalogTotal === 'number' ? rawCatalogTotal : null,
         });
       })
       .catch(() => {})
-      .finally(() => setIsLoading(false));
+      .finally(() => {
+        if (!cancelled) setIsLoading(false);
+      });
+
+    return () => {
+      cancelled = true;
+    };
   }, []);
 
   return (

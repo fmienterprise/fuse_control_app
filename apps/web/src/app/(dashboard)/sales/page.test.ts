@@ -1294,6 +1294,167 @@ test('modality badge: fuera de Lima sale Envío a Provincia como en Shopify, aun
   assert.equal((html.match(/Envío a Lima/g) ?? []).length, 1);
 });
 
+test('T42 R2.18: fetchOrders crea AbortController y envía el signal a /api/sales/orders', () => {
+  const salesPageSource = fs.readFileSync(path.join(__dirname, 'page.tsx'), 'utf8');
+
+  assert.match(
+    salesPageSource,
+    /new AbortController\(\)/,
+    'fetchOrders debe crear un AbortController por solicitud',
+  );
+  assert.match(
+    salesPageSource,
+    /signal:\s*controller\.signal/,
+    'fetch(/api/sales/orders) debe recibir el signal del AbortController',
+  );
+  assert.match(
+    salesPageSource,
+    /ordersAbortRef\.current\?\.abort\(\)/,
+    'al iniciar una solicitud nueva debe abortarse la anterior (ordersAbortRef)',
+  );
+});
+
+test('T42 R2.18: request id monótono — solo la última respuesta aplica estados y isLoading se limpia solo si sigue vigente', () => {
+  const salesPageSource = fs.readFileSync(path.join(__dirname, 'page.tsx'), 'utf8');
+
+  assert.match(
+    salesPageSource,
+    /const requestId = \+\+requestSeqRef\.current/,
+    'fetchOrders debe numerar cada solicitud con un id monótonamente creciente',
+  );
+  assert.match(
+    salesPageSource,
+    /if \(requestId !== requestSeqRef\.current\) return;/,
+    'una respuesta rezagada debe descartarse antes de setItems/setMetrics',
+  );
+  assert.match(
+    salesPageSource,
+    /requestId !== requestSeqRef\.current \|\| controller\.signal\.aborted/,
+    'el catch debe ignorar respuestas obsoletas y abortos (no setear fetchError)',
+  );
+  assert.match(
+    salesPageSource,
+    /if \(requestId === requestSeqRef\.current && !controller\.signal\.aborted\) \{\s*\n\s*setIsLoading\(false\);/,
+    'setIsLoading(false) solo debe ejecutarse si la solicitud sigue siendo la vigente y no fue abortada',
+  );
+});
+
+test('T42 R2.18: el effect de fetchOrders limpia abortando la solicitud en vuelo (unmount / cambio de listState)', () => {
+  const salesPageSource = fs.readFileSync(path.join(__dirname, 'page.tsx'), 'utf8');
+
+  const effectIdx = salesPageSource.indexOf('void fetchOrders(listState);');
+  assert.notEqual(effectIdx, -1, 'el effect debe seguir disparando fetchOrders(listState) en cada listState');
+  const effectBlock = salesPageSource.slice(effectIdx, effectIdx + 400);
+  assert.match(
+    effectBlock,
+    /return \(\) => \{\s*\n\s*ordersAbortRef\.current\?\.abort\(\);/,
+    'la limpieza del effect debe abortar la solicitud en vuelo',
+  );
+  assert.match(
+    salesPageSource,
+    /\}, \[fetchOrders, listState\]\);/,
+    'el effect debe seguir dependiendo de [fetchOrders, listState] (se refire ante cada cambio de filtros/página)',
+  );
+});
+
+test('T42 (b): buildSalesQueryParams reenvía page/limit al backend y NUNCA phase (SalesOrdersQuery no lo acepta)', () => {
+  const mod = loadSalesPageModule();
+  const base = {
+    state: 'ALL',
+    search: '',
+    selectedOrigins: [] as string[],
+    channelFilter: 'ALL' as const,
+  };
+
+  // Sin paginación explícita no se añaden (compatibilidad con llamadas existentes).
+  const legacy = mod.buildSalesQueryParams(base);
+  assert.equal(legacy.has('page'), false);
+  assert.equal(legacy.has('limit'), false);
+
+  // Con paginación: page y limit viajan como strings (el backend los soporta).
+  const paged = mod.buildSalesQueryParams({ ...base, page: 3, pageSize: 25 });
+  assert.equal(paged.get('page'), '3');
+  assert.equal(paged.get('limit'), '25');
+
+  const first = mod.buildSalesQueryParams({ ...base, page: 1, pageSize: 10 });
+  assert.equal(first.get('page'), '1');
+  assert.equal(first.get('limit'), '10');
+
+  // phase NUNCA se reenvía: GET /sales/orders acepta state, search, source,
+  // channel, documentTypeId, page, limit, dateFrom, dateTo — no phase
+  // (verificado en get-orders.query.ts SalesOrdersQuery).
+  const withPhase = mod.buildSalesQueryParams({
+    ...base,
+    page: 1,
+    pageSize: 10,
+    phaseFilter: 'ALISTAR',
+  } as any);
+  assert.equal(withPhase.has('phase'), false);
+  assert.equal(withPhase.get('page'), '1');
+  assert.equal(withPhase.get('limit'), '10');
+});
+
+test('T42 (b): el servidor posee la ventana de página — sin doble paginación en cliente y total desde metrics', () => {
+  const source = fs.readFileSync(path.join(__dirname, 'page.tsx'), 'utf8');
+
+  // La ventana ya viene cortada por el servidor (page/limit): el slice cliente
+  // sobre visibleOrders desaparece (con ventana de pageSize, un slice
+  // (page-1)*pageSize dejaría la página 2 en vacío).
+  assert.doesNotMatch(
+    source,
+    /visibleOrders\.slice\(/,
+    'el cliente no debe volver a cortar: la ventana ya la corta el servidor',
+  );
+  assert.doesNotMatch(
+    source,
+    /const paginatedOrders = useMemo/,
+    'desaparece el memo de paginación client-side',
+  );
+
+  // La ventana filtrada se pasa tal cual y el total de la paginación sale de
+  // metrics (state-metric para filtro de estado, total global para «Todas»).
+  assert.match(source, /paginatedOrders=\{visibleOrders\}/);
+  assert.match(source, /totalItems=\{listTotal\}/);
+  assert.match(source, /const listTotal = useMemo/);
+  assert.match(source, /case 'REVIEW_REQUIRED':\s*return metrics\.reviewReq;/);
+  assert.match(source, /default:\s*return metrics\.total;/);
+});
+
+test('T42 (b): SalesOrdersTableCard honra totalItems y conserva el fallback a items.length', () => {
+  const mod = loadSalesPageModule();
+  const rows = [makeOrder({ id: 'o-total', orderNumber: '#1901' })];
+  const baseProps = {
+    items: rows,
+    paginatedOrders: rows,
+    isLoading: false,
+    reconcilingId: null,
+    currentPage: 1,
+    pageSize: 10,
+    onPageChange: () => {},
+    onPageSizeChange: () => {},
+    onViewOrder: () => {},
+    onReconcile: () => {},
+  };
+
+  const withTotal = renderToStaticMarkup(
+    React.createElement(mod.SalesOrdersTableCard, { ...baseProps, totalItems: 430 }),
+  );
+  assert.match(
+    withTotal,
+    /<strong[^>]*>430<\/strong>/,
+    'con totalItems explícito la paginación muestra ese total',
+  );
+
+  const compat = renderToStaticMarkup(
+    React.createElement(mod.SalesOrdersTableCard, baseProps),
+  );
+  assert.match(
+    compat,
+    /<strong[^>]*>1<\/strong>/,
+    'sin totalItems sigue usando items.length (compatibilidad)',
+  );
+});
+
 test('modality badge: detects BSale Redes composite districts and Lima Provincias while keeping Lima Metro/Callao as Envío a Lima', () => {
   const mod = loadSalesPageModule();
   const baseBsale = {

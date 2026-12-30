@@ -211,18 +211,76 @@ export class GetSalesOrdersUseCase {
       ];
     }
 
-    const [rawItems, total, received, completed, reconciling, reviewReq] = await Promise.all([
-      this.data.orderJournal.findMany({
-        where,
-        include: { lines: true },
-        orderBy: { createdAt: 'desc' },
-      }),
-      this.data.orderJournal.count(),
-      this.data.orderJournal.count({ where: { state: OrderState.RECEIVED } }),
-      this.data.orderJournal.count({ where: { state: OrderState.COMPLETED } }),
-      this.data.orderJournal.count({ where: { state: OrderState.RECONCILING } }),
-      this.data.orderJournal.count({ where: { state: OrderState.REVIEW_REQUIRED } }),
+    const [rawItems, total, received, completed, reconciling, reviewReq, deliveryModeRows] =
+      await Promise.all([
+        this.data.orderJournal.findMany({
+          where,
+          include: { lines: true },
+          orderBy: { createdAt: 'desc' },
+        }),
+        this.data.orderJournal.count(),
+        this.data.orderJournal.count({ where: { state: OrderState.RECEIVED } }),
+        this.data.orderJournal.count({ where: { state: OrderState.COMPLETED } }),
+        this.data.orderJournal.count({ where: { state: OrderState.RECONCILING } }),
+        this.data.orderJournal.count({ where: { state: OrderState.REVIEW_REQUIRED } }),
+        // T42 (corrección) — deliveryMode (order_shipments) para los KPIs de
+        // modalidad: solo las filas con modo NO nulo (consulta liviana, no
+        // descarga el listado otra vez).
+        typeof (this.data as any).order?.findMany === 'function'
+          ? (this.data as any)
+              .order.findMany({
+                where: { shipment: { deliveryMode: { not: null } } },
+                select: { salesId: true, shipment: { select: { deliveryMode: true } } },
+              })
+              .catch(() => [])
+          : Promise.resolve([]),
+      ]);
+
+    // T42 (corrección) — `shippingCount`/`pickupCount` server-side con la
+    // MISMA clasificación que el front (overview):
+    //   · activas = no (FAILED + BSALE_VOIDED);
+    //   · recojo = `store_pickup`, o doc 49/51 sin override de envío;
+    //   · envío = doc 45/50, o doc 49/51 con override
+    //     (shipping_override / home_delivery / courier_branch).
+    // Los conteos recorren las MISMAS filas del listado con el MISMO `where`:
+    // componen con un total filtrado (merge de get-orders.query.ts) y para
+    // el overview (que no envía filtros) son globales, como siempre.
+    const shippingOverrideModes = new Set([
+      'shipping_override',
+      'home_delivery',
+      'courier_branch',
     ]);
+    const deliveryModeBySalesId = new Map<string, string>();
+    for (const row of deliveryModeRows ?? []) {
+      const mode = String(row?.shipment?.deliveryMode ?? '').trim().toLowerCase();
+      if (row?.salesId && mode) {
+        deliveryModeBySalesId.set(String(row.salesId), mode);
+      }
+    }
+    const isPickupDoc = (doc: any): boolean => Number(doc) === 49 || Number(doc) === 51;
+    const isPickupModality = (doc: any, mode: string): boolean => {
+      if (mode === 'store_pickup') return true;
+      if (shippingOverrideModes.has(mode)) return false;
+      return isPickupDoc(doc);
+    };
+    const isShippingModality = (doc: any, mode: string): boolean => {
+      if (isPickupModality(doc, mode)) return false;
+      const docType = Number(doc);
+      if (docType === 45 || docType === 50) return true;
+      return shippingOverrideModes.has(mode) && isPickupDoc(docType);
+    };
+    let shippingCount = 0;
+    let pickupCount = 0;
+    for (const row of rawItems ?? []) {
+      const state = String(row?.state ?? '').toUpperCase();
+      const errorCode = String(row?.errorCode ?? '').trim().toUpperCase();
+      if (state === 'FAILED' && errorCode === 'BSALE_VOIDED') continue; // anulada
+      const mode = row?.salesId
+        ? deliveryModeBySalesId.get(String(row.salesId)) ?? ''
+        : '';
+      if (isShippingModality(row?.documentTypeId, mode)) shippingCount += 1;
+      if (isPickupModality(row?.documentTypeId, mode)) pickupCount += 1;
+    }
 
     // Orden de exhibición (correlativo Shopify → fecha de emisión) y
     // paginación: la página se corta sobre el arreglo YA ordenado.
@@ -405,6 +463,10 @@ export class GetSalesOrdersUseCase {
         completed,
         reconciling,
         reviewReq,
+        // T42 — KPIs de modalidad GLOBALES para /overview (aditivo: los 5
+        // campos originales quedan byte-compatibles).
+        shippingCount,
+        pickupCount,
       },
       items: itemsWithFlow,
     };

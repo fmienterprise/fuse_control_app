@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { Topbar } from '@/components/layout/topbar';
 import { Button } from '@/components/ui/button';
 import { Pagination } from '@/components/ui/pagination';
@@ -16,6 +16,10 @@ import {
   priorityVariantForProduct,
   variantTone,
 } from './components/mappings-utils';
+import {
+  createDebouncedSearchController,
+  SALES_SEARCH_DEBOUNCE_MS,
+} from '../sales/sales-table';
 import { MappingsManagePanel } from './components/MappingsManagePanel';
 
 interface SyncBanner {
@@ -97,6 +101,34 @@ export default function MappingsPage() {
     void fetchMappings('ALL', '');
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
+
+  // T42 — el buscador no refresca la colección completa en cada tecla: el
+  // estado `search` se aplica al instante (filtro cliente, mismos resultados
+  // visibles) y la consulta al servidor se difiere 300 ms con el mismo
+  // controlador reutilizado de la lista de ventas.
+  const filterStatusRef = useRef(filterStatus);
+  useEffect(() => {
+    filterStatusRef.current = filterStatus;
+  }, [filterStatus]);
+
+  const fetchMappingsRef = useRef(fetchMappings);
+  useEffect(() => {
+    fetchMappingsRef.current = fetchMappings;
+  }, [fetchMappings]);
+
+  const searchController = useMemo(
+    () =>
+      createDebouncedSearchController((value: string) => {
+        void fetchMappingsRef.current(filterStatusRef.current, value);
+      }, SALES_SEARCH_DEBOUNCE_MS),
+    [],
+  );
+
+  useEffect(() => {
+    return () => {
+      searchController.cancel();
+    };
+  }, [searchController]);
 
   const handleSyncCatalog = async () => {
     setIsSyncing(true);
@@ -349,6 +381,9 @@ export default function MappingsPage() {
                   onClick={() => {
                     setFilterStatus(pill.status);
                     setCurrentPage(1);
+                    // Cancela el debounce pendiente: esta consulta inmediata ya
+                    // incluye la búsqueda actual (mismos resultados, sin duplicar).
+                    searchController.cancel();
                     void fetchMappings(pill.status, search);
                   }}
                   className={`px-3 py-1.5 rounded-full text-xs font-semibold border whitespace-nowrap transition flex-shrink-0 min-h-[36px] sm:min-h-0 ${
@@ -377,7 +412,7 @@ export default function MappingsPage() {
                 const next = e.target.value;
                 setSearch(next);
                 setCurrentPage(1);
-                void fetchMappings(filterStatus, next);
+                searchController.schedule(next);
               }}
               className="w-full bg-[#F7F8F8] border border-neutral-200 focus:border-black focus:bg-white rounded-lg pl-8 pr-3 py-2 sm:py-1.5 text-base sm:text-xs text-neutral-900 outline-none transition"
             />
