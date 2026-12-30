@@ -116,6 +116,12 @@
     const q = (params.get('q') || '').trim();
     const fuseOrder = (params.get('fuseOrder') || '').trim();
     if (!q || !fuseOrder) return;
+    // R2.31 — El orderNumber real de FUSE tiene la forma #1234 (p. ej. #1744:
+    // el formato con el que la app etiqueta los pedidos, Shopify `name` /
+    // `#${order_number}`). Un enlace manipulado podría traer cualquier cadena
+    // y, con la cookie FUSE del operador, pegar un snapshot contra un pedido
+    // arbitrario: si no tiene esa forma, se ignora el enlace.
+    if (!/^#\d+$/.test(fuseOrder)) return;
 
     const parts = parseGuideParts(q);
     if (!parts) return;

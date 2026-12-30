@@ -9,6 +9,15 @@
  *   - FUSE_GET_STATE:               Reads activeOrder + lastCapture from chrome.storage.local
  *   - FUSE_RETRY_ATTACH:            Re-submits the last captured guide/PDF to FUSE Control
  *   - FUSE_CLEAR_ACTIVE:            Clears activeOrder + lastCapture from chrome.storage.local
+ *
+ * SETUP (R2.28) — client_secret de Olva:
+ *   El secreto NO viaja en el bundle: el estado por defecto es vacío y cada
+ *   operador lo configura una vez por navegador desde la consola del service
+ *   worker (chrome://extensions → «Service Worker») o de cualquier página de
+ *   la extensión:
+ *     chrome.storage.local.set({ fuseOlvaClientSecret: '<client_secret>' })
+ *   Si falta o está vacío, FUSE_PREPARE_OLVA_CART falla antes de llamar a
+ *   /v1/token con un error que repite esta misma ruta.
  */
 'use strict';
 
@@ -30,6 +39,8 @@ const FUSE_API_ALLOWLIST = [
 const STORAGE_KEYS = {
   ACTIVE_ORDER: 'fuseOlvaActiveOrder',
   LAST_CAPTURE: 'fuseOlvaLastCapture',
+  // R2.28 — client_secret de Olva: fuera del código, vacío por defecto.
+  OLVA_CLIENT_SECRET: 'fuseOlvaClientSecret',
 };
 
 function normalizeFuseApi(raw) {
@@ -95,6 +106,23 @@ async function getStoredState() {
   }
 }
 
+/**
+ * R2.28 — client_secret de Olva configurado por el operador.
+ * Estado por defecto: vacío (la clave no existe hasta que se guarda una vez,
+ * ver SETUP en la cabecera). Devuelve '' si falta o si chrome.storage no está
+ * disponible, para que el caller falle rápido con el error de setup en lugar
+ * de mandar un secreto inventado a /v1/token.
+ */
+async function getOlvaClientSecret() {
+  try {
+    const data = await chrome.storage.local.get([STORAGE_KEYS.OLVA_CLIENT_SECRET]);
+    const value = data[STORAGE_KEYS.OLVA_CLIENT_SECRET];
+    return typeof value === 'string' ? value.trim() : '';
+  } catch {
+    return '';
+  }
+}
+
 async function getFuseAuthHeaders(fuseApi, extra) {
   const headers = { Accept: 'application/json', ...(extra || {}) };
   try {
@@ -122,10 +150,13 @@ async function handleFetchPrefill(msg) {
   let res;
   try {
     const headers = await getFuseAuthHeaders(fuseApi);
+    // R2.29 — todos los fetch de este worker llevan timeout de 15 s: un Olva
+    // o FUSE colgado no puede dejar el HUD en «Guardando guía…» indefinidamente.
     res = await fetch(url, {
       method: 'GET',
       credentials: 'include',
       headers,
+      signal: AbortSignal.timeout(15000),
     });
   } catch (err) {
     return {
@@ -221,6 +252,7 @@ async function handleAttachGuide(msg) {
       credentials: 'include',
       headers,
       body: JSON.stringify(payload),
+      signal: AbortSignal.timeout(15000),
     });
     status = res.status;
     try {
@@ -324,6 +356,7 @@ async function olvaReq(token, method, path, body) {
       'Content-Type': 'application/json',
       Accept: 'application/json',
     },
+    signal: AbortSignal.timeout(15000),
     ...(body !== undefined ? { body: JSON.stringify(body) } : {}),
   });
   const txt = await res.text();
@@ -352,14 +385,28 @@ async function handlePrepareOlvaCart(msg) {
     };
   }
 
+  // R2.28 — sin secret configurado no se llama a /v1/token: nada de secretos
+  // hardcodeados en el bundle y el error dice dónde guardarlo.
+  const clientSecret = await getOlvaClientSecret();
+  if (!clientSecret) {
+    return {
+      ok: false,
+      error:
+        'client_secret de Olva no configurado. Abre la consola del service worker ' +
+        '(chrome://extensions → Service Worker) y ejecuta ' +
+        'chrome.storage.local.set({ fuseOlvaClientSecret: "<client_secret>" }).',
+    };
+  }
+
   const tkRes = await fetch(`${OLVA_REGISTRY_BASE}/v1/token`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
     body: JSON.stringify({
       grant_type: 'client_credentials',
       client_id: 'app_web_id',
-      client_secret: '123456',
+      client_secret: clientSecret,
     }),
+    signal: AbortSignal.timeout(15000),
   });
   if (!tkRes.ok) {
     return { ok: false, error: `No se pudo iniciar sesión en Olva (HTTP ${tkRes.status}).` };
@@ -567,7 +614,8 @@ async function handlePrepareOlvaCart(msg) {
   return {
     ok: true,
     token,
-    refreshToken: tkJson.refresh_token || '',
+    // R2.30 — el refresh_token de Olva no sale de este worker: el portal solo
+    // necesita el access token de corta vida para el carrito/step 3.
     cartId,
     cartData,
     amountPen,
@@ -615,6 +663,7 @@ async function handleOlvaTrackingSnapshot(msg) {
         rawPayload,
         guideNumber,
       }),
+      signal: AbortSignal.timeout(15000),
     });
     status = res.status;
     try {
