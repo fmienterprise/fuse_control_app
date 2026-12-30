@@ -4,6 +4,7 @@ import { PrismaService } from '../../../shared/infrastructure/prisma.service';
 import { AuditLogWriter } from '../../../shared/infrastructure/audit-log.writer';
 import { assignCarrier } from '../infrastructure/shipment-mapper.service';
 import { findOrderInWindow, loadPersistedGuideState, persistGuideRecord } from './guide-persistence';
+import { assertFlowReversible } from './flow-audit-snapshot';
 import { assertNotFraudHeld } from './fraud-hold';
 import { isValidShalomPin } from '../../../shared/adapters/shalom/shalom-shipping.adapter';
 
@@ -72,6 +73,18 @@ export class RegisterGuideFlowAction {
     // HU-007 CA-5 — guard duro: el registro manual TAMBIÉN es crear una guía
     // sobre un pedido retenido → 400 con el mensaje de negocio.
     await assertNotFraudHeld(this.prisma, order.id);
+    // T44 / T37 (hermano) — defensa en backend: un pedido ya despachado
+    // (DISPATCHED / DELIVERED_STORE) o con correlativo de despacho BSale (DC01)
+    // JAMÁS acepta el registro manual de una guía: 400 honesto ANTES de
+    // tocar la persistencia. Misma condición que EmitGuideFlowAction (T37),
+    // con la CAS tipada ya compartida por revert/switch — sin lecturas crudas.
+    await assertFlowReversible(
+      this.prisma,
+      order.id,
+      `ORDER_ALREADY_DISPATCHED: el pedido ${orderNumber} ya está cerrado para registrar guías ` +
+        '(estado final del flujo o con despacho BSale). ' +
+        'La guía vigente sigue siendo la válida; para corregir el envío usa el flujo de reversa.',
+    );
     // T19b — courier del pedido primero; el pedido en el request solo aplica
     // si coincide (conflicto → 400 dentro de assignCarrier, sin persistir nada).
     // Una sola lectura trae además guía + documento persistidos (prevención
