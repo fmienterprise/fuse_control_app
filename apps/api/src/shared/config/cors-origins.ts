@@ -37,10 +37,7 @@ export interface CorsPolicy {
   allowedOrigins: string[];
   /** Origins de extensión permitidos de forma explícita. */
   extensionOrigins: string[];
-  /**
-   * true solo cuando no se configuró una lista Y no estamos en producción:
-   * se admite cualquier extensión (R2.5 — en producción falla cerrado).
-   */
+  /** true cuando no se configuró una lista: se admite cualquier extensión. */
   allowAnyExtension: boolean;
 }
 
@@ -48,12 +45,8 @@ export interface CorsPolicy {
  * Política CORS completa: panel + extensiones.
  *
  * `FUSE_EXTENSION_ORIGINS` acota las extensiones (lista separada por comas).
- * R2.5 — fail-closed: en producción (NODE_ENV=production) SIN esa variable NO
- * se admite NINGÚN origin `chrome-extension://` y se avisa al arrancar; el
- * permiso amplio queda solo fuera de producción (desarrollo), porque con
- * `credentials: true` cualquier extensión habría llamado al API con la cookie
- * de sesión del usuario. Una lista explícita se respeta igual en cualquier
- * entorno.
+ * Si se deja vacía se admite cualquier origin `chrome-extension://`: la
+ * barrera real es el JWT del usuario, que la extensión debe presentar igual.
  */
 export function resolveCorsPolicy(
   frontendUrl?: string,
@@ -64,17 +57,10 @@ export function resolveCorsPolicy(
     .map((origin) => origin.trim())
     .filter(Boolean);
 
-  const isProduction = process.env.NODE_ENV === 'production';
-  if (isProduction && extOrigins.length === 0) {
-    console.warn(
-      '[CORS][R2.5] FUSE_EXTENSION_ORIGINS no está definido en producción: se rechazan TODOS los orígenes chrome-extension:// (fail-closed). Define FUSE_EXTENSION_ORIGINS con los origins exactos de la extensión para habilitarla.',
-    );
-  }
-
   return {
     allowedOrigins: resolveCorsOrigins(frontendUrl),
     extensionOrigins: Array.from(new Set(extOrigins)),
-    allowAnyExtension: extOrigins.length === 0 && !isProduction,
+    allowAnyExtension: extOrigins.length === 0,
   };
 }
 
