@@ -1,8 +1,10 @@
+import { OrderState } from '@fuse/shared-types';
 import {
   SalesBsalePollingScheduler,
   computeNextCronRun,
 } from './bsale-polling.scheduler';
 import { BsaleErpAdapter, BsaleDocumentSummary } from '../../../shared/adapters/bsale/bsale-erp.adapter';
+import { createIngestBsaleHarness } from '../application/use-cases/ingest-bsale-document.harness';
 
 describe('SalesBsalePollingScheduler (T9c — S5 multi-canal)', () => {
   let scheduler: SalesBsalePollingScheduler;
@@ -482,6 +484,199 @@ describe('SalesBsalePollingScheduler (T9c — S5 multi-canal)', () => {
       expect(afterRun.cronExpression).toBe('*/5 * * * *');
       expect(afterRun.intervalMs).toBe(300_000);
       expect(afterRun.nextRunAt).toBe('2026-12-05T14:05:00.000Z');
+    });
+  });
+
+  describe('T51 (S1) — void delta: consulta directa de anulaciones recientes por tick', () => {
+    const activeJournalRow = (overrides: Record<string, any> = {}) => ({
+      id: 'journal-delta-1',
+      orderNumber: '#1900',
+      salesId: 'SHOPIFY-1900',
+      channel: 'WEB',
+      state: OrderState.COMPLETED,
+      errorCode: null,
+      bsaleDocumentId: 18076,
+      bsaleSerialNumber: 'TK07-1025',
+      documentTypeId: 49,
+      ...overrides,
+    });
+
+    /**
+     * Hilo completo tick → cruce → ingesta REAL (mismo IngestBsaleDocumentUseCase
+     * de producción, con repo/auditoría simulados): el CAS del repo aplica la
+     * transición sobre el fixture, de modo que «el void se reflejó» se observa
+     * en la fila, no en un conteo de llamadas.
+     */
+    const wireDelta = (
+      journalRow: any,
+      bsaleHttp: { listRecentVoidedDocuments: jest.Mock; listRecentReturns: jest.Mock },
+    ) => {
+      const harness = createIngestBsaleHarness();
+      harness.mockRepo.findByBsaleDocumentId.mockImplementation(
+        async (docId: number, docTypeId: number) =>
+          docId === journalRow.bsaleDocumentId && docTypeId === journalRow.documentTypeId
+            ? { ...journalRow }
+            : null,
+      );
+      harness.mockRepo.transitionToBsaleVoided.mockImplementation(async (snapshot, patch) => {
+        const matches =
+          snapshot.state === journalRow.state &&
+          (snapshot.errorCode ?? null) === (journalRow.errorCode ?? null) &&
+          snapshot.salesId === journalRow.salesId &&
+          snapshot.bsaleDocumentId === journalRow.bsaleDocumentId &&
+          snapshot.bsaleSerialNumber === journalRow.bsaleSerialNumber &&
+          snapshot.documentTypeId === journalRow.documentTypeId;
+        if (!matches) return false;
+        Object.assign(journalRow, { state: OrderState.FAILED, errorCode: 'BSALE_VOIDED' }, patch ?? {});
+        return true;
+      });
+
+      const crossSql: string[] = [];
+      const crossIdsSeen: number[] = [];
+      const prisma = {
+        $queryRaw: jest.fn(async (strings: TemplateStringsArray, ...values: any[]) => {
+          const sql = strings.join('?');
+          // Barrido (safety net): sin filas elegibles en estos tests.
+          if (sql.includes('"bsaleDocumentId" >')) return [];
+          // Cruce del delta: siempre devuelve la fila (así la segunda corrida
+          // prueba la idempotencia EN la ruta de transición, no en el SQL).
+          if (sql.includes('"documentTypeId" IS NOT NULL')) {
+            crossSql.push(sql);
+            const scope = values.find(
+              (v: any) => v && typeof v === 'object' && Array.isArray(v.values),
+            );
+            if (scope) crossIdsSeen.push(...scope.values.map((v: unknown) => Number(v)));
+            return [
+              {
+                bsaleDocumentId: journalRow.bsaleDocumentId,
+                documentTypeId: journalRow.documentTypeId,
+              },
+            ];
+          }
+          return [];
+        }),
+      };
+
+      const scheduler = new SalesBsalePollingScheduler(
+        mockBsaleErp as unknown as BsaleErpAdapter,
+        harness.useCase as any,
+        prisma as any,
+        bsaleHttp as any,
+      );
+      return { scheduler, harness, crossSql, crossIdsSeen };
+    };
+
+    it('el tick (handleCron) refleja una anulación state=1 reciente en la MISMA corrida: poll + barrido + delta', async () => {
+      const journalRow = activeJournalRow();
+      const bsaleHttp = {
+        listRecentVoidedDocuments: jest.fn().mockResolvedValue([{ id: 18076 }]),
+        listRecentReturns: jest.fn().mockResolvedValue([]),
+      };
+      const { scheduler, harness, crossSql, crossIdsSeen } = wireDelta(journalRow, bsaleHttp);
+
+      await scheduler.handleCron();
+
+      expect(bsaleHttp.listRecentVoidedDocuments).toHaveBeenCalledTimes(1);
+      expect(bsaleHttp.listRecentReturns).toHaveBeenCalledTimes(1);
+      expect(crossIdsSeen).toEqual([18076]);
+      // La red de seguridad del barrido se conserva en el cruce: mismos
+      // predicados de elegibilidad (sin anuladas, sin despachadas).
+      expect(crossSql[0]).toContain('"bsaleDocumentId" IN (');
+      expect(crossSql[0]).toContain(`NOT (state = 'FAILED' AND "errorCode" = 'BSALE_VOIDED')`);
+      expect(crossSql[0]).toContain(`'DISPATCHED'`);
+      // RED observado: el tick NO reflejaba la anulación (journal seguía COMPLETED).
+      expect(journalRow.state).toBe(OrderState.FAILED);
+      expect(journalRow.errorCode).toBe('BSALE_VOIDED');
+      expect(harness.mockAudit.write).toHaveBeenCalledTimes(1);
+      expect(harness.mockAudit.write.mock.calls[0][0]).toMatchObject({
+        actionCode: 'SALE_DOCUMENT_VOIDED',
+        targetRef: 'journal-delta-1',
+        payloadDiff: { state: OrderState.FAILED, errorCode: 'BSALE_VOIDED' },
+      });
+    });
+
+    it('el tick refleja una Nota de Crédito reciente cuyo reference_document apunta a una orden activa (el ojo ciego state:0)', async () => {
+      const journalRow = activeJournalRow({
+        bsaleDocumentId: 18077,
+        bsaleSerialNumber: 'TK05-1977',
+        documentTypeId: 50,
+      });
+      const bsaleHttp = {
+        listRecentVoidedDocuments: jest.fn().mockResolvedValue([]),
+        listRecentReturns: jest.fn().mockResolvedValue([{ referenceDocumentId: 18077 }]),
+      };
+      const { scheduler, harness, crossIdsSeen } = wireDelta(journalRow, bsaleHttp);
+
+      await scheduler.handleCron();
+
+      expect(bsaleHttp.listRecentReturns).toHaveBeenCalledTimes(1);
+      expect(crossIdsSeen).toEqual([18077]);
+      // RED observado: la NC deja el documento original en state:0, así que ni
+      // el poller ni el barrido lo veían — el journal seguía COMPLETED.
+      expect(journalRow.state).toBe(OrderState.FAILED);
+      expect(journalRow.errorCode).toBe('BSALE_VOIDED');
+      expect(harness.mockAudit.write).toHaveBeenCalledTimes(1);
+      expect(harness.mockAudit.write.mock.calls[0][0]).toMatchObject({
+        actionCode: 'SALE_DOCUMENT_VOIDED',
+        payloadDiff: { state: OrderState.FAILED, errorCode: 'BSALE_VOIDED' },
+      });
+    });
+
+    it('idempotencia: correr el delta dos veces aplica UNA sola transición y UNA sola auditoría', async () => {
+      const journalRow = activeJournalRow();
+      const bsaleHttp = {
+        listRecentVoidedDocuments: jest.fn().mockResolvedValue([{ id: 18076 }]),
+        listRecentReturns: jest.fn().mockResolvedValue([]),
+      };
+      const { scheduler, harness } = wireDelta(journalRow, bsaleHttp);
+
+      await scheduler.runVoidDelta();
+      await scheduler.runVoidDelta();
+
+      expect(bsaleHttp.listRecentVoidedDocuments).toHaveBeenCalledTimes(2);
+      // La segunda corrida vuelve a cruzar la misma fila: la ruta de
+      // transición existente la descarta (alreadyVoided) sin duplicar nada.
+      expect(harness.mockRepo.transitionToBsaleVoided).toHaveBeenCalledTimes(1);
+      expect(harness.mockAudit.write).toHaveBeenCalledTimes(1);
+      expect(journalRow.state).toBe(OrderState.FAILED);
+      expect(journalRow.errorCode).toBe('BSALE_VOIDED');
+    });
+
+    it('un fallo leyendo documents no impide procesar las NC del mismo tick (errores contados)', async () => {
+      const journalRow = activeJournalRow();
+      const bsaleHttp = {
+        listRecentVoidedDocuments: jest.fn().mockRejectedValue(new Error('BSALE_HTTP_ERROR: 503')),
+        listRecentReturns: jest.fn().mockResolvedValue([{ referenceDocumentId: 18076 }]),
+      };
+      const { scheduler, harness } = wireDelta(journalRow, bsaleHttp);
+
+      const result = await scheduler.runVoidDelta();
+
+      expect(result).toEqual({ voidedDocuments: 0, voidedReturns: 1, errors: 1 });
+      expect(journalRow.state).toBe(OrderState.FAILED);
+      expect(harness.mockAudit.write).toHaveBeenCalledTimes(1);
+    });
+
+    it('sin prisma no hace llamadas HTTP ni transiciones (mismo patrón que el barrido)', async () => {
+      const bsaleHttp = {
+        listRecentVoidedDocuments: jest.fn(),
+        listRecentReturns: jest.fn(),
+      };
+      const bare = new SalesBsalePollingScheduler(
+        mockBsaleErp as unknown as BsaleErpAdapter,
+        mockIngestUseCase as any,
+        undefined,
+        bsaleHttp as any,
+      );
+
+      expect(await bare.runVoidDelta()).toEqual({
+        voidedDocuments: 0,
+        voidedReturns: 0,
+        errors: 0,
+      });
+      expect(bsaleHttp.listRecentVoidedDocuments).not.toHaveBeenCalled();
+      expect(bsaleHttp.listRecentReturns).not.toHaveBeenCalled();
+      expect(mockIngestUseCase.execute).not.toHaveBeenCalled();
     });
   });
 });

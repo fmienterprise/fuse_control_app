@@ -118,3 +118,271 @@ describe('PrismaOrderJournalRepository — espejo tipado Fase 4 (writeTypedState
     );
   });
 });
+
+/**
+ * T51 (S1) — Espejo winner-only de TRANSICIONES DE ESTADO `orders_journal` →
+ * `orders` (paridad §4.2). El diseño original (ed5699b) espejaba con
+ * `syncOrder` tras ganar la carrera («state/errorCode del legado → orders»);
+ * la Fase 4 (481d102) retiró el dual-write sin reemplazo tipado para
+ * keep-list `state`/`errorCode` → toda transición posterior dejaba el
+ * hueco vivo (producción: journal=COMPLETED vs orders=RECEIVED). Este
+ * bloque reproduce la divergencia y la cierra reutilizando el mapa
+ * compartido `mapLegacyRowToOrder`.
+ */
+describe('PrismaOrderJournalRepository — espejo de transiciones de estado a orders (T51)', () => {
+  const stateRow = (overrides: Record<string, any> = {}) => ({
+    id: 'journal-t51',
+    salesId: 'SHOPIFY-19020707004516',
+    orderNumber: '#1900',
+    source: 'SHOPIFY',
+    channel: 'WEB',
+    state: 'COMPLETED',
+    documentTypeId: 49,
+    shippingServiceVariantId: 453,
+    bsaleDocumentId: 18076,
+    bsaleSerialNumber: 'TK07-1025',
+    sellerId: 8,
+    customerDniRuc: '61137172',
+    customerName: 'Cliente FUSE',
+    grossTotalPen: '173.44',
+    errorCode: null,
+    reviewContext: null,
+    paidAt: new Date('2026-11-20T10:05:00Z'),
+    shopifyCreatedAt: null,
+    createdAt: new Date('2026-12-01T10:00:00Z'),
+    updatedAt: new Date('2026-12-29T11:00:00Z'),
+    ...overrides,
+  });
+
+  /** Doble fiel: CAS del journal + espejo tipado leído-escrito post-write. */
+  const makeStateDouble = (
+    journalRow: any,
+    ordersRow: any,
+    options: { casCount?: number } = {},
+  ) => {
+    const casCount = options.casCount ?? 1;
+    return {
+      orderJournal: {
+        update: jest.fn(async (args: any) => {
+          Object.assign(journalRow, args.data);
+          return { ...journalRow };
+        }),
+        updateMany: jest.fn(async (args: any) => {
+          const matches = Object.entries(args.where as Record<string, any>).every(
+            ([key, value]) => journalRow[key] === value,
+          );
+          if (!matches || casCount !== 1) return { count: 0 };
+          Object.assign(journalRow, args.data);
+          return { count: 1 };
+        }),
+        findUnique: jest.fn(async () => ({ ...journalRow })),
+      },
+      order: {
+        updateMany: jest.fn(async (args: any) => {
+          if (args.where?.salesId !== ordersRow.salesId) return { count: 0 };
+          Object.assign(ordersRow, args.data);
+          return { count: 1 };
+        }),
+      },
+    };
+  };
+
+  const voidSnapshot = (journalRow: any): any => ({
+    orderId: journalRow.id,
+    state: journalRow.state,
+    errorCode: journalRow.errorCode ?? null,
+    salesId: journalRow.salesId,
+    bsaleDocumentId: journalRow.bsaleDocumentId,
+    bsaleSerialNumber: journalRow.bsaleSerialNumber,
+    documentTypeId: journalRow.documentTypeId,
+  });
+
+  it('reproduce la divergencia viva y la cierra: la anulación deja journal y orders iguales (state/errorCode)', async () => {
+    const journalRow = stateRow();
+    // Divergencia real de producción: el journal avanza, la fila tipada se
+    // queda en el estado de creación (RECEIVED).
+    const ordersRow = {
+      salesId: journalRow.salesId,
+      state: 'RECEIVED',
+      errorCode: null,
+      bsaleDocumentId: null,
+      bsaleSerialNumber: null,
+    };
+    const dbl = makeStateDouble(journalRow, ordersRow);
+    const repo = new PrismaOrderJournalRepository(dbl as any);
+
+    const won = await repo.transitionToBsaleVoided(voidSnapshot(journalRow));
+
+    expect(won).toBe(true);
+    // RED observado: orders seguía en RECEIVED mientras journal quedaba
+    // FAILED (la divergencia exacta reportada en producción).
+    expect(ordersRow.state).toBe('FAILED');
+    expect(ordersRow.errorCode).toBe('BSALE_VOIDED');
+    expect(ordersRow.state).toBe(journalRow.state);
+    expect(ordersRow.errorCode).toBe(journalRow.errorCode);
+    expect(ordersRow.bsaleDocumentId).toBe(18076);
+    expect(ordersRow.bsaleSerialNumber).toBe('TK07-1025');
+  });
+
+  it('el espejo es winner-only: una carrera perdida (count=0) no toca orders', async () => {
+    const journalRow = stateRow();
+    const ordersRow = {
+      salesId: journalRow.salesId,
+      state: 'RECEIVED',
+      errorCode: null,
+      bsaleDocumentId: null,
+      bsaleSerialNumber: null,
+    };
+    const dbl = makeStateDouble(journalRow, ordersRow, { casCount: 0 });
+    const repo = new PrismaOrderJournalRepository(dbl as any);
+
+    const won = await repo.transitionToBsaleVoided(voidSnapshot(journalRow));
+
+    expect(won).toBe(false);
+    expect(dbl.order.updateMany).not.toHaveBeenCalled();
+    expect(ordersRow.state).toBe('RECEIVED');
+    expect(journalRow.state).toBe('COMPLETED');
+  });
+
+  it('refleja el identityPatch adjunto (bsaleDocumentId/serial) además del estado en la misma carrera ganada', async () => {
+    const journalRow = stateRow({ bsaleDocumentId: null, bsaleSerialNumber: null });
+    const ordersRow = {
+      salesId: journalRow.salesId,
+      state: 'COMPLETED',
+      errorCode: null,
+      bsaleDocumentId: null,
+      bsaleSerialNumber: null,
+    };
+    const dbl = makeStateDouble(journalRow, ordersRow);
+    const repo = new PrismaOrderJournalRepository(dbl as any);
+
+    const won = await repo.transitionToBsaleVoided(voidSnapshot(journalRow), {
+      bsaleDocumentId: 18076,
+      bsaleSerialNumber: 'TK07-1025',
+    });
+
+    expect(won).toBe(true);
+    expect(ordersRow.state).toBe('FAILED');
+    expect(ordersRow.errorCode).toBe('BSALE_VOIDED');
+    expect(ordersRow.bsaleDocumentId).toBe(18076);
+    expect(ordersRow.bsaleSerialNumber).toBe('TK07-1025');
+    expect(ordersRow.state).toBe(journalRow.state);
+  });
+
+  it('saveState replica state/errorCode a orders (la otra escritura central de estado)', async () => {
+    const journalRow = stateRow();
+    const ordersRow = {
+      salesId: journalRow.salesId,
+      state: 'COMPLETED',
+      errorCode: null,
+      bsaleDocumentId: 18076,
+      bsaleSerialNumber: 'TK07-1025',
+    };
+    const dbl = makeStateDouble(journalRow, ordersRow);
+    const repo = new PrismaOrderJournalRepository(dbl as any);
+
+    await repo.saveState('journal-t51', 'FAILED' as any, { errorCode: 'BSALE_VOIDED' });
+
+    expect(dbl.orderJournal.update).toHaveBeenCalledTimes(1);
+    expect(ordersRow.state).toBe('FAILED');
+    expect(ordersRow.errorCode).toBe('BSALE_VOIDED');
+    expect(ordersRow.state).toBe(journalRow.state);
+    expect(ordersRow.errorCode).toBe(journalRow.errorCode);
+  });
+
+  it('saveState replica también customerName y reviewContext parcheados (el write-set completo del método)', async () => {
+    const journalRow = stateRow();
+    const ordersRow = {
+      salesId: journalRow.salesId,
+      state: 'COMPLETED',
+      errorCode: null,
+      customerName: 'Cliente FUSE',
+      reviewContext: null,
+    };
+    const dbl = makeStateDouble(journalRow, ordersRow);
+    const repo = new PrismaOrderJournalRepository(dbl as any);
+
+    await repo.saveState('journal-t51', 'RECONCILING' as any, {
+      errorCode: 'EMISSION_FAILED',
+      customerName: 'MARIA RIOS',
+      reviewContext: { autoRetryAttempts: 1 },
+    });
+
+    expect(ordersRow.state).toBe('RECONCILING');
+    expect(ordersRow.errorCode).toBe('EMISSION_FAILED');
+    expect(ordersRow.customerName).toBe('MARIA RIOS');
+    expect(ordersRow.reviewContext).toEqual({ autoRetryAttempts: 1 });
+    expect(ordersRow.state).toBe(journalRow.state);
+    expect(ordersRow.customerName).toBe(journalRow.customerName);
+  });
+
+  const assertStateMirror = async (
+    run: (repo: PrismaOrderJournalRepository) => Promise<void>,
+    expectedState: string,
+    expectedError: string | null,
+  ) => {
+    const journalRow = stateRow();
+    const ordersRow = {
+      salesId: journalRow.salesId,
+      state: 'RECEIVED',
+      errorCode: null,
+      bsaleDocumentId: null,
+      bsaleSerialNumber: null,
+    };
+    const dbl = makeStateDouble(journalRow, ordersRow);
+    const repo = new PrismaOrderJournalRepository(dbl as any);
+
+    await run(repo);
+
+    expect(ordersRow.state).toBe(expectedState);
+    expect(ordersRow.errorCode).toBe(expectedError);
+    expect(ordersRow.state).toBe(journalRow.state);
+    expect(ordersRow.errorCode).toBe(journalRow.errorCode);
+  };
+
+  it('updateStateToCompleted replica su transición a orders', async () => {
+    await assertStateMirror(
+      (repo) => repo.updateStateToCompleted('journal-t51', 18076, 'TK07-1025'),
+      'COMPLETED',
+      null,
+    );
+  });
+
+  it('updateStateToReviewRequired replica su transición a orders', async () => {
+    await assertStateMirror(
+      (repo) => repo.updateStateToReviewRequired('journal-t51', 'AMBIGUOUS_MATCH', { hint: 1 }),
+      'REVIEW_REQUIRED',
+      'AMBIGUOUS_MATCH',
+    );
+  });
+
+  it('updateStateToValidated replica su transición a orders', async () => {
+    await assertStateMirror(
+      (repo) => repo.updateStateToValidated('journal-t51', true),
+      'VALIDATED',
+      'ABSENCE_VERIFIED_READY_TO_RETRY',
+    );
+  });
+
+  it('degrada sin superficie tipada (patrón writeTypedState): dobles sin modelo orders escriben el legado sin romper', async () => {
+    const update = jest.fn().mockResolvedValue({ id: 'journal-legacy' });
+    const repo = new PrismaOrderJournalRepository({ orderJournal: { update } } as any);
+
+    await expect(
+      repo.saveState('journal-legacy', 'FAILED' as any, { errorCode: 'BSALE_VOIDED' }),
+    ).resolves.toBeUndefined();
+    expect(update).toHaveBeenCalledTimes(1);
+
+    const updateMany = jest.fn().mockResolvedValue({ count: 1 });
+    const legacyRepo = new PrismaOrderJournalRepository({
+      orderJournal: { updateMany },
+    } as any);
+    await expect(
+      legacyRepo.transitionToBsaleVoided({
+        orderId: 'journal-legacy',
+        state: 'COMPLETED',
+      } as any),
+    ).resolves.toBe(true);
+    expect(updateMany).toHaveBeenCalledTimes(1);
+  });
+});

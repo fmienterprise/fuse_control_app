@@ -20,6 +20,8 @@ import {
   writeTypedState,
   TypedSyncGroup,
   TypedWriteValues,
+  LegacyOrderRow,
+  mapLegacyRowToOrder,
 } from '../application/dual-write-orders.service';
 
 @Injectable()
@@ -103,6 +105,7 @@ export class PrismaOrderJournalRepository
         errorCode: null,
       },
     });
+    await this.mirrorStateToTypedOrder(orderId);
   }
 
   async updateStateToReviewRequired(
@@ -118,6 +121,7 @@ export class PrismaOrderJournalRepository
         reviewContext: context,
       },
     });
+    await this.mirrorStateToTypedOrder(orderId);
   }
 
   async updateStateToValidated(orderId: string, absenceVerified: boolean): Promise<void> {
@@ -128,6 +132,7 @@ export class PrismaOrderJournalRepository
         errorCode: absenceVerified ? 'ABSENCE_VERIFIED_READY_TO_RETRY' : null,
       },
     });
+    await this.mirrorStateToTypedOrder(orderId);
   }
 
   // ─────────── HU-004 — Emisión automática de documentos BSale ───────────
@@ -250,6 +255,51 @@ export class PrismaOrderJournalRepository
     );
   }
 
+  /**
+   * T51 — Espejo winner-only de una transición de estado recién escrita en
+   * `orders_journal` hacia la fila tipada `orders` (paridad §4.2). Restaura
+   * el espejo que el diseño original tenía en estas rutas (ed5699b lo hacía
+   * con `syncOrder` tras ganar la carrera: «state/errorCode del legado →
+   * orders»; 481d102 lo retiró al jubilar el dual-write sin reemplazo tipado
+   * para keep-list `state`/`errorCode` → divergencia viva en producción).
+   *
+   * Los valores salen del mapa ÚNICO `mapLegacyRowToOrder` releyendo la fila
+   * YA escrita (misma semántica byte-a-byte que backfill/paridad); solo se
+   * consumen campos keep-list del modelo (`state`, `errorCode`, `customerName`,
+   * identidad BSale, `reviewContext`, `updatedAt`), por eso el cast: el modelo
+   * Prisma no declara las columnas dropeadas que el mapa tolera ausentes.
+   *
+   * Degradación de superficie idéntica a `writeTypedState`: un doble sin
+   * modelo `order` o sin re-lectura del journal simplemente no espeja (los
+   * specs legados siguen verdes); en producción la superficie siempre existe.
+   * Si el espejo falla el error SE PROPOGA (regla T40): la divergencia no
+   * puede quedarse silenciosa.
+   */
+  private async mirrorStateToTypedOrder(orderId: string): Promise<void> {
+    const surface =
+      !!this.prisma?.order &&
+      typeof this.prisma.orderJournal?.findUnique === 'function' &&
+      typeof this.prisma.order?.updateMany === 'function';
+    if (!surface) return;
+
+    const row = await this.prisma.orderJournal.findUnique({ where: { id: orderId } });
+    if (!row?.salesId) return;
+
+    const mapped = mapLegacyRowToOrder(row as unknown as LegacyOrderRow);
+    await this.prisma.order.updateMany({
+      where: { salesId: row.salesId },
+      data: {
+        state: mapped.state,
+        errorCode: mapped.errorCode,
+        customerName: mapped.customerName,
+        bsaleDocumentId: mapped.bsaleDocumentId,
+        bsaleSerialNumber: mapped.bsaleSerialNumber,
+        reviewContext: mapped.reviewContext as any,
+        updatedAt: mapped.updatedAt,
+      },
+    });
+  }
+
   async saveState(
     orderId: string,
     state: OrderState,
@@ -278,6 +328,8 @@ export class PrismaOrderJournalRepository
           : {}),
       },
     });
+    // T51: paridad journal → orders de la transición recién escrita.
+    await this.mirrorStateToTypedOrder(orderId);
   }
 
   /**
@@ -312,6 +364,11 @@ export class PrismaOrderJournalRepository
           : {}),
       },
     });
+    // T51: paridad journal → orders SOLO cuando la carrera se gana (mismo
+    // criterio winner-only del espejo original de ed5699b).
+    if (result.count === 1) {
+      await this.mirrorStateToTypedOrder(snapshot.orderId);
+    }
     return result.count === 1;
   }
 
