@@ -105,4 +105,61 @@ describe('PrismaSalesQueriesAdapter — passthrough del puerto de datos', () => 
     expect(prisma.$transaction.mock.calls[0][0][1]).toBe(op2);
     expect(results).toEqual(['done']);
   });
+
+  it('T46 (S1): acepta la forma callback y entrega al callback el handle de transacción traducido al puerto', async () => {
+    const {
+      prisma,
+      orderJournal,
+      order,
+      orderShipment,
+      orderLine,
+      orderObservation,
+      variantMapping,
+      auditLog,
+    } = makePrisma();
+    // Emula el ORM: `$transaction(fn)` ejecuta el callback con el handle de
+    // la transacción en curso (nunca con el cliente base).
+    const rawTx: any = {
+      orderJournal,
+      order,
+      orderShipment,
+      orderLine,
+      orderObservation,
+      variantMapping,
+      auditLog,
+      $queryRaw: jest.fn().mockResolvedValue([{ id: 'tx-raw' }]),
+      $executeRaw: jest.fn().mockResolvedValue(2),
+    };
+    prisma.$transaction = jest.fn(async (arg: any) => arg(rawTx));
+    const adapter = new PrismaSalesQueriesAdapter(prisma);
+
+    let seen: any = null;
+    const result = await adapter.$transaction(async (tx) => {
+      seen = tx;
+      await tx.orderJournal.update({ where: { id: 'x' }, data: { a: 1 } });
+      return 'done-cb';
+    });
+
+    expect(prisma.$transaction).toHaveBeenCalledTimes(1);
+    expect(typeof prisma.$transaction.mock.calls[0][0]).toBe('function');
+    expect(result).toBe('done-cb');
+    // El callback recibe el handle TRADUCIDO por el adaptador (la frontera
+    // puerto↔ORM), no el cliente de transacción crudo del ORM.
+    expect(seen).not.toBe(rawTx);
+    // …y sus tiendas son los MISMOS delegados (passthrough, sin reenvolver).
+    expect(seen.orderJournal).toBe(orderJournal);
+    expect(seen.order).toBe(order);
+    expect(seen.orderShipment).toBe(orderShipment);
+    expect(seen.orderLine).toBe(orderLine);
+    expect(seen.orderObservation).toBe(orderObservation);
+    expect(seen.variantMapping).toBe(variantMapping);
+    expect(seen.auditLog).toBe(auditLog);
+    expect(orderJournal.update).toHaveBeenCalledWith({ where: { id: 'x' }, data: { a: 1 } });
+    // El SQL crudo se traduce al handle de la transacción (writeTypedState
+    // lo usa dentro de la misma transacción), no al cliente base.
+    const rows = await seen.$queryRaw`SELECT 1`;
+    expect(rows).toEqual([{ id: 'tx-raw' }]);
+    await seen.$executeRaw`UPDATE x SET a = 1`;
+    expect(rawTx.$executeRaw).toHaveBeenCalledTimes(1);
+  });
 });

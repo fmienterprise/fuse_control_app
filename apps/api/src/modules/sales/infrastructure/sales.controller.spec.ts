@@ -62,6 +62,36 @@ function buildController(
 }
 
 /**
+ * Doble de `$transaction` con AMBAS formas del puerto (T46): arreglo de
+ * operaciones (la forma histórica que estos dobles ya emulaban) y callback
+ * con handle de transacción (convert atómico: estado + espejo + auditoría).
+ * El callback recibe un handle cuyas tiendas son los MISMOS jest.fn —
+ * aserciones existentes siguen observando cada llamada — y
+ * `orderJournal.update` devuelve la fila fusionada, emulando lo que el ORM
+ * haría dentro de la transacción. Recibe un PROVEEDOR del doble (el objeto
+ * `prisma` aún no existe dentro de su propio literal).
+ */
+function makeTransactionDouble(prismaRef: () => any, order: any) {
+  const mapOp = (op: any) => (op?.__op === 'journal_update' ? { ...order, ...op.data } : op);
+  return jest.fn(async (arg: any) => {
+    const prisma = prismaRef();
+    if (typeof arg !== 'function') return (arg as any[]).map(mapOp);
+    const tx = { ...prisma };
+    const baseUpdate = prisma.orderJournal?.update;
+    if (typeof baseUpdate === 'function') {
+      tx.orderJournal = {
+        ...prisma.orderJournal,
+        update: (args: any) => {
+          const res = baseUpdate(args);
+          return res?.__op === 'journal_update' ? mapOp(res) : res;
+        },
+      };
+    }
+    return arg(tx);
+  });
+}
+
+/**
  * T17 (desviación 2 de la demo T16) — GET /api/sales/orders debe fusionar
  * las columnas de flujo AÑADIDAS con SQL plano, incluida
  * `shipping_security_code` (el PIN real de la courier).
@@ -339,11 +369,7 @@ describe('SalesController — cambio de prenda y re-emisión tras anulación en 
       auditLog: {
         create: jest.fn().mockResolvedValue({ id: 'audit-1' }),
       },
-      $transaction: jest.fn(async (ops: any[]) =>
-        ops.map((op) =>
-          op?.__op === 'journal_update' ? { ...order, ...op.data } : op,
-        ),
-      ),
+      $transaction: makeTransactionDouble(() => prisma, order),
     };
     const emitUseCase = deps.emitUseCase ?? {
       execute: jest.fn().mockResolvedValue({ processed: 0, results: [] }),
@@ -1014,7 +1040,7 @@ describe('SalesController.convertToShipping — conversión RT (49) a Envío (50
       auditLog: {
         create: jest.fn().mockResolvedValue({ id: 'audit-conv-1' }),
       },
-      $transaction: jest.fn(async (ops: any[]) => ops),
+      $transaction: makeTransactionDouble(() => prisma, order),
     };
     const erp = bsaleErp ?? {
       getDocumentVoidState: jest.fn(async () => ({
@@ -1466,9 +1492,7 @@ describe('SalesController.changeCustomerDocument (S4 — cambio de DNI/RUC con a
         create: jest.fn((args) => ({ __op: 'obs_create', ...args })),
       },
       auditLog: { create: jest.fn().mockResolvedValue({ id: 'audit-cd-1' }) },
-      $transaction: jest.fn(async (ops: any[]) =>
-        ops.map((op) => (op?.__op === 'journal_update' ? { ...order, ...op.data } : op)),
-      ),
+      $transaction: makeTransactionDouble(() => prisma, order),
     };
     const emitUseCase = deps.emitUseCase ?? {
       execute: jest.fn().mockResolvedValue({ processed: 0, results: [] }),

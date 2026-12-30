@@ -8,6 +8,7 @@ import {
   SalesOrderObservationStore,
   SalesOrderShipmentStore,
   SalesOrderStore,
+  SalesTransactionClient,
   SalesVariantMappingStore,
 } from '../application/ports/sales-data.port';
 
@@ -17,7 +18,10 @@ import {
  * comportamiento. Cada delegado se expone tal cual (misma referencia), el
  * SQL pasa como tag idéntico y `$transaction` recibe el MISMO arreglo de
  * operaciones (PrismaPromise reales), con lo que el orden de ejecución y
- * la atomicidad son los del controlador original.
+ * la atomicidad son los del controlador original. La forma callback (T46)
+ * recibe un handle traducido a `SalesTransactionClient` con las mismas
+ * tiendas, para que los casos de uso ejecuten escrituras relacionadas
+ * (estado + espejo tipado + auditoría) en UNA transacción.
  *
  * Es el ÚNICO sitio, fuera de los tests, que traduce estas llamadas al ORM.
  */
@@ -61,7 +65,36 @@ export class PrismaSalesQueriesAdapter implements SalesDataPort {
     return (this.prisma as any).$executeRaw(strings, ...values);
   }
 
-  $transaction<T = any>(ops: Array<PromiseLike<T>>): Promise<T[]> {
-    return (this.prisma as any).$transaction(ops);
+  $transaction<T = any>(ops: Array<PromiseLike<T>>): Promise<T[]>;
+  $transaction<R>(fn: (tx: SalesTransactionClient) => Promise<R>): Promise<R>;
+  $transaction<T = any>(
+    arg: Array<PromiseLike<T>> | ((tx: SalesTransactionClient) => Promise<T>),
+  ): Promise<any> {
+    if (typeof arg === 'function') {
+      return (this.prisma as any).$transaction((tx: unknown) =>
+        arg(this.transactionClient(tx)),
+      );
+    }
+    return (this.prisma as any).$transaction(arg);
+  }
+
+  /**
+   * Handle de la transacción en curso → forma del puerto: los MISMOS
+   * delegados del ORM (passthrough) más el SQL crudo, que los casos de uso
+   * (`writeTypedState`) ejecutan dentro de la misma transacción.
+   */
+  private transactionClient(tx: unknown): SalesTransactionClient {
+    const t = tx as any;
+    return {
+      orderJournal: t.orderJournal as unknown as SalesOrderJournalStore,
+      order: t.order as unknown as SalesOrderStore,
+      orderShipment: t.orderShipment as unknown as SalesOrderShipmentStore,
+      orderLine: t.orderLine as unknown as SalesOrderLineStore,
+      orderObservation: t.orderObservation as unknown as SalesOrderObservationStore,
+      variantMapping: t.variantMapping as unknown as SalesVariantMappingStore,
+      auditLog: t.auditLog as unknown as SalesAuditLogStore,
+      $queryRaw: (strings, ...values) => t.$queryRaw(strings, ...values),
+      $executeRaw: (strings, ...values) => t.$executeRaw(strings, ...values),
+    };
   }
 }
