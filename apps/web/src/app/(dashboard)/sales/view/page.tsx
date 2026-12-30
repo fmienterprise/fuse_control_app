@@ -911,6 +911,31 @@ function stateLabel(state: string, errorCode?: string | null): string {
   }
 }
 
+/**
+ * T37 / TK08-1118 — el flujo de guía ya cerró: el flujo lo dice (phase.done),
+ * el estado final es DISPATCHED/DELIVERED_STORE o el pedido ya tiene correlativo
+ * de despacho BSale (DC01). Un pedido cerrado JAMÁS se ofrece regenerar la guía
+ * (ni el aviso, ni el botón, ni la sugerencia al descargar el documento).
+ */
+function isGuideRegenerationBlocked(
+  order:
+    | {
+        shippingFlowState?: string | null;
+        shippingDispatchSerial?: string | null;
+      }
+    | null
+    | undefined,
+  phaseDone = false,
+): boolean {
+  if (!order) return false;
+  return (
+    phaseDone ||
+    order.shippingFlowState === 'DISPATCHED' ||
+    order.shippingFlowState === 'DELIVERED_STORE' ||
+    Boolean(order.shippingDispatchSerial)
+  );
+}
+
 // ---- Código de barras Code39 (sin dependencias) para el rótulo 4×6 ----
 // 9 elementos por carácter (barra/espacio alternados): 'n' = angosto, 'w' = ancho.
 // Tabla verificada contra dos implementaciones independientes:
@@ -2391,8 +2416,11 @@ export default function SalesViewPage() {
     if (!order?.shippingGuideNumber) return;
     const expired = deriveExpiredGuideNotice(courierDocStatus, order.shippingGuideNumber);
     if (expired) {
+      // T37 — un pedido ya cerrado jamás sugiere «Volver a generar guía».
       setCourierDocError(
-        `${expired.message} Usa «${expired.ctaLabel}» para emitir una guía nueva.`,
+        isGuideRegenerationBlocked(order)
+          ? expired.message
+          : `${expired.message} Usa «${expired.ctaLabel}» para emitir una guía nueva.`,
       );
       return;
     }
@@ -2824,9 +2852,13 @@ export default function SalesViewPage() {
   const isBsaleOnlyNoFlow = isBsaleNoFlowOrder(order);
   // Venta en Tienda (mostrador): sin flujo ni CTA de despacho (S17).
   const isDirectStore = isDirectStoreSale(order);
-  const expiredGuideNotice = hasRealGuide
-    ? deriveExpiredGuideNotice(courierDocStatus, order.shippingGuideNumber)
-    : null;
+  // T37 — un pedido ya cerrado (phase.done / DISPATCHED / DELIVERED_STORE /
+  // con despacho BSale DC01) NUNCA ofrece «Volver a generar guía».
+  const guideRegenerationBlocked = isGuideRegenerationBlocked(order, phase.done);
+  const expiredGuideNotice =
+    hasRealGuide && !guideRegenerationBlocked
+      ? deriveExpiredGuideNotice(courierDocStatus, order.shippingGuideNumber)
+      : null;
   const canEmitWithSelectedCarrier =
     envioCarrier === 'olva' || Boolean(shalomSession?.valid);
   const courierShort = envioCarrier === 'olva' ? 'Olva' : 'Shalom';
@@ -6325,7 +6357,7 @@ export default function SalesViewPage() {
                   >
                     Entrega estimada: pendiente de la courier
                   </p>
-                  {expiredGuideNotice ? (
+                  {expiredGuideNotice && !guideRegenerationBlocked ? (
                     <div
                       role="alert"
                       data-testid="expired-guide-notice"
