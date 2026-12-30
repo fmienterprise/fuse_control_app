@@ -31,3 +31,4 @@ session-*.md
 Thumbs.db
 __pycache__/
 *.py[cod]
+.dev-pids/

@@ -29,6 +29,7 @@ propia, y la app se conecta por `fuse-control-db-net`.
 ├── .env.example             # plantilla
 ├── db-up.sh                 # levanta/reconcilia la base
 ├── backup.sh                # pg_dump + verificación + retención 14 días
+├── backup-offsite.sh        # copia los *.dump a un destino externo (rclone/rsync+ssh) + verificación sha256
 ├── deploy.sh                # despliegue con rollback automático
 ├── prune-images.sh          # limpieza segura de imágenes viejas de fuse-control
 ├── release.sh               # (en la laptop) build + verificación + envío + deploy + prune + smoke test
@@ -81,6 +82,47 @@ sudo /opt/fuse-control/backup.sh      # probarlo en el momento, no esperar a ma�
 
 Un respaldo que no se ha restaurado no es un respaldo. La prueba está en el
 encabezado de `backup.sh`.
+
+### Respaldo offsite (fuera del VPS) — R2.34
+
+`backup.sh` escribe en `/var/backups/fuse-control`, **en el mismo VPS que la
+base**: un fallo de disco se llevaría la base y los respaldos juntos.
+`backup-offsite.sh` corre DESPUÉS de `backup.sh` y sincroniza los `*.dump` a un
+destino externo, verificando cada archivo por sha256 antes de darlo por bueno.
+
+```bash
+# En el servidor, después de cada backup.sh:
+OFFSITE_TARGET='b2:fuse-control-backups' ./backup-offsite.sh              # rclone
+OFFSITE_TARGET='respaldos@backup-host:/fuse-control' ./backup-offsite.sh  # rsync por SSH
+```
+
+- `OFFSITE_TARGET` es **obligatorio**: sin él el script se niega a correr
+  (exit 2) y no copia nada.
+- **No lleva credenciales**: el acceso se configura UNA vez a mano —
+  `rclone config` para el remote, o una clave SSH para rsync/ssh. Nunca pegue
+  contraseñas en `OFFSITE_TARGET` ni en la línea de cron.
+- El modo se deduce del destino (`usuario@host:ruta` → rsync+ssh; cualquier
+  otra forma → rclone) o se fuerza con `OFFSITE_MODE=rclone|rsync`.
+- **Verificación**: recomputa el sha256 de cada archivo ya copiado; si uno no
+  coincide sale con código 1 y el log dice cuál falló.
+- La ruta rsync remota debe existir (el script agrega la `/` final); los dumps
+  locales los retiene `backup.sh`, este script no borra nada local.
+
+Instalación + cron (una vez, como root), 15 minutos después del respaldo
+diario de las 02:15:
+
+```bash
+sudo install -m 750 backup-offsite.sh /opt/fuse-control/backup-offsite.sh
+sudo tee /etc/cron.d/fuse-control-backup-offsite >/dev/null <<'EOF'
+30 2 * * * root OFFSITE_TARGET='b2:fuse-control-backups' /opt/fuse-control/backup-offsite.sh >> /var/log/fuse-control-backup-offsite.log 2>&1
+EOF
+# Probarlo en el momento, no esperar a mañana:
+sudo OFFSITE_TARGET='b2:fuse-control-backups' /opt/fuse-control/backup-offsite.sh
+```
+
+El remote de rclone o la clave SSH se dejan listos a mano; el cron solo lleva
+la ruta del destino, nunca secretos. La prueba de restauración sigue siendo
+obligatoria: restaure desde el destino **offsite**, no solo desde el local.
 
 ## Fase 2 — aplicación en modo ingesta
 

@@ -6,10 +6,13 @@
 -- CLASE: ADDITIVE-SAFE — sólo `CREATE INDEX IF NOT EXISTS`; no crea ni altera
 -- tablas, no toca datos, no es destructivo. Idempotente.
 --
--- ESTADO: NO APLICADO a ninguna base de datos por esta tarea (commit documental
--- del archivo; aplicar en el entorno correspondiente con `pnpm db:deploy` /
--- `prisma migrate deploy` cuando el usuario lo autorice). Rollback: DROP INDEX
--- de cada índice creado por este archivo.
+-- ESTADO: LISTA PARA APLICAR — se aplica en el próximo deploy con backup
+-- previo (`pnpm db:deploy` / `prisma migrate deploy`, con un `backup.sh
+-- --label <tag>` antes). Todavía NO está aplicada a ninguna base de datos;
+-- el padre la aplica en producción en el momento del deploy (esta tarea no
+-- toca ninguna base). Idempotente: repetir `CREATE INDEX IF NOT EXISTS` sobre
+-- un índice ya existente es un no-op, así que re-ejecutarla es seguro.
+-- Rollback: DROP INDEX de cada índice creado por este archivo.
 --
 -- Nombres al estilo Prisma (convención `Model_campo_idx`, igual que la
 -- migración Fase 4 `20261224000001_orders_journal_contract`).

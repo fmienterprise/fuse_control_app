@@ -1,0 +1,54 @@
+name: CI
+
+# R2.32 — hasta ahora NINGÚN workflow corría la suite real en CI:
+#   · guardian-arquitectura.yml solo corre el guardián de arquitectura;
+#   · adversarial.yml solo se dispara en pull_request (nunca en push a main).
+# Este workflow corre en push y PR hacia main: instala con lockfile congelado,
+# compila @fuse/shared-types (los specs del API lo importan vía main: dist/) y
+# ejecuta la suite del API (jest), la del Web (node:test) y los invariantes.
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  tests:
+    name: Tests (api + web + invariantes)
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    env:
+      # AuthModule (jest) exige JWT_SECRET para arrancar. Valor de prueba para
+      # la suite; nunca firma sesiones reales. .github/actions/preparar respeta
+      # la variable si el entorno ya la define.
+      JWT_SECRET: test-secret
+    steps:
+      - name: Obtener el código
+        uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+
+      # Node 22 + pnpm 11 + `pnpm install --frozen-lockfile` + cache de pnpm.
+      - name: Preparar entorno
+        uses: ./.github/actions/preparar
+
+      - name: Compilar @fuse/shared-types
+        run: pnpm --filter @fuse/shared-types build
+
+      # Sin Postgres en CI: los specs de integración (*.pg-int.spec.ts) quedan
+      # fuera por `jest.testPathIgnorePatterns` en apps/api/package.json, así
+      # que este paso solo corre specs unitarios.
+      - name: Tests API (jest)
+        run: JWT_SECRET=test-secret pnpm --filter @fuse/api test
+
+      - name: Tests Web (node:test)
+        run: pnpm --filter @fuse/web test
+
+      - name: Invariantes adversariales
+        run: bash .adversarial/gate.sh invariantes
