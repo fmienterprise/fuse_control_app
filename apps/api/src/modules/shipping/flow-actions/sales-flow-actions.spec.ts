@@ -2,6 +2,11 @@ import { BadRequestException, NotFoundException } from '@nestjs/common';
 import { ConfirmQuoteFlowAction } from './confirm-quote.flow-action';
 import { PrepareFlowAction } from './prepare.flow-action';
 import { DeliverStoreFlowAction } from './deliver-store.flow-action';
+import { EmitGuideFlowAction } from './emit-guide.flow-action';
+import {
+  applySenderEnv,
+  clearSenderEnv,
+} from './guide-flow-actions.harness';
 import { makeAudit, makeOrder, makePrisma, user } from './sales-flow-actions.harness';
 
 /** Último `create` del satélite tipado (§4.2 — la escritura es 100% tipada). */
@@ -499,5 +504,108 @@ describe('DeliverStoreFlowAction (HU-008/HU-011) — POST /api/sales/orders/:ord
     await expect(
       action.execute('uuid-9999', { dniVerified: true, confirmed: true }, user),
     ).rejects.toThrow(NotFoundException);
+  });
+});
+
+/**
+ * T37 / TK08-1118 — defensa en backend: un pedido ya despachado (DISPATCHED /
+ * DELIVERED_STORE) o con correlativo de despacho BSale (DC01) JAMÁS admite una
+ * nueva emisión de guía. El rechazo es 400 ANTES de tocar la courier.
+ */
+describe('EmitGuideFlowAction — pedido despachado jamás re-emite guía (T37)', () => {
+  let olva: { createShipmentWithDetails: jest.Mock };
+  let shalom: { createShipment: jest.Mock };
+  let detailsProvider: { getDetails: jest.Mock };
+  let audit: ReturnType<typeof makeAudit>;
+
+  const makeAction = (order: any) => {
+    const prisma = makePrisma(order);
+    // findOrderInWindow recorre la ventana de 50 pedidos (el doble de este
+    // spec no trae findMany por defecto).
+    prisma.orderJournal.findMany.mockResolvedValue(order ? [order] : []);
+    return {
+      prisma,
+      action: new EmitGuideFlowAction(
+        prisma as any,
+        olva as any,
+        shalom as any,
+        detailsProvider as any,
+        audit as any,
+      ),
+    };
+  };
+
+  /** Pedido envío (doc 50) ya cerrado por el flujo (sin guía: el caso
+   *  peligroso — hoy caería en la emisión normal). */
+  const closedOrder = (overrides: Record<string, any> = {}) => {
+    const order = makeOrder({
+      id: 'uuid-#1821',
+      orderNumber: '#1821',
+      documentTypeId: 50,
+      shipping_carrier: 'olva',
+      ...overrides,
+    }) as any;
+    return order;
+  };
+
+  const expectRejectedDispatched = async (order: any) => {
+    const { action, prisma } = makeAction(order);
+    const err: any = await action.execute('#1821', user, 'olva').then(
+      () => null,
+      (e) => e,
+    );
+    expect(err).not.toBeNull();
+    expect(err).toBeInstanceOf(BadRequestException);
+    expect(err.getStatus()).toBe(400);
+    expect(err.message).toContain('ORDER_ALREADY_DISPATCHED');
+    // Cero llamadas a la courier y cero escrituras: el rechazo es ANTES de emitir.
+    expect(olva.createShipmentWithDetails).not.toHaveBeenCalled();
+    expect(shalom.createShipment).not.toHaveBeenCalled();
+    expect(audit.write).not.toHaveBeenCalled();
+    expect(prisma.$executeRaw).not.toHaveBeenCalled();
+  };
+
+  beforeAll(() => applySenderEnv());
+  afterAll(() => clearSenderEnv());
+
+  beforeEach(() => {
+    olva = { createShipmentWithDetails: jest.fn() };
+    shalom = { createShipment: jest.fn() };
+    detailsProvider = { getDetails: jest.fn() };
+    audit = makeAudit();
+  });
+
+  it('DISPATCHED → 400 ORDER_ALREADY_DISPATCHED sin llamar a la courier', async () => {
+    await expectRejectedDispatched(closedOrder({ shipping_flow_state: 'DISPATCHED' }));
+  });
+
+  it('DELIVERED_STORE → 400 ORDER_ALREADY_DISPATCHED sin llamar a la courier', async () => {
+    await expectRejectedDispatched(closedOrder({ shipping_flow_state: 'DELIVERED_STORE' }));
+  });
+
+  it('con despacho BSale DC01 (aunque el flujo no diga DISPATCHED) → 400 ORDER_ALREADY_DISPATCHED', async () => {
+    const order = closedOrder();
+    order.shipping_dispatch_serial = 'DC01-5328';
+    await expectRejectedDispatched(order);
+  });
+
+  it('DISPATCHED con guía ya emitida (caso #1821) → el código es ORDER_ALREADY_DISPATCHED, no un error genérico de guía', async () => {
+    await expectRejectedDispatched(
+      closedOrder({ shipping_flow_state: 'DISPATCHED', shipping_guide_number: '46004330-26' }),
+    );
+  });
+
+  it('PRESERVE: un pedido NO despachado pasa el guard y sigue su flujo normal', async () => {
+    detailsProvider.getDetails.mockRejectedValue(new Error('DETAILS_DOWN'));
+    const { action } = makeAction(
+      closedOrder({ shipping_flow_state: 'QUOTE_CONFIRMED', shipping_guide_number: null }),
+    );
+
+    const result = await action.execute('#1821', user, 'olva');
+
+    // No lanzó ORDER_ALREADY_DISPATCHED: llegó hasta
+    // la resolución de detalles (el guard no bloquea pedidos abiertos).
+    expect(result.success).toBe(false);
+    expect(result.error).toBe('DETAILS_DOWN');
   });
 });

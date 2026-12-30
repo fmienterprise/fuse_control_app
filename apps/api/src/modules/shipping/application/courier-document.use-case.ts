@@ -11,6 +11,7 @@ import {
   CourierDocumentFailureReason,
   CourierDocumentResolution,
   CourierDocumentStatusResponse,
+  isCourierSessionFailure,
   isExplicitCourierDocumentExpiry,
 } from '../domain/courier-document';
 import {
@@ -30,6 +31,14 @@ export type {
   CourierDocumentFailureReason,
   CourierDocumentStatusResponse,
 } from '../domain/courier-document';
+
+/**
+ * T37 / TK08-1118 — mensaje honesto cuando el fallo es la SESIÓN de Shalom
+ * vencida y no el documento de la guía (nunca filtra el texto crudo del
+ * portal; la guía emitida sigue siendo válida).
+ */
+export const SHALOM_SESSION_EXPIRED_MESSAGE =
+  'Sesión Shalom vencida: reimporta la sesión de pro.shalom.pe para volver a pedir el rótulo de la guía.';
 
 /**
  * F4 — documento REAL de la courier (PDF) de la guía del pedido: es la URL
@@ -293,13 +302,17 @@ export class CourierDocumentUseCase {
         const target =
           url || (token ? `/rotulo/pdf/${oseId}?token=${encodeURIComponent(token)}` : null);
         if (!target) {
-          const expired = isExplicitCourierDocumentExpiry((tokenRes as any)?.status, [
+          const tokenTexts = [
             tokenRes?.message,
             payload?.message,
             payload?.status,
             payload?.estado,
             (tokenRes as any)?.statusText,
-          ]);
+          ];
+          const tokenStatus = (tokenRes as any)?.status;
+          // T37 — sesión de Shalom vencida ≠ documento expirado.
+          const sessionFailed = isCourierSessionFailure(tokenStatus, tokenTexts);
+          const expired = !sessionFailed && isExplicitCourierDocumentExpiry(tokenStatus, tokenTexts);
           return fail(
             carrier,
             guideNumber,
@@ -310,7 +323,9 @@ export class CourierDocumentUseCase {
             ),
             expired
               ? 'El documento de la guía expiró.'
-              : 'El portal no entregó el rótulo de la guía.',
+              : sessionFailed
+                ? SHALOM_SESSION_EXPIRED_MESSAGE
+                : 'El portal no entregó el rótulo de la guía.',
           );
         }
         return { ok: true, carrier, guideNumber, plan: { kind: 'shalom', target, oseId } };
@@ -320,12 +335,16 @@ export class CourierDocumentUseCase {
             ? (err as any).getStatus()
             : (err as any)?.status ?? (err as any)?.response?.status;
         const resp = (err as any)?.response;
-        const expired = isExplicitCourierDocumentExpiry(status, [
+        const errTexts = [
           (err as any)?.message,
           typeof resp === 'string' ? resp : resp?.message,
           resp?.status,
           resp?.estado,
-        ]);
+        ];
+        // T37 — sesión de Shalom vencida (401/419 o «sesión vencida») ≠
+        // documento expirado: la guía sigue viva, solo hay que reimportarla.
+        const sessionFailed = isCourierSessionFailure(status, errTexts);
+        const expired = !sessionFailed && isExplicitCourierDocumentExpiry(status, errTexts);
         return fail(
           carrier,
           guideNumber,
@@ -333,7 +352,9 @@ export class CourierDocumentUseCase {
           err,
           expired
             ? 'El documento de la guía expiró.'
-            : 'El portal no entregó el rótulo de la guía.',
+            : sessionFailed
+              ? SHALOM_SESSION_EXPIRED_MESSAGE
+              : 'El portal no entregó el rótulo de la guía.',
         );
       }
     }

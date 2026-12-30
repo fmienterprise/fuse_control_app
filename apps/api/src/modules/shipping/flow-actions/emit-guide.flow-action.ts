@@ -36,6 +36,7 @@ import {
   normalizePeruMobilePhone,
 } from '../../../shared/adapters/shalom/shalom-shipping.adapter';
 import { findOrderInWindow, loadPersistedCarrier, loadPersistedDeliveryMode, loadPersistedGuideState, loadQuoteBulto, persistGuideRecord } from './guide-persistence';
+import { loadFullFlowOrder } from './flow-audit-snapshot';
 import { writeTypedState } from '../../sales/application/dual-write-orders.service';
 import { assertNotFraudHeld } from './fraud-hold';
 
@@ -117,6 +118,28 @@ export class EmitGuideFlowAction {
     // HU-007 CA-5 — guard duro ANTES de cualquier llamada externa: un pedido
     // en retención por contracargo no emite guía (400 con mensaje de negocio).
     await assertNotFraudHeld(this.prisma, order.id);
+    // T37 / TK08-1118 — defensa en backend: un pedido ya despachado
+    // (DISPATCHED / DELIVERED_STORE) o con correlativo de despacho BSale (DC01)
+    // JAMÁS re-emite guía: 400 honesto ANTES de tocar la courier.
+    const flow = await loadFullFlowOrder(this.prisma, order.id);
+    if (
+      flow.shipping_flow_state === 'DISPATCHED' ||
+      flow.shipping_flow_state === 'DELIVERED_STORE' ||
+      Boolean(flow.shipping_dispatch_serial)
+    ) {
+      const closedFor = [
+        flow.shipping_flow_state ? `flujo ${flow.shipping_flow_state}` : null,
+        flow.shipping_dispatch_serial
+          ? `despacho BSale ${flow.shipping_dispatch_serial}`
+          : null,
+      ]
+        .filter(Boolean)
+        .join(' · ');
+      throw new BadRequestException(
+        `ORDER_ALREADY_DISPATCHED: el pedido ${orderNumber} ya está cerrado para emisión de guías (${closedFor}). ` +
+          'La guía emitida sigue siendo la vigente; para corregir el envío usa el flujo de reversa.',
+      );
+    }
     // T19b — courier del pedido primero (lo cotizó el operador con este
     // courier); el pedido explícito del request solo aplica si coincide
     // (conflicto → BadRequestException 400 dentro de assignCarrier).
