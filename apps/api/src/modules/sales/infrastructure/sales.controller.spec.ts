@@ -1,10 +1,12 @@
 import { SalesController } from './sales.controller';
+import { OrderState } from '@fuse/shared-types';
 import { BsaleErpAdapter } from '../../../shared/adapters/bsale/bsale-erp.adapter';
 import { DefaultBsaleHttpClient } from '../../../shared/adapters/bsale/bsale-http.client';
 import { SalesOrderLookupService } from '../application/use-cases/sales-queries/sales-order-lookup.service';
 import { BsaleVoidGuardService } from '../application/use-cases/sales-queries/bsale-void-guard.service';
 import { GetSalesOrdersUseCase } from '../application/use-cases/sales-queries/get-orders.query';
 import { GetSalesReviewQueueUseCase } from '../application/use-cases/sales-queries/get-review-queue.query';
+import { GetSalesReviewQueueCountUseCase } from '../application/use-cases/sales-queries/get-review-queue-count.query';
 import { GetSalesOrderDetailUseCase } from '../application/use-cases/sales-queries/get-order-detail.query';
 import { BsaleDocumentReadsUseCase } from '../application/use-cases/sales-queries/bsale-document-queries.use-case';
 import { ResolveSalesReviewUseCase } from '../application/use-cases/sales-queries/resolve-review.use-case';
@@ -58,6 +60,7 @@ function buildController(
     poller,
     emit,
     bsalePolling,
+    new GetSalesReviewQueueCountUseCase(data),
   );
 }
 
@@ -2421,5 +2424,25 @@ describe('SalesController.getCronStatus (T36 / S32-API — countdown BSale sync)
     expect(new Date(res.bsaleSync.nextRunAt).getTime()).toBeGreaterThan(
       new Date(res.serverTime).getTime(),
     );
+  });
+});
+
+describe('SalesController.getReviewQueueCount — GET /sales/review-queue/count (T42)', () => {
+  it('delega en el caso de uso de conteo y responde {count} sin descargar la cola', async () => {
+    const data: any = {
+      orderJournal: {
+        count: jest.fn().mockResolvedValue(4),
+        findMany: jest.fn(),
+      },
+    };
+    const controller = buildController(data);
+
+    await expect(controller.getReviewQueueCount()).resolves.toEqual({ count: 4 });
+    expect(data.orderJournal.count).toHaveBeenCalledTimes(1);
+    expect(data.orderJournal.count).toHaveBeenCalledWith({
+      where: { state: OrderState.REVIEW_REQUIRED },
+    });
+    // T42: el badge jamás debe recibir filas — solo el conteo.
+    expect(data.orderJournal.findMany).not.toHaveBeenCalled();
   });
 });

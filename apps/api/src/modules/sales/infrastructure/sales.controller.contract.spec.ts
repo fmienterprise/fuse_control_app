@@ -18,7 +18,7 @@ const ALL_ROLES = [UserRole.OWNER, UserRole.SUPER_ADMIN, UserRole.OPERATOR, User
 /**
  * G-04/G-05 — Contrato HTTP de `sales` pinneado (patrón
  * inventory.controller.contract.spec.ts): ruta raíz, guard de clase,
- * método/ruta/HttpCode/roles de los 17 endpoints, lectura de parámetros,
+ * método/ruta/HttpCode/roles de los 18 endpoints, lectura de parámetros,
  * delegación en los casos de uso y las restricciones arquitectónicas del
  * controlador (cero acceso al ORM, menos de 400 líneas).
  *
@@ -33,6 +33,7 @@ function mockUseCase() {
 function buildController() {
   const getOrders = mockUseCase();
   const getReviewQueue = mockUseCase();
+  const getReviewQueueCount = mockUseCase();
   const getOrderDetail = mockUseCase();
   const bsaleReads = {
     readDocument: jest.fn(),
@@ -68,12 +69,14 @@ function buildController() {
     poller,
     emit,
     bsalePolling,
+    getReviewQueueCount,
   );
 
   return {
     controller,
     getOrders,
     getReviewQueue,
+    getReviewQueueCount,
     getOrderDetail,
     bsaleReads,
     resolveReview,
@@ -104,7 +107,7 @@ describe('SalesController — contrato HTTP del módulo de ventas', () => {
     expect(guards).toEqual([JwtAuthGuard, RolesGuard]);
   });
 
-  it('conserva método, ruta, HttpCode y fija los roles A1 de los 17 endpoints', () => {
+  it('conserva método, ruta, HttpCode y fija los roles A1 de los 18 endpoints', () => {
     const proto = SalesController.prototype as any;
 
     const expectGet = (method: string, path: string, roles: string[]) => {
@@ -125,6 +128,8 @@ describe('SalesController — contrato HTTP del módulo de ventas', () => {
     // Lecturas que la V1 muestra a TODOS los roles (overview + badge sidebar)
     expectGet('getOrders', 'orders', ALL_ROLES);
     expectGet('getReviewQueue', 'review-queue', ALL_ROLES);
+    // T42 — badge del sidebar: conteo ligero con los MISMOS roles que la cola.
+    expectGet('getReviewQueueCount', 'review-queue/count', ALL_ROLES);
 
     // El resto de lecturas viven solo en las páginas de Ventas (Sa/Ow/Op)
     expectGet('getCronStatus', 'cron-status', VENTAS_ROLES);
@@ -160,6 +165,7 @@ describe('SalesController — contrato HTTP del módulo de ventas', () => {
     expect(byIndex(ordersArgs, 8)).toMatchObject({ index: 8, data: 'dateTo' });
 
     expect(argsOf('getReviewQueue')).toHaveLength(0);
+    expect(argsOf('getReviewQueueCount')).toHaveLength(0);
     expect(argsOf('getCronStatus')).toHaveLength(0);
     expect(argsOf('pollNow')).toHaveLength(0);
 
@@ -212,6 +218,7 @@ describe('SalesController — contrato HTTP del módulo de ventas', () => {
     for (const uc of [
       b.getOrders,
       b.getReviewQueue,
+      b.getReviewQueueCount,
       b.getOrderDetail,
       b.resolveReview,
       b.reissue,
@@ -247,6 +254,9 @@ describe('SalesController — contrato HTTP del módulo de ventas', () => {
 
     await expect(b.controller.getReviewQueue()).resolves.toBe(payload);
     expect(b.getReviewQueue.execute).toHaveBeenCalledWith();
+
+    await expect(b.controller.getReviewQueueCount()).resolves.toBe(payload);
+    expect(b.getReviewQueueCount.execute).toHaveBeenCalledWith();
 
     await expect(b.controller.getOrderById('ord-1')).resolves.toBe(payload);
     expect(b.getOrderDetail.execute).toHaveBeenCalledWith('ord-1');

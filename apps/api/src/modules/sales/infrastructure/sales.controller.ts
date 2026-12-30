@@ -30,6 +30,7 @@ import {
   SalesOrdersQuery,
 } from '../application/use-cases/sales-queries/get-orders.query';
 import { GetSalesReviewQueueUseCase } from '../application/use-cases/sales-queries/get-review-queue.query';
+import { GetSalesReviewQueueCountUseCase } from '../application/use-cases/sales-queries/get-review-queue-count.query';
 import { GetSalesOrderDetailUseCase } from '../application/use-cases/sales-queries/get-order-detail.query';
 import { BsaleDocumentReadsUseCase } from '../application/use-cases/sales-queries/bsale-document-queries.use-case';
 import {
@@ -74,7 +75,8 @@ const ALL_ROLES = [UserRole.OWNER, UserRole.SUPER_ADMIN, UserRole.OPERATOR, User
  * `domain/` y `application/use-cases/sales-queries/`).
  *
  * `sales/...` — contrato idéntico al original: ruta raíz, JwtAuthGuard +
- * RolesGuard (A1: @Roles por endpoint), 17 endpoints, mismos `@HttpCode(200)`,
+ * RolesGuard (A1: @Roles por endpoint), 18 endpoints (17 originales +
+ * `GET review-queue/count` de T42), mismos `@HttpCode(200)`,
  * parámetros y JSON de respuesta.
  */
 @Controller('sales')
@@ -96,6 +98,13 @@ export class SalesController {
     private readonly poller: SalesPollingScheduler,
     private readonly emitUseCase: EmitPendingOrdersUseCase,
     @Optional() private readonly bsalePolling?: SalesBsalePollingScheduler,
+    /**
+     * T42 — AÑADIDO AL FINAL para conservar la construcción posicional de los
+     * specs históricos (el orden del contrato interno que el módulo inyecta).
+     * Registrado en SALES_QUERIES_PROVIDERS: sin ese proveedor Nest falla al
+     * arrancar (fail-fast, no se declara @Optional para no enmascararlo).
+     */
+    private readonly getReviewQueueCountUseCase?: GetSalesReviewQueueCountUseCase,
   ) {}
 
   @Post('poll-now')
@@ -165,6 +174,17 @@ export class SalesController {
   @Roles(...ALL_ROLES)
   async getReviewQueue() {
     return this.getReviewQueueUseCase.execute();
+  }
+
+  /**
+   * T42 — badge del sidebar: solo el CONTEO de la cola (`{count}`), mismos
+   * roles que `review-queue`. Declarada antes de cualquier ruta `:param` para
+   * que nunca quede sombreada en el orden de rutas de Nest.
+   */
+  @Get('review-queue/count')
+  @Roles(...ALL_ROLES)
+  async getReviewQueueCount() {
+    return this.getReviewQueueCountUseCase.execute();
   }
 
   @Post('orders/:shopifyOrderId/reconcile')

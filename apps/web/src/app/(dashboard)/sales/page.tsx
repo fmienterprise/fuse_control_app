@@ -74,6 +74,10 @@ function SalesPageContent() {
   const [nowMs, setNowMs] = useState<number>(() => Date.now());
   const isFetchingCronRef = useRef(false);
   const cronRetryTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  // R2.18 — guarda de secuencia: cada solicitud de listado recibe un id
+  // monótonamente creciente; solo la última respuesta aplica estados.
+  const requestSeqRef = useRef(0);
+  const ordersAbortRef = useRef<AbortController | null>(null);
 
   useEffect(() => {
     listStateRef.current = listState;
@@ -158,12 +162,39 @@ function SalesPageContent() {
     [items, selectedOrigins, channelFilter, phaseFilter, showBsaleTienda],
   );
 
-  const paginatedOrders = useMemo(() => {
-    const start = (currentPage - 1) * pageSize;
-    return visibleOrders.slice(start, start + pageSize);
-  }, [visibleOrders, currentPage, pageSize]);
+  // T42 — el servidor corta la ventana de página (page/limit): el filtro y
+  // el orden de cliente (filterAndSortSalesOrders) siguen aplicándose sobre
+  // esa ventana, pero ya no se vuelve a cortar en cliente (con una ventana de
+  // pageSize filas, un slice (page-1)*pageSize dejaba la página 2 en vacío).
+  // El total de la paginación sale de metrics: exacto para el filtro de
+  // estado (totales por estado) y global para «Todas». La API no devuelve el
+  // total filtrado por búsqueda/fechas/origen, así que bajo esos filtros el
+  // total es el global (tradeoff documentado: el total filtrado lo aporta el
+  // cambio agregativo de total en get-orders.query.ts).
+  const listTotal = useMemo(() => {
+    switch (filterState) {
+      case 'RECEIVED':
+        return metrics.received;
+      case 'COMPLETED':
+        return metrics.completed;
+      case 'RECONCILING':
+        return metrics.reconciling;
+      case 'REVIEW_REQUIRED':
+        return metrics.reviewReq;
+      default:
+        return metrics.total;
+    }
+  }, [filterState, metrics]);
 
   const fetchOrders = useCallback(async (stateToFetch: SalesListState) => {
+    // R2.18 — solo la última solicitud manda: aborta la anterior, toma el
+    // control con un id nuevo y descarta cualquier respuesta rezagada para
+    // que no pise una lista más nueva ni apague el loading prematuramente.
+    ordersAbortRef.current?.abort();
+    const controller = new AbortController();
+    ordersAbortRef.current = controller;
+    const requestId = ++requestSeqRef.current;
+
     setIsLoading(true);
     setFetchError(null);
     try {
@@ -171,6 +202,7 @@ function SalesPageContent() {
 
       const res = await fetch(`/api/sales/orders?${params.toString()}`, {
         credentials: 'include',
+        signal: controller.signal,
       });
       if (!res.ok) {
         let detail = `Error HTTP ${res.status}`;
@@ -188,21 +220,29 @@ function SalesPageContent() {
       }
 
       const data = await res.json();
+      if (requestId !== requestSeqRef.current) return; // respuesta obsoleta
       setItems(Array.isArray(data?.items) ? data.items : []);
       if (data?.metrics) setMetrics(data.metrics);
     } catch (err: unknown) {
+      if (requestId !== requestSeqRef.current || controller.signal.aborted) return;
       const message =
         err instanceof Error && err.message
           ? err.message
           : 'Error de conexión al consultar las órdenes de venta.';
       setFetchError(message);
     } finally {
-      setIsLoading(false);
+      if (requestId === requestSeqRef.current && !controller.signal.aborted) {
+        setIsLoading(false);
+      }
     }
   }, []);
 
   useEffect(() => {
     void fetchOrders(listState);
+    return () => {
+      ordersAbortRef.current?.abort();
+      ordersAbortRef.current = null;
+    };
   }, [fetchOrders, listState]);
 
   const updateListState = useCallback(
@@ -681,7 +721,8 @@ function SalesPageContent() {
         {/* Tabla / Tarjetas de Ventas */}
         <SalesOrdersTableCard
           items={visibleOrders}
-          paginatedOrders={paginatedOrders}
+          paginatedOrders={visibleOrders}
+          totalItems={listTotal}
           isLoading={isLoading}
           reconcilingId={reconcilingId}
           currentPage={currentPage}

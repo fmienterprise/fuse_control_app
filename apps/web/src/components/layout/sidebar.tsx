@@ -84,15 +84,18 @@ export function Sidebar({ user, onClose }: SidebarProps) {
     });
   };
 
-  // Consulta dinámica en tiempo real de órdenes pendientes de validación
+  // T42 — badge de validación con conteo LIGERO: antes descargaba la cola
+  // completa en cada navegación solo para leer `data.length`; ahora pide
+  // `GET /api/sales/review-queue/count` → `{count}`. Flag `cancelled` (R2.21)
+  // para que una respuesta tardía no aplique estados tras navegar/desmontar.
   useEffect(() => {
     let cancelled = false;
 
-    fetch('/api/sales/review-queue', { credentials: 'include' })
-      .then((res) => (res.ok ? res.json() : []))
+    fetch('/api/sales/review-queue/count', { credentials: 'include' })
+      .then((res) => (res.ok ? res.json() : null))
       .then((data) => {
-        if (!cancelled && Array.isArray(data)) {
-          setPendingReviewsCount(data.length);
+        if (!cancelled && data && typeof data.count === 'number') {
+          setPendingReviewsCount(data.count);
         }
       })
       .catch(() => {});

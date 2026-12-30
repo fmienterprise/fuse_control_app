@@ -9,6 +9,7 @@ import { SalesOrderLookupService } from '../application/use-cases/sales-queries/
 import { BsaleVoidGuardService } from '../application/use-cases/sales-queries/bsale-void-guard.service';
 import { GetSalesOrdersUseCase } from '../application/use-cases/sales-queries/get-orders.query';
 import { GetSalesReviewQueueUseCase } from '../application/use-cases/sales-queries/get-review-queue.query';
+import { GetSalesReviewQueueCountUseCase } from '../application/use-cases/sales-queries/get-review-queue-count.query';
 import { GetSalesOrderDetailUseCase } from '../application/use-cases/sales-queries/get-order-detail.query';
 import { BsaleDocumentReadsUseCase } from '../application/use-cases/sales-queries/bsale-document-queries.use-case';
 import { ResolveSalesReviewUseCase } from '../application/use-cases/sales-queries/resolve-review.use-case';
@@ -43,6 +44,7 @@ export const SALES_QUERIES_PROVIDERS: Provider[] = [
   BsaleVoidGuardService,
   GetSalesOrdersUseCase,
   GetSalesReviewQueueUseCase,
+  GetSalesReviewQueueCountUseCase,
   GetSalesOrderDetailUseCase,
   BsaleDocumentReadsUseCase,
   ResolveSalesReviewUseCase,

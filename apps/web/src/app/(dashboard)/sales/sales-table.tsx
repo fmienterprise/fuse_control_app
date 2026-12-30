@@ -553,6 +553,9 @@ export function buildSalesQueryParams(input: {
   modalityFilter?: ModalityFilter;
   dateFrom?: string;
   dateTo?: string;
+  /** T42 — paginación server-side: la ventana de página la corta el backend. */
+  page?: number;
+  pageSize?: number;
 }): URLSearchParams {
   const params = new URLSearchParams();
   if (input.state && input.state !== 'ALL') {
@@ -593,6 +596,16 @@ export function buildSalesQueryParams(input: {
     params.append('channel', input.channelFilter);
   } else if (input.selectedOrigins.length === 1 && originChannels.size === 1) {
     params.append('channel', Array.from(originChannels)[0]);
+  }
+
+  // T42 — la lista descarga UNA página (page/limit), no la tabla completa.
+  // `phase` NO se reenvía: SalesOrdersQuery (get-orders.query.ts) no lo
+  // acepta y el filtrado por fase sigue siendo cliente sobre la ventana.
+  if (Number.isInteger(input.page) && (input.page as number) > 0) {
+    params.append('page', String(input.page));
+  }
+  if (Number.isInteger(input.pageSize) && (input.pageSize as number) > 0) {
+    params.append('limit', String(input.pageSize));
   }
 
   return params;
@@ -843,6 +856,13 @@ function SocialChannelIcon({ kind }: { kind: SocialChannelIconKind }) {
 export interface SalesOrdersTableCardProps {
   items: OrderRecord[];
   paginatedOrders: OrderRecord[];
+  /**
+   * T42 — total de registros para la paginación. Con paginación server-side
+   * la ventana traída mide ≤ pageSize, así que el total viene de `metrics`
+   * (total global o total del filtro de estado). Sin prop explícito conserva
+   * el comportamiento histórico `items.length` (compatibilidad).
+   */
+  totalItems?: number;
   isLoading: boolean;
   reconcilingId: string | null;
   currentPage: number;
@@ -893,6 +913,7 @@ function renderModalityBadge(order: OrderRecord, compact = false) {
 export function SalesOrdersTableCard({
   items,
   paginatedOrders,
+  totalItems,
   isLoading,
   reconcilingId,
   currentPage,
@@ -1284,7 +1305,7 @@ export function SalesOrdersTableCard({
 
       <Pagination
         currentPage={currentPage}
-        totalItems={items.length}
+        totalItems={totalItems ?? items.length}
         pageSize={pageSize}
         onPageChange={onPageChange}
         onPageSizeChange={onPageSizeChange}
