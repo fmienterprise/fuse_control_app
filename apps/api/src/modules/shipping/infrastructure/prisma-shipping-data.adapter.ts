@@ -69,14 +69,17 @@ export class PrismaShippingDataAdapter implements ShippingDataPort {
     legacySelect?: Record<string, boolean>;
     orderSelect?: Record<string, boolean>;
     shipmentSelect?: Record<string, boolean>;
+    /** Handle de lectura: el `tx` en curso cuando el llamador abrió una transacción (R2.11). */
+    db?: any;
   }): Promise<{ legacy: any; typed: any } | null> {
-    const legacy = await this.prisma.orderJournal.findFirst({
+    const db = args.db ?? this.prisma;
+    const legacy = await db.orderJournal.findFirst({
       where: args.where,
       ...(args.orderBy ? { orderBy: args.orderBy } : {}),
       select: { salesId: true, ...(args.legacySelect ?? {}) },
     });
     if (!legacy) return null;
-    const typed = await this.prisma.order.findUnique({
+    const typed = await db.order.findUnique({
       where: { salesId: legacy.salesId },
       select: {
         ...(args.orderSelect ?? {}),
@@ -221,57 +224,80 @@ export class PrismaShippingDataAdapter implements ShippingDataPort {
     return row ?? null;
   }
 
+  /**
+   * T50 (R2.11) — ejecuta `fn` dentro de UNA `$transaction` cuando el
+   * cliente la ofrece (forma callback T46, siempre en producción): el par
+   * «escritura tipada + pisón legado `updatedAt`» se commitea (o revierte)
+   * atómicamente. Dobles de test / entornos sin `$transaction`: ejecución
+   * directa, exactamente el comportamiento de siempre (degradación
+   * documentada, sin atomicidad).
+   */
+  private async runInTransaction<T>(fn: (db: any) => Promise<T>): Promise<T> {
+    if (typeof (this.prisma as any)?.$transaction === 'function') {
+      return (this.prisma as any).$transaction((tx: any) => fn(tx));
+    }
+    return fn(this.prisma);
+  }
+
   async applyFraudHold(orderId: string, change: FraudHoldChange): Promise<void> {
     // Escritura 100% tipada (§4.2): las 6 columnas `fraud_hold*` son
     // dropeadas; `orders_journal` solo conserva el pisón de keep-list
-    // `updatedAt` de siempre.
-    if (change.held) {
-      await writeTypedState(this.prisma, orderId, {
-        groups: ['fraud'],
-        values: {
-          isFraudHeld: true,
-          // Reemplazo completo (como el UPDATE anterior): retención nueva
-          // limpia cualquier liberación previa.
-          fraudHoldMeta: {
-            reason: emptyToNull(change.reason),
-            heldBy: emptyToNull(change.actor),
-            heldAt: new Date(),
-            releasedBy: null,
-            releasedAt: null,
+    // `updatedAt` de siempre. T50 (R2.11): el par tipado+legado corre en UNA
+    // transacción (la lectura del meta incluida) — sin corte entre ambas
+    // escrituras.
+    await this.runInTransaction(async (db) => {
+      if (change.held) {
+        await writeTypedState(db, orderId, {
+          groups: ['fraud'],
+          values: {
+            isFraudHeld: true,
+            // Reemplazo completo (como el UPDATE anterior): retención nueva
+            // limpia cualquier liberación previa.
+            fraudHoldMeta: {
+              reason: emptyToNull(change.reason),
+              heldBy: emptyToNull(change.actor),
+              heldAt: new Date(),
+              releasedBy: null,
+              releasedAt: null,
+            },
           },
-        },
-      });
-    } else {
-      // Liberación: conserva los datos de la retención viva y agrega el
-      // liberador/fecha (el legado congelado ya no es la fuente).
-      const current = await this.loadTypedFraudMeta(orderId);
-      await writeTypedState(this.prisma, orderId, {
-        groups: ['fraud'],
-        values: {
-          isFraudHeld: false,
-          fraudHoldMeta: {
-            reason: current?.reason ?? null,
-            heldBy: current?.heldBy ?? null,
-            heldAt: current?.heldAt ?? null,
-            releasedBy: emptyToNull(change.actor),
-            releasedAt: new Date(),
+        });
+      } else {
+        // Liberación: conserva los datos de la retención viva y agrega el
+        // liberador/fecha (el legado congelado ya no es la fuente).
+        const current = await this.loadTypedFraudMeta(orderId, db);
+        await writeTypedState(db, orderId, {
+          groups: ['fraud'],
+          values: {
+            isFraudHeld: false,
+            fraudHoldMeta: {
+              reason: current?.reason ?? null,
+              heldBy: current?.heldBy ?? null,
+              heldAt: current?.heldAt ?? null,
+              releasedBy: emptyToNull(change.actor),
+              releasedAt: new Date(),
+            },
           },
-        },
-      });
-    }
-    await this.prisma.$executeRaw`
-      UPDATE orders_journal
-         SET "updatedAt" = NOW()
-       WHERE id = ${orderId}::uuid
-    `;
+        });
+      }
+      await db.$executeRaw`
+        UPDATE orders_journal
+           SET "updatedAt" = NOW()
+         WHERE id = ${orderId}::uuid
+      `;
+    });
   }
 
   /** Meta de retención tipada actual (puente legado → `orders`). */
-  private async loadTypedFraudMeta(orderId: string): Promise<Record<string, any> | null> {
+  private async loadTypedFraudMeta(
+    orderId: string,
+    db: any = this.prisma,
+  ): Promise<Record<string, any> | null> {
     try {
       const pair = await this.loadTypedByLegacy({
         where: { id: orderId },
         orderSelect: { fraudHoldMeta: true },
+        db,
       });
       return pair?.typed?.fraudHoldMeta ?? null;
     } catch {
@@ -322,15 +348,18 @@ export class PrismaShippingDataAdapter implements ShippingDataPort {
 
   async setShippingCarrier(orderId: string, carrier: string): Promise<void> {
     // Escritura 100% tipada (§4.2): `shipping_carrier` es columna dropeada.
-    await writeTypedState(this.prisma, orderId, {
-      groups: ['carrier'],
-      values: { carrier },
+    // T50 (R2.11): par tipado+legado en UNA transacción.
+    await this.runInTransaction(async (db) => {
+      await writeTypedState(db, orderId, {
+        groups: ['carrier'],
+        values: { carrier },
+      });
+      await db.$executeRaw`
+        UPDATE orders_journal
+           SET "updatedAt" = NOW()
+         WHERE id = ${orderId}::uuid
+      `;
     });
-    await this.prisma.$executeRaw`
-      UPDATE orders_journal
-         SET "updatedAt" = NOW()
-       WHERE id = ${orderId}::uuid
-    `;
   }
 
   async findClaveOrder(orderNumber: string): Promise<any | null> {
@@ -601,15 +630,21 @@ export class PrismaShippingDataAdapter implements ShippingDataPort {
   async saveTrackingSnapshot(orderId: string, snapshotJson: string): Promise<void> {
     // Escritura 100% tipada (§4.2): `shipping_tracking_snapshot` es columna
     // dropeada; el JSON se persiste igual (parseado, como lo devolvía el
-    // re-read del legado).
-    await writeTypedState(this.prisma, orderId, {
-      groups: ['tracking'],
-      values: { trackingSnapshot: JSON.parse(snapshotJson) },
+    // re-read del legado). T50 (R2.11): el JSON se valida/parsea ANTES de
+    // cualquier escritura (JSON malformado lanza sin abrir transacción y sin
+    // dejar escritura parcial) y el par tipado+legado corre en UNA
+    // transacción.
+    const snapshot = JSON.parse(snapshotJson);
+    await this.runInTransaction(async (db) => {
+      await writeTypedState(db, orderId, {
+        groups: ['tracking'],
+        values: { trackingSnapshot: snapshot },
+      });
+      await db.$executeRaw`
+        UPDATE orders_journal
+           SET "updatedAt" = NOW()
+         WHERE id = ${orderId}::uuid
+      `;
     });
-    await this.prisma.$executeRaw`
-      UPDATE orders_journal
-         SET "updatedAt" = NOW()
-       WHERE id = ${orderId}::uuid
-    `;
   }
 }
