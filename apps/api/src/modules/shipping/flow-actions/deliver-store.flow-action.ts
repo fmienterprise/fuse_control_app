@@ -10,7 +10,7 @@ import {
   SALES_FLOW_STATES,
 } from './sales-flow-persistence';
 import { writeTypedState } from '../../sales/application/dual-write-orders.service';
-import { runWithTransactionalAudit } from './flow-audit-snapshot';
+import { runWithTransactionalAudit, loadFullFlowOrder } from './flow-audit-snapshot';
 import { reflectToBsale } from './bsale-reflection';
 
 /** Cuerpo de POST /api/sales/orders/:orderId/deliver-store (HU-008/HU-011). */
@@ -53,6 +53,31 @@ export class DeliverStoreFlowAction {
     user?: AuthUser,
   ): Promise<DeliverStoreResult> {
     const order = await loadSalesFlowOrder(this.prisma, orderId);
+
+    // T47 (S1) — defensa en backend (patrón emit-guide): una entrega en
+    // mostrador ya registrada (DELIVERED_STORE) o un pedido con despacho
+    // (DISPATCHED / correlativo DC01) JAMÁS se vuelve a entregar: 400
+    // honesto ANTES de reescribir el estado y ANTES de duplicar el comentario
+    // en BSale («una entrega en tienda nunca duplica el comentario/estado»).
+    const flow = await loadFullFlowOrder(this.prisma, order.id);
+    if (
+      flow.shipping_flow_state === 'DISPATCHED' ||
+      flow.shipping_flow_state === 'DELIVERED_STORE' ||
+      Boolean(flow.shipping_dispatch_serial)
+    ) {
+      const closedFor = [
+        flow.shipping_flow_state ? `flujo ${flow.shipping_flow_state}` : null,
+        flow.shipping_dispatch_serial
+          ? `despacho BSale ${flow.shipping_dispatch_serial}`
+          : null,
+      ]
+        .filter(Boolean)
+        .join(' · ');
+      throw new BadRequestException(
+        `ORDER_ALREADY_DISPATCHED: el pedido ${order.orderNumber} ya está cerrado para la entrega en mostrador (${closedFor}). ` +
+          'La entrega ya registrada no se duplica; para corregirla usa el flujo de reversa.',
+      );
+    }
 
     if (!isOperationalPickup(order.documentTypeId, order.delivery_mode)) {
       throw new BadRequestException(

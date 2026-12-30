@@ -5,7 +5,7 @@ import { AuditEntry, AuditLogWriter } from '../../../shared/infrastructure/audit
 import { isOperationalPickup } from '../../../shared/utils/bsale-document-type';
 import { loadSalesFlowOrder, SALES_FLOW_STATES } from './sales-flow-persistence';
 import { writeTypedState } from '../../sales/application/dual-write-orders.service';
-import { runWithTransactionalAudit } from './flow-audit-snapshot';
+import { runWithTransactionalAudit, loadFullFlowOrder } from './flow-audit-snapshot';
 import { CustomerNotificationService, CustomerNotificationResult } from './customer-notification.service';
 
 /** Cuerpo de POST /api/sales/orders/:orderId/prepare (HU-010, T15). */
@@ -45,6 +45,31 @@ export class PrepareFlowAction {
     user?: AuthUser,
   ): Promise<PrepareResult> {
     const order = await loadSalesFlowOrder(this.prisma, orderId);
+
+    // T47 (S1) — defensa en backend (patrón emit-guide): un pedido ya
+    // despachado (DISPATCHED / DELIVERED_STORE) o con correlativo de despacho
+    // BSale (DC01) JAMÁS vuelve a alistarse: 400 honesto ANTES de tocar el
+    // estado. Re-alistar un PREPARED/QUOTE_CONFIRMED sigue permitido —
+    // reintento idempotente del operador, no un despacho.
+    const flow = await loadFullFlowOrder(this.prisma, order.id);
+    if (
+      flow.shipping_flow_state === 'DISPATCHED' ||
+      flow.shipping_flow_state === 'DELIVERED_STORE' ||
+      Boolean(flow.shipping_dispatch_serial)
+    ) {
+      const closedFor = [
+        flow.shipping_flow_state ? `flujo ${flow.shipping_flow_state}` : null,
+        flow.shipping_dispatch_serial
+          ? `despacho BSale ${flow.shipping_dispatch_serial}`
+          : null,
+      ]
+        .filter(Boolean)
+        .join(' · ');
+      throw new BadRequestException(
+        `ORDER_ALREADY_DISPATCHED: el pedido ${order.orderNumber} ya está cerrado para el alistado (${closedFor}). ` +
+          'Para corregir el despacho usa el flujo de reversa.',
+      );
+    }
 
     const name = String(body?.preparedByName ?? '').trim();
     if (!name) {

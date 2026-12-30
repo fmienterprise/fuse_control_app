@@ -21,7 +21,7 @@ import {
   shouldRestrictOlvaToLimaCallao,
 } from '../domain/olva-destination-scope';
 import { writeTypedState } from '../../sales/application/dual-write-orders.service';
-import { runWithTransactionalAudit } from './flow-audit-snapshot';
+import { runWithTransactionalAudit, loadFullFlowOrder } from './flow-audit-snapshot';
 
 /** Cuerpo de POST /api/sales/orders/:orderId/confirm-quote (T15). */
 export interface ConfirmQuoteInput {
@@ -73,6 +73,30 @@ export class ConfirmQuoteFlowAction {
     user?: AuthUser,
   ): Promise<ConfirmQuoteResult> {
     const order = await loadSalesFlowOrder(this.prisma, orderId);
+
+    // T47 (S1) — defensa en backend (patrón emit-guide): un pedido ya
+    // despachado (DISPATCHED / DELIVERED_STORE) o con correlativo de despacho
+    // BSale (DC01) JAMÁS re-confirma cotización por API: 400 honesto ANTES
+    // de tocar el estado. Re-confirmar una QUOTE_CONFIRMED sigue permitida.
+    const flow = await loadFullFlowOrder(this.prisma, order.id);
+    if (
+      flow.shipping_flow_state === 'DISPATCHED' ||
+      flow.shipping_flow_state === 'DELIVERED_STORE' ||
+      Boolean(flow.shipping_dispatch_serial)
+    ) {
+      const closedFor = [
+        flow.shipping_flow_state ? `flujo ${flow.shipping_flow_state}` : null,
+        flow.shipping_dispatch_serial
+          ? `despacho BSale ${flow.shipping_dispatch_serial}`
+          : null,
+      ]
+        .filter(Boolean)
+        .join(' · ');
+      throw new BadRequestException(
+        `ORDER_ALREADY_DISPATCHED: el pedido ${order.orderNumber} ya está cerrado para confirmar la cotización (${closedFor}). ` +
+          'La cotización ya confirmada sigue vigente; para corregirla usa el flujo de reversa.',
+      );
+    }
 
     const courier = String(body?.courier ?? '').trim().toLowerCase();
     const bulto = String(body?.bulto ?? '').trim();

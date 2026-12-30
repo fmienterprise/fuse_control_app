@@ -12,7 +12,7 @@ import {
 import { reflectToBsale } from './bsale-reflection';
 import { assertNotFraudHeld } from './fraud-hold';
 import { writeTypedState } from '../../sales/application/dual-write-orders.service';
-import { runWithTransactionalAudit } from './flow-audit-snapshot';
+import { runWithTransactionalAudit, loadFullFlowOrder } from './flow-audit-snapshot';
 import { CustomerNotificationService, CustomerNotificationResult } from './customer-notification.service';
 
 /** Cuerpo de POST /api/sales/orders/:orderId/dispatch (HU-010/HU-011). */
@@ -86,6 +86,32 @@ export class DispatchFlowAction {
     // HU-007 CA-5 — guard duro: un pedido en retención por contracargo no se
     // despacha (400 con mensaje de negocio, antes de cualquier escritura).
     await assertNotFraudHeld(this.prisma, order.id);
+
+    // T47 (S1) — defensa en backend (patrón emit-guide): un pedido ya
+    // despachado (DISPATCHED / DELIVERED_STORE) o con correlativo de despacho
+    // BSale (DC01) JAMÁS se vuelve a despachar: 400 honesto ANTES de
+    // `erp.createDocumentShipping` — «un mismo pedido nunca se despacha/emite
+    // dos veces» (sin segundo DC01 real en BSale). Si el estado es DISPATCHED
+    // pero falta el DC01, el reintento legítimo es `retryPendingDispatch` (T22).
+    const flow = await loadFullFlowOrder(this.prisma, order.id);
+    if (
+      flow.shipping_flow_state === 'DISPATCHED' ||
+      flow.shipping_flow_state === 'DELIVERED_STORE' ||
+      Boolean(flow.shipping_dispatch_serial)
+    ) {
+      const closedFor = [
+        flow.shipping_flow_state ? `flujo ${flow.shipping_flow_state}` : null,
+        flow.shipping_dispatch_serial
+          ? `despacho BSale ${flow.shipping_dispatch_serial}`
+          : null,
+      ]
+        .filter(Boolean)
+        .join(' · ');
+      throw new BadRequestException(
+        `ORDER_ALREADY_DISPATCHED: el pedido ${order.orderNumber} ya está cerrado para el despacho (${closedFor}). ` +
+          'Un pedido jamás se despacha dos veces: si falta el correlativo DC01 usa el reintento de despacho (T22); para corregir el envío usa el flujo de reversa.',
+      );
+    }
 
     // Doc 50 (VENTA WEB ENVIO), doc 45 (VENTA ENVIO) y recojos 49/51 cambiados
     // operativamente a envío (delivery_mode = shipping_override/home_delivery/courier_branch).
