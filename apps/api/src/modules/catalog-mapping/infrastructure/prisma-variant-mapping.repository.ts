@@ -59,7 +59,17 @@ export class PrismaVariantMappingRepository implements VariantMappingRepositoryP
   }
 
   async findAll(): Promise<VariantMappingRecord[]> {
-    const rows = await this.prisma.variantMapping.findMany();
+    // B5 (T58) — antes: `findMany()` SIN where ni take (tabla completa en
+    // memoria). Ventana acotada con orden determinista, mismo patrón
+    // documentado que T41/R2.23 (`ORDERS_FETCH_WINDOW`). Único consumidor:
+    // `SyncCatalogUseCase`. TRADEOFF: con más de 1000 mapeos la
+    // sincronización reconcilia sólo la ventana alfabética (hoy el catálogo
+    // real queda muy por debajo; los mapeos fuera de ventana no se tocan
+    // ni se reportan como orphans).
+    const rows = await this.prisma.variantMapping.findMany({
+      take: 1000,
+      orderBy: { productName: 'asc' },
+    });
     return rows.map((row) => ({ ...row, matchStatus: row.matchStatus as MatchStatus }));
   }
 

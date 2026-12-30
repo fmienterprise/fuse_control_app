@@ -79,9 +79,17 @@ export class GetSalesOrderDetailUseCase {
     // `orders` + `order_shipments` (JSONB destination/quote/fraud_hold_meta),
     // cruzando por `salesId` (el id de `orders` es un uuid nuevo distinto del
     // legado). Sin SQL contra columnas invisibles.
-    let flowRow: Record<string, any> = {};
+    //
+    // C2 (T58): la consulta tipada y la de mappings son independientes
+    // (ambas parten de `order` y ninguna lee el resultado de la otra) → se
+    // disparan JUNTAS y se esperan con `Promise.all` en vez de dos awaits
+    // encadenados en la ruta caliente del detalle. Cada bloque conserva su
+    // propio try/catch con la MISMA semántica de error: fallo tipado →
+    // `flowRow {}`, fallo de mappings → maps vacíos; un fallo nunca
+    // cancela a la otra consulta.
     const data = this.data as any;
-    if (order.salesId && typeof data.order?.findUnique === 'function') {
+    const flowRowPromise = (async (): Promise<Record<string, any>> => {
+      if (!order.salesId || typeof data.order?.findUnique !== 'function') return {};
       try {
         const typed = await data.order.findUnique({
           where: { salesId: order.salesId },
@@ -109,11 +117,11 @@ export class GetSalesOrderDetailUseCase {
             },
           },
         });
-        if (typed) flowRow = flowRowFromTypedOrder(typed);
+        return typed ? flowRowFromTypedOrder(typed) : {};
       } catch {
-        flowRow = {};
+        return {};
       }
-    }
+    })();
     // Fase 4 (contract §4.2): el par social §2.1 y `branch.found` §4.1 salen
     // de `flowRowFromTypedOrder` (modelo tipado); la lectura mínima sobre
     // las columnas dropeadas se retiró (42703 en un esquema post-DROP).
@@ -127,9 +135,14 @@ export class GetSalesOrderDetailUseCase {
       !order.bsaleDocumentId && String(order.state ?? '') !== 'COMPLETED';
     const reviewKind = deriveReviewKind(order);
 
-    let mappingByVariant = new Map<string, any>();
-    let mappingByBsaleVariant = new Map<number, any>();
-    if (lines.length > 0 && typeof this.data.variantMapping?.findMany === 'function') {
+    const mappingsPromise = (async () => {
+      const empty = {
+        mappingByVariant: new Map<string, any>(),
+        mappingByBsaleVariant: new Map<number, any>(),
+      };
+      if (lines.length <= 0 || typeof this.data.variantMapping?.findMany !== 'function') {
+        return empty;
+      }
       const variantIds = Array.from(
         new Set(
           lines
@@ -144,27 +157,32 @@ export class GetSalesOrderDetailUseCase {
             .map((l: any) => Number(l.bsaleVariantId)),
         ),
       );
-      if (variantIds.length > 0 || bsaleVariantIds.length > 0) {
-        try {
-          const orClauses: any[] = [];
-          if (variantIds.length > 0) orClauses.push({ shopifyVariantId: { in: variantIds } });
-          if (bsaleVariantIds.length > 0) orClauses.push({ bsaleVariantId: { in: bsaleVariantIds } });
-          const mappings = await this.data.variantMapping.findMany({
-            where: orClauses.length === 1 ? orClauses[0] : { OR: orClauses },
-            include: { snapshot: true },
-          });
-          mappingByVariant = new Map(mappings.map((m: any) => [String(m.shopifyVariantId), m]));
-          mappingByBsaleVariant = new Map(
+      if (variantIds.length === 0 && bsaleVariantIds.length === 0) return empty;
+      try {
+        const orClauses: any[] = [];
+        if (variantIds.length > 0) orClauses.push({ shopifyVariantId: { in: variantIds } });
+        if (bsaleVariantIds.length > 0) orClauses.push({ bsaleVariantId: { in: bsaleVariantIds } });
+        const mappings = await this.data.variantMapping.findMany({
+          where: orClauses.length === 1 ? orClauses[0] : { OR: orClauses },
+          include: { snapshot: true },
+        });
+        return {
+          mappingByVariant: new Map(mappings.map((m: any) => [String(m.shopifyVariantId), m])),
+          mappingByBsaleVariant: new Map(
             mappings
               .filter((m: any) => Number(m.bsaleVariantId) > 0)
               .map((m: any) => [Number(m.bsaleVariantId), m]),
-          );
-        } catch {
-          mappingByVariant = new Map();
-          mappingByBsaleVariant = new Map();
-        }
+          ),
+        };
+      } catch {
+        return empty;
       }
-    }
+    })();
+
+    const [flowRow, { mappingByVariant, mappingByBsaleVariant }] = await Promise.all([
+      flowRowPromise,
+      mappingsPromise,
+    ]);
 
     const enrichedLines = lines.map((line: any) => {
       if (line.isShippingService) return { ...line, shortage: false };

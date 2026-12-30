@@ -41,15 +41,23 @@ export class GetAnalyticsSummaryUseCase {
   ) {}
 
   async execute(period?: string): Promise<AnalyticsSummaryResponse> {
-    // Lecturas secuenciales: mismo orden de consultas que el controlador
-    // original (cada una alimenta un bloque independiente del payload).
-    const kpiRow = await this.queries.findOrdersKpi();
-    const unitsRow = await this.queries.findUnitsSold();
-    const sizesRaw = await this.queries.findSizeSales();
-    const categories = await this.queries.findCategorySales();
-    const deliveryModes = await this.queries.findDeliveryModeSales();
-    const topModels = await this.queries.findTopModels();
-    const deadStockRow = await this.queries.findDeadStock();
+    // C1/T58 — las 7 lecturas son independientes (cada una alimenta un
+    // bloque distinto del payload): se disparan JUNTAS con `Promise.all`
+    // en el MISMO orden de invocación de siempre. La semántica de error por
+    // consulta no cambia: sin try/catch, el primer rechazo propaga y aborta
+    // `execute()` con el mismo error que propagaba el primer await que
+    // fallaba (son sólo lecturas; si varias fallan a la vez, cuál rechaza
+    // primero depende del tiempo, no del orden).
+    const [kpiRow, unitsRow, sizesRaw, categories, deliveryModes, topModels, deadStockRow] =
+      await Promise.all([
+        this.queries.findOrdersKpi(),
+        this.queries.findUnitsSold(),
+        this.queries.findSizeSales(),
+        this.queries.findCategorySales(),
+        this.queries.findDeliveryModeSales(),
+        this.queries.findTopModels(),
+        this.queries.findDeadStock(),
+      ]);
 
     const totalOrders = kpiRow?.totalOrders || 0;
     const totalGrossRevenuePen = kpiRow?.totalGrossRevenuePen || 0;

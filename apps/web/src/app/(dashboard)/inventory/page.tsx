@@ -87,8 +87,12 @@ export default function InventoryPage() {
   };
 
   useEffect(() => {
+    // R2.22 (T58): aborta la request de prices si el efecto se limpia
+    // (navegación/desmonte) — una request colgada ya no acumula `.then`
+    // tardíos sobre el estado de la página.
+    const controller = new AbortController();
     fetchSnapshots();
-    fetch('/api/inventory/prices', { credentials: 'include' })
+    fetch('/api/inventory/prices', { credentials: 'include', signal: controller.signal })
       .then((res) => (res.ok ? res.json() : null))
       .then((data) => {
         if (!data || !Array.isArray(data.items)) return;
@@ -104,8 +108,11 @@ export default function InventoryPage() {
         setWebPriceByProduct(map);
       })
       .catch(() => {
-        // Honest fallback: cell renders "—"
+        // Honest fallback: cell renders "—" (o abort silencioso en cleanup)
       });
+    return () => {
+      controller.abort();
+    };
   }, []);
 
   // Honest sync line: real last-synced time from the snapshots themselves.

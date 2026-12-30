@@ -434,3 +434,133 @@ describe('GetSalesOrderDetailUseCase — reviewKind y shortage (L17 #5)', () => 
     expect(completado.lines[0].shortage).toBe(false);
   });
 });
+
+/**
+ * C2 (T58) — el lookup tipado (`order.findUnique`) y la consulta de
+ * `variantMapping.findMany` son independientes entre sí: se disparan juntas
+ * con Promise.all en vez de dos awaits encadenados (el detalle es una de las
+ * rutas más calientes del front).
+ */
+describe('GetSalesOrderDetailUseCase — C2 (T58): consultas tipada y de mappings en paralelo', () => {
+  const makeOrder = (over: Record<string, any> = {}) => ({
+    id: 'uuid-det-c2',
+    shopifyOrderId: '9010',
+    orderNumber: '#1910',
+    salesId: 'SHOPIFY-9010',
+    source: 'SHOPIFY',
+    channel: 'WEB',
+    state: 'VALIDATED',
+    errorCode: null as string | null,
+    documentTypeId: 50,
+    shippingServiceVariantId: 453 as number | null,
+    bsaleDocumentId: null as number | null,
+    customerDniRuc: '61137172',
+    customerName: 'Cliente FUSE',
+    grossTotalPen: '100.00',
+    paidAt: '2026-01-01T10:00:00.000Z',
+    lines: [
+      { id: 'l1', shopifyVariantId: 'v1', quantity: 1, isShippingService: false },
+    ] as any[],
+    ...over,
+  });
+
+  it('dispara order.findUnique y variantMapping.findMany juntas (sin esperar a que la primera resuelva)', async () => {
+    let releaseTyped!: (value: any) => void;
+    let releaseMappings!: (value: any) => void;
+    const data: any = {
+      orderJournal: { findFirst: jest.fn() },
+      order: {
+        findUnique: jest.fn(
+          () =>
+            new Promise((resolve) => {
+              releaseTyped = resolve;
+            }),
+        ),
+      },
+      variantMapping: {
+        findMany: jest.fn(
+          () =>
+            new Promise((resolve) => {
+              releaseMappings = resolve;
+            }),
+        ),
+      },
+      $queryRaw: jest.fn().mockResolvedValue([]),
+    };
+    const lookup: any = { findByIdOrShopifyId: jest.fn().mockResolvedValue(makeOrder()) };
+
+    const pending = new GetSalesOrderDetailUseCase(data, lookup).execute('uuid-det-c2');
+    // Deja resolver el lookup y el código síncrono hasta ambas queries.
+    await new Promise((resolve) => setImmediate(resolve));
+
+    expect(data.order.findUnique).toHaveBeenCalledTimes(1);
+    // Con awaits secuenciales esta aserción falla: findMany no se dispara
+    // hasta que findUnique resuelve.
+    expect(data.variantMapping.findMany).toHaveBeenCalledTimes(1);
+
+    releaseTyped({
+      isFraudHeld: false,
+      fraudHoldMeta: null,
+      customerPhone: null,
+      salesChannel: null,
+      customerSocialHandle: null,
+      shipment: null,
+    });
+    releaseMappings([
+      {
+        shopifyVariantId: 'v1',
+        productName: 'Hoodie A',
+        size: 'M',
+        bsaleSku: 'SK-A',
+        imageUrl: null,
+        snapshot: { bsaleOfficeAvailable: 9 },
+      },
+    ]);
+
+    const dto = await pending;
+    // La forma del DTO no cambia por el paralelismo.
+    expect(dto.lines[0].productName).toBe('Hoodie A');
+    expect(dto.lines[0].bsaleStock).toBe(9);
+  });
+
+  it('conserva el manejo de errores: fallo tipado → DTO resuelve y mappings sigue; fallo de mappings → líneas sin enriquecer', async () => {
+    // 1) La consulta tipada rechaza → flowRow {} (try/catch de siempre) y
+    //    la consulta de mappings AÚN se ejecuta y enriquece.
+    const typedFailData: any = {
+      orderJournal: { findFirst: jest.fn() },
+      order: { findUnique: jest.fn().mockRejectedValue(new Error('typed down')) },
+      variantMapping: {
+        findMany: jest.fn().mockResolvedValue([
+          { shopifyVariantId: 'v1', productName: 'Hoodie A', snapshot: { bsaleOfficeAvailable: 9 } },
+        ]),
+      },
+      $queryRaw: jest.fn().mockResolvedValue([]),
+    };
+    const lookup: any = { findByIdOrShopifyId: jest.fn().mockResolvedValue(makeOrder()) };
+
+    const dtoConFalloTipado = await new GetSalesOrderDetailUseCase(
+      typedFailData,
+      lookup,
+    ).execute('uuid-det-c2');
+    expect(typedFailData.variantMapping.findMany).toHaveBeenCalledTimes(1);
+    expect(dtoConFalloTipado.lines[0].productName).toBe('Hoodie A');
+    expect(dtoConFalloTipado.shippingFlowState).toBeNull();
+
+    // 2) La consulta de mappings rechaza → DTO resuelve con las líneas
+    //    origiales (sin enriquecer), igual que el catch de siempre.
+    const mappingFailData: any = {
+      orderJournal: { findFirst: jest.fn() },
+      order: { findUnique: jest.fn().mockResolvedValue(null) },
+      variantMapping: { findMany: jest.fn().mockRejectedValue(new Error('mapping down')) },
+      $queryRaw: jest.fn().mockResolvedValue([]),
+    };
+
+    const dtoConFalloMappings = await new GetSalesOrderDetailUseCase(
+      mappingFailData,
+      lookup,
+    ).execute('uuid-det-c2');
+    expect(dtoConFalloMappings.lines).toHaveLength(1);
+    expect(dtoConFalloMappings.lines[0].productName).toBeNull();
+    expect(dtoConFalloMappings.lines[0].shortage).toBe(false);
+  });
+});

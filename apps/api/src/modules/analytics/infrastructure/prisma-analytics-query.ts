@@ -17,15 +17,16 @@ import {
  * resumen, textualmente las que el controlador ejecutaba antes de la
  * extracción hexagonal (G-03: la aplicación no conoce Prisma).
  *
- * Fase 3 (T5/S2): `findDeliveryModeSales` lee `delivery_mode` del satélite
- * tipado `order_shipments` (sin SQL contra columnas invisibles); las demás
- * consultas usan columnas declaradas y permanecen idénticas.
+ * Todas las consultas leen columnas DECLARADAS en el schema (sin SQL contra
+ * columnas invisibles) y se ejecutan con tagged template / Prisma tipado,
+ * jamás con interpolación de texto.
  *
- * Remediación (guardian-remediation-v1, hallazgo 3): `findTopModels` y
- * `findDeadStock` salen de `$queryRaw` (JOINs crudos sobre variant_mappings /
- * inventory_snapshots / order_lines) a consultas TIPADAS con agregación en JS
- * que replica la semántica SQL exacta (ver cada método). Ninguna consulta
- * nueva en SQL crudo.
+ * T58 (B2): las 3 consultas agregadas — `findDeliveryModeSales` (GROUP BY
+ * sobre el CASE de las 4 ramas), `findTopModels` (JOINs + MAX + LIMIT 5) y
+ * `findDeadStock` (count DISTINCT + LEFT JOIN IS NULL) — agregan EN SQL en
+ * vez de recorrer tablas completas en JS; cada método documenta su paridad
+ * byte a byte con la versión anterior. Las 4 restantes (KPI, unidades,
+ * tallas, categorías) ya eran `$queryRaw` desde su extracción (G-03).
  */
 @Injectable()
 export class PrismaAnalyticsQuery implements AnalyticsQueryPort {
@@ -88,210 +89,120 @@ export class PrismaAnalyticsQuery implements AnalyticsQueryPort {
   }
 
   async findDeliveryModeSales(): Promise<DeliveryModeSalesRow[]> {
-    // Fase 3 (T5/S2): `delivery_mode` vive en el satélite tipado
-    // `order_shipments`; el CASE y las agregaciones del SQL se replican en JS
-    // con la MISMA semántica (inclusive la lógica de tres valores de
-    // `NOT (state = 'FAILED' AND errorCode = 'BSALE_VOIDED')`), el mismo
-    // redondeo y el mismo orden por conteo descendente.
-    const [journalRows, typedRows]: [any[], any[]] = await Promise.all([
-      this.prisma.orderJournal.findMany({
-        select: {
-          state: true,
-          errorCode: true,
-          documentTypeId: true,
-          channel: true,
-          shippingServiceVariantId: true,
-          grossTotalPen: true,
-          salesId: true,
-        },
-      }),
-      this.prisma.order.findMany({
-        select: { salesId: true, shipment: { select: { deliveryMode: true } } },
-      }),
-    ]);
-    const deliveryModeBySalesId = new Map<string, string | null>(
-      (typedRows ?? []).map((row: any) => [
-        String(row?.salesId),
-        row?.shipment?.deliveryMode ?? null,
-      ]),
-    );
-    const NOT_BRANCH_MODES = ['shipping_override', 'home_delivery', 'courier_branch'];
-    const groups = new Map<string, { ordersCount: number; revenueCents: number }>();
-    for (const row of journalRows ?? []) {
-      // WHERE NOT (state = 'FAILED' AND errorCode = 'BSALE_VOIDED') — en SQL,
-      // state FAILED con errorCode NULL produce NULL → la fila se excluye.
-      if (row.state === 'FAILED' && row.errorCode !== 'BSALE_VOIDED') continue;
-      const deliveryMode = deliveryModeBySalesId.get(String(row.salesId)) ?? null;
-      const doc = row.documentTypeId;
-      let name: string;
-      if (
-        deliveryMode === 'store_pickup' ||
-        ((doc === 49 || doc === 51) && !NOT_BRANCH_MODES.includes(deliveryMode ?? ''))
-      ) {
-        name = 'Recojo en Tienda Lima Norte';
-      } else if (
-        String(row.channel ?? '').toUpperCase() === 'TIENDA' &&
-        doc !== null &&
-        doc !== 49 &&
-        doc !== 51
-      ) {
-        name = 'Venta en Tienda (Mostrador)';
-      } else if (row.shippingServiceVariantId === 453) {
-        name = 'Envío Lima & Callao (Olva)';
-      } else if (row.shippingServiceVariantId === 454) {
-        name = 'Envío Provincias (Shalom / Olva)';
-      } else {
-        name = 'Envío Redes / General';
-      }
-      const group = groups.get(name) ?? { ordersCount: 0, revenueCents: 0 };
-      group.ordersCount += 1;
-      // Decimal(12,2): suma exacta en céntimos (evita deriva de flotantes).
-      group.revenueCents += Math.round(Number(row.grossTotalPen ?? 0) * 100);
-      groups.set(name, group);
-    }
-    const totalOrders = [...groups.values()].reduce(
-      (sum, group) => sum + group.ordersCount,
-      0,
-    );
-    const rows: DeliveryModeSalesRow[] = [...groups.entries()].map(([name, group]) => ({
-      name,
-      ordersCount: group.ordersCount,
-      share: totalOrders > 0 ? Number(((group.ordersCount * 100) / totalOrders).toFixed(1)) : 0,
-      revenue: group.revenueCents / 100,
+    // B2 (T58): la agregación baja a SQL (GROUP BY sobre el CASE de las 4
+    // ramas) — antes se cargaban TODA `orders_journal` y TODA `orders` y el
+    // grupo se armaba en JS. Paridad byte a byte con la versión JS:
+    //  · LEFT JOIN orders + LEFT JOIN order_shipments = el mapa
+    //    `deliveryModeBySalesId` (pedido sin fila/ sin shipment → null);
+    //  · `sh."delivery_mode" = 'store_pickup' OR (doc IN (49,51) AND NOT
+    //    COALESCE(delivery_mode IN (…), FALSE))` = la rama 1 del JS,
+    //    incluida la coalescencia de `deliveryMode ?? ''` (NULL → rama
+    //    activa para doc 49/51, como en JS);
+    //  · `WHERE (j.state <> 'FAILED' OR j."errorCode" = 'BSALE_VOIDED')`
+    //    = `if (state === 'FAILED' && errorCode !== 'BSALE_VOIDED') skip`
+    //    con la MISMA semántica NULL (FAILED + errorCode NULL → excluida);
+    //  · `count(*)::int` y la suma en céntimos exactos
+    //    (`ROUND(CAST(grossTotalPen AS numeric) * 100)`, sin deriva de
+    //    flotantes) / `::float8 / 100` = `revenueCents / 100` de JS;
+    //  · `ORDER BY "ordersCount" DESC` = el sort final (los empates eran
+    //    arbitrarios antes —orden de `findMany`— y siguen siéndolo);
+    //  · el `share` se calcula DESPUÉS en JS con la MISMA fórmula
+    //    `Number((n * 100 / total).toFixed(1))` para que el número publicado
+    //    no cambie ni una cifra.
+    const rows: Array<{ name: string; ordersCount: number; revenue: number }> =
+      await this.prisma.$queryRaw`
+        SELECT
+          CASE
+            WHEN sh."delivery_mode" = 'store_pickup'
+              OR (j."documentTypeId" IN (49, 51)
+                  AND NOT COALESCE(
+                    sh."delivery_mode" IN ('shipping_override', 'home_delivery', 'courier_branch'),
+                    FALSE
+                  ))
+              THEN 'Recojo en Tienda Lima Norte'
+            WHEN upper(COALESCE(j.channel, '')) = 'TIENDA'
+              AND j."documentTypeId" IS NOT NULL
+              AND j."documentTypeId" <> 49
+              AND j."documentTypeId" <> 51
+              THEN 'Venta en Tienda (Mostrador)'
+            WHEN j."shippingServiceVariantId" = 453 THEN 'Envío Lima & Callao (Olva)'
+            WHEN j."shippingServiceVariantId" = 454 THEN 'Envío Provincias (Shalom / Olva)'
+            ELSE 'Envío Redes / General'
+          END AS name,
+          count(*)::int AS "ordersCount",
+          (SUM(ROUND(COALESCE(CAST(j."grossTotalPen" AS numeric), 0) * 100))::float8 / 100) AS revenue
+        FROM orders_journal j
+        LEFT JOIN orders o ON o."sales_id" = j."salesId"
+        LEFT JOIN order_shipments sh ON sh."order_id" = o.id
+        WHERE (j.state <> 'FAILED' OR j."errorCode" = 'BSALE_VOIDED')
+        GROUP BY 1
+        ORDER BY "ordersCount" DESC
+      `;
+    const totalOrders = (rows ?? []).reduce((sum, row) => sum + row.ordersCount, 0);
+    return (rows ?? []).map((row) => ({
+      name: row.name,
+      ordersCount: row.ordersCount,
+      share: totalOrders > 0 ? Number(((row.ordersCount * 100) / totalOrders).toFixed(1)) : 0,
+      revenue: row.revenue,
     }));
-    // ORDER BY "ordersCount" DESC (en SQL el desempate era arbitrario; acá es
-    // estable: conserva el orden de primera aparición).
-    rows.sort((a, b) => b.ordersCount - a.ordersCount);
-    return rows;
   }
 
   async findTopModels(): Promise<TopModelSalesRow[]> {
-    // Remediación (hallazgo 3): la agregación SQL se replica en JS sobre filas
-    // tipadas con la MISMA semántica:
+    // B2 (T58): la agregación vuelve a SQL ($queryRaw con tagged template,
+    // sin interpolación) — antes se cargaban TODAS las líneas de pedido y
+    // TODOS los mappings y se agrupaba en JS. Paridad byte a byte con la
+    // versión JS:
     //  · INNER JOIN variant_mappings → sólo líneas con mapping homologado;
-    //  · LEFT JOIN inventory_snapshots → SUM ignora NULL (COALESCE → 0);
-    //  · MAX(text) → máximo lexicográfico de los no nulos (mismo resultado
-    //    cuando el grupo tiene un solo valor, caso habitual);
-    //  · ROUND(SUM(precio × cantidad), 2) → exacto vía céntimos enteros
-    //    (columna Decimal(12,2): sin deriva de flotantes);
-    //  · ORDER BY qtySold DESC con desempate ESTABLE por primera aparición
-    //    (en SQL el desempate era arbitrario) y LIMIT 5.
-    const [lines, mappings] = await Promise.all([
-      this.prisma.orderLine.findMany({
-        where: { isShippingService: false },
-        select: { shopifyVariantId: true, quantity: true, shopifyUnitPricePen: true },
-      }),
-      this.prisma.variantMapping.findMany({
-        select: {
-          shopifyVariantId: true,
-          productName: true,
-          imageUrl: true,
-          bsaleSku: true,
-          snapshot: { select: { bsaleOfficeAvailable: true } },
-        },
-      }),
-    ]);
-
-    const mappingById = new Map<
-      string,
-      {
-        productName: string;
-        imageUrl: string | null;
-        bsaleSku: string | null;
-        stock: number | null;
-      }
-    >(
-      (mappings ?? []).map((m: any) => [
-        m.shopifyVariantId,
-        {
-          productName: m.productName,
-          imageUrl: m.imageUrl ?? null,
-          bsaleSku: m.bsaleSku ?? null,
-          stock: m.snapshot?.bsaleOfficeAvailable ?? null,
-        },
-      ]),
-    );
-
-    const groups = new Map<
-      string,
-      {
-        qtySold: number;
-        revenueCents: number;
-        imageUrl: string | null;
-        bsaleSku: string | null;
-        stockBsale: number;
-      }
-    >();
-    for (const line of lines ?? []) {
-      const mapping =
-        line.shopifyVariantId != null ? mappingById.get(line.shopifyVariantId) : undefined;
-      if (!mapping) continue; // INNER JOIN variant_mappings
-      const group = groups.get(mapping.productName) ?? {
-        qtySold: 0,
-        revenueCents: 0,
-        imageUrl: null,
-        bsaleSku: null,
-        stockBsale: 0,
-      };
-      const qty = Number(line.quantity ?? 0);
-      group.qtySold += qty;
-      group.revenueCents += Math.round(Number(line.shopifyUnitPricePen ?? 0) * 100) * qty;
-      if (mapping.imageUrl !== null && (group.imageUrl === null || mapping.imageUrl > group.imageUrl)) {
-        group.imageUrl = mapping.imageUrl;
-      }
-      if (mapping.bsaleSku !== null && (group.bsaleSku === null || mapping.bsaleSku > group.bsaleSku)) {
-        group.bsaleSku = mapping.bsaleSku;
-      }
-      if (mapping.stock !== null) group.stockBsale += mapping.stock;
-      groups.set(mapping.productName, group);
-    }
-
-    const rows: TopModelSalesRow[] = [...groups.entries()].map(([name, group]) => ({
-      name,
-      imageUrl: group.imageUrl,
-      qtySold: group.qtySold,
-      revenue: group.revenueCents / 100,
-      bsaleSku: group.bsaleSku,
-      stockBsale: group.stockBsale,
-    }));
-    rows.sort((a, b) => b.qtySold - a.qtySold); // estable: desempate por aparición
-    return rows.slice(0, 5); // LIMIT 5
+    //  · LEFT JOIN inventory_snapshots (1:1 por shopifyVariantId) → SUM
+    //    ignora NULL (COALESCE → 0), como el `if (stock !== null)` de JS;
+    //  · MAX(text) → máximo lexicográfico de los no nulos (imageUrl/bsaleSku);
+    //  · ROUND(precio × 100) × cantidad en céntimos exactos (Decimal(12,2):
+    //    ×100 siempre entero) y `::float8 / 100` = `revenueCents / 100` de
+    //    JS (misma división IEEE754 sobre el mismo entero);
+    //  · GROUP BY vm."productName" + ORDER BY "qtySold" DESC + LIMIT 5:
+    //    los empates eran arbitrarios —orden de `findMany`— y siguen
+    //    siéndolo (mismo ORDER BY/LIMIT del SQL original).
+    const rows: TopModelSalesRow[] = await this.prisma.$queryRaw`
+      SELECT
+        vm."productName" AS name,
+        SUM(ol.quantity)::int AS "qtySold",
+        (SUM(ROUND(CAST(ol."shopifyUnitPricePen" AS numeric) * 100) * ol.quantity)::float8 / 100) AS revenue,
+        MAX(vm."imageUrl") AS "imageUrl",
+        MAX(vm."bsaleSku") AS "bsaleSku",
+        COALESCE(SUM(snp."bsaleOfficeAvailable"), 0)::int AS "stockBsale"
+      FROM order_lines ol
+      INNER JOIN variant_mappings vm ON vm."shopifyVariantId" = ol."shopifyVariantId"
+      LEFT JOIN inventory_snapshots snp ON snp."shopifyVariantId" = vm."shopifyVariantId"
+      WHERE ol."isShippingService" = false
+      GROUP BY vm."productName"
+      ORDER BY "qtySold" DESC
+      LIMIT 5
+    `;
+    return rows ?? [];
   }
 
   async findDeadStock(): Promise<DeadStockRow | undefined> {
-    // Remediación (hallazgo 3): los JOINs crudos se replican con filas tipadas
-    // y la MISMA semántica:
-    //  · INNER JOIN inventory_snapshots → sólo snapshots con mapping;
+    // B2 (T58): la agregación baja a SQL — antes se cargaban TODOS los
+    // snapshots y TODAS las líneas de pedido y se cruzaban en JS. Paridad:
+    //  · INNER JOIN variant_mappings → sólo snapshots con mapping (la
+    //    relación es requerida, como el acceso `row.variantMapping`);
     //  · LEFT JOIN order_lines WHERE ol.id IS NULL → mappings SIN ninguna
     //    línea de pedido (cualquier valor de isShippingService);
-    //  · snp."bsaleOfficeAvailable" > 5 → en el `where` tipado (NULL excluido);
-    //  · count(DISTINCT productName) → Set; SUM + COALESCE → 0.
-    // El SQL devolvía SIEMPRE una fila: acá también.
-    const [snapshots, lines] = await Promise.all([
-      this.prisma.inventorySnapshot.findMany({
-        where: { bsaleOfficeAvailable: { gt: 5 } },
-        select: {
-          bsaleOfficeAvailable: true,
-          variantMapping: { select: { productName: true, shopifyVariantId: true } },
-        },
-      }),
-      this.prisma.orderLine.findMany({ select: { shopifyVariantId: true } }),
-    ]);
-
-    const variantIdsWithLines = new Set(
-      (lines ?? [])
-        .map((line: any) => line.shopifyVariantId)
-        .filter((id: any) => id != null), // NULL nunca iguala un id
-    );
-    const productNames = new Set<string>();
-    let deadStockUnits = 0;
-    for (const row of snapshots ?? []) {
-      const mapping = row.variantMapping; // INNER JOIN: sólo filas con mapping
-      if (!mapping) continue;
-      if (variantIdsWithLines.has(mapping.shopifyVariantId)) continue; // ol.id IS NULL
-      productNames.add(mapping.productName);
-      deadStockUnits += row.bsaleOfficeAvailable ?? 0; // SUM ignora NULL
-    }
-    return { deadStockCount: productNames.size, deadStockUnits };
+    //  · snp."bsaleOfficeAvailable" > 5 (NULL excluido, como el where tipado);
+    //  · count(DISTINCT productName) = el Set; SUM + COALESCE → 0.
+    // El aggregate sin GROUP BY devuelve SIEMPRE una fila; el fallback
+    // defiende esa misma garantía a nivel de método (contrato del puerto).
+    const rows: Array<{ deadStockCount: number; deadStockUnits: number }> =
+      await this.prisma.$queryRaw`
+        SELECT
+          count(DISTINCT vm."productName")::int AS "deadStockCount",
+          COALESCE(SUM(snp."bsaleOfficeAvailable"), 0)::int AS "deadStockUnits"
+        FROM inventory_snapshots snp
+        INNER JOIN variant_mappings vm ON vm."shopifyVariantId" = snp."shopifyVariantId"
+        LEFT JOIN order_lines ol ON ol."shopifyVariantId" = vm."shopifyVariantId"
+        WHERE snp."bsaleOfficeAvailable" > 5
+          AND ol.id IS NULL
+      `;
+    return rows?.[0] ?? { deadStockCount: 0, deadStockUnits: 0 };
   }
 }
