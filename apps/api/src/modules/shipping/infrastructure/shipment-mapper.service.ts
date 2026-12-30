@@ -1,4 +1,5 @@
 import { Inject, Injectable, Logger, Optional } from '@nestjs/common';
+import { Prisma } from '@prisma/client';
 import { PrismaService } from '../../../shared/infrastructure/prisma.service';
 import {
   ORDER_DESTINATION_SOURCE,
@@ -229,14 +230,24 @@ export class ShipmentMapperService {
    * (contract §4.2: `delivery_*` son dropeadas; mismo filtro `delivery_mode
    * IS NOT NULL`, misma forma; `branch.found` NULL → false, matiz aceptado).
    */
-  private async loadDeliveryChoices(): Promise<Map<string, DeliveryChoice>> {
+  private async loadDeliveryChoices(orderNumber?: string): Promise<
+    Map<string, DeliveryChoice>
+  > {
     try {
       const prisma = this.prisma as any;
       if (
         typeof prisma?.orderJournal?.findMany !== 'function' ||
         typeof prisma?.order?.findMany !== 'function'
       ) return new Map();
+      // T45 (BURRADA #1): con `orderNumber` (la cadena del historial ya lo
+      // resuelve) la lectura se acota al UN pedido — mismo `where` OR que el
+      // adaptador de datos; SIN él conserva la lista completa SIN CAMBIO
+      // (los listados de ventas/envíos dependen de todas las filas).
+      const target = String(orderNumber ?? '').trim();
       const journals: any[] = await prisma.orderJournal.findMany({
+        ...(target
+          ? { where: { OR: [{ orderNumber: target }, { bsaleSerialNumber: target }] } }
+          : {}),
         select: { id: true, salesId: true },
       });
       const salesIds = (journals ?? []).map((row) => row?.salesId).filter(Boolean);
@@ -280,16 +291,31 @@ export class ShipmentMapperService {
    * timeline del listado. Sin emisión real → sin eventos (vacío honesto):
    * el timeline viejo era un guión de 6 pasos inventado («DNI Validado en
    * Padrón Nacional», «Guía Shalom Pro Emitida»…) para pedidos sin guía.
+   *
+   * T45 (revisión): acotado a los `targetRef` (ids de las órdenes) que se
+   * van a devolver — la ventana global LIMIT ASC perdía los eventos de las
+   * órdenes más recientes una vez audit_logs superaba el límite (regresión
+   * de corrección: el burrada era rendimiento, no los datos). Con el `IN`
+   * parametrizado cada pedido recibe TODOS sus eventos (pocos) y la lectura
+   * queda acotada al resultado actual (≤200 pedidos); cero pedidos → cero
+   * consulta. Por eso NO se re-aplica un LIMIT global sobre el conjunto.
    */
-  private async loadRealGuideEvents(): Promise<
+  private async loadRealGuideEvents(targetRefs: string[]): Promise<
     Map<string, Array<{ actionCode: string; createdAt: Date; guideNumber: string | null }>>
   > {
+    const refs = [
+      ...new Set(
+        (targetRefs ?? []).map((ref) => String(ref)).filter(Boolean),
+      ),
+    ];
+    if (refs.length === 0) return new Map();
     try {
       const rows: any[] = await this.prisma.$queryRaw`
         SELECT "targetRef", "actionCode", "createdAt",
                "payloadDiff"->>'guideNumber' AS "guideNumber"
           FROM audit_logs
          WHERE "actionCode" IN ('GUIDE_EMITTED', 'GUIDE_REGISTERED_MANUALLY')
+           AND "targetRef" IN (${Prisma.join(refs)})
          ORDER BY "createdAt" ASC
       `;
       const map = new Map<
@@ -373,11 +399,14 @@ export class ShipmentMapperService {
     // Petición P2/P3 — elección de entrega del cliente (atributos/Address2):
     // permanece en el legado: §4.1 `branch.found` (NULL → false) no es
     // invertible desde el tipado y el front distingue `=== false`.
-    const deliveryChoices = await this.loadDeliveryChoices();
+    const deliveryChoices = await this.loadDeliveryChoices(targetOrderNumber);
     // Contacto/dirección real persistida en BD como respaldo ante fallas de Shopify.
     const persistedContacts = typedMaps.contacts;
-    // T28 — eventos de courier REALES (audit_logs): único timeline posible
-    const guideEvents = await this.loadRealGuideEvents();
+    // T28 — eventos de courier REALES (audit_logs): único timeline posible,
+    // acotado a los ids de las órdenes de ESTE listado (T45).
+    const guideEvents = await this.loadRealGuideEvents(
+      dbOrders.map((order) => order.id),
+    );
     // T23 — destino REAL de todos los pedidos del listado (dirección de la
     // orden). Sin destino real → «Destino: pendiente» (cero destinos deducidos).
     const destinations = await this.loadRealDestinations(

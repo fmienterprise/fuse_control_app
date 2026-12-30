@@ -562,7 +562,10 @@ export class OrderObservationsService {
       // persona real de la sesión (fallback: el rol registrado, nunca el
       // código de acción).
       this.journal.listAuditTrail(orderId, HISTORY_PAGE_SIZE),
-      this.shipments.listShipments(),
+      // T41 (BURRADA #1): acota el pipeline de envíos al UN pedido (su
+      // `orderNumber` ya resuelto) en vez de la tabla completa — este
+      // historial se llama en CADA carga de /sales/view.
+      this.shipments.listShipments(order.orderNumber ?? undefined),
     ]);
 
     const events: HistoryEventDto[] = [];

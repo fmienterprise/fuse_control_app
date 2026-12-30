@@ -104,6 +104,19 @@ export interface SalesOrdersQuery {
 }
 
 /**
+ * T41 (R2.23) — ventana acotada de lectura de `GET /sales/orders`.
+ *
+ * El orden de exhibición NO es expresable en SQL (correlativo Shopify
+ * `#1747` descendente + cadena de fallback de fecha de emisión), así que
+ * una paginación SQL con skip/take cambiaría lo que el usuario ve. Se lee
+ * una VENTANA de los 500 pedidos MÁS RECIENTES (el `orderBy createdAt
+ * desc` de siempre) y la ordenación/paginación en memoria siguen idénticas
+ * sobre esa ventana. TRADEOFF: con más de 500 pedidos los más antiguos
+ * quedan fuera de la ventana (producción: ~441 → sin cambio visible hoy).
+ */
+const ORDERS_FETCH_WINDOW = 500;
+
+/**
  * `GET /sales/orders` — listado operativo con métricas por estado.
  *
  * Filtros multi-canal (CSV `source`/`channel`/`documentTypeId`), búsqueda
@@ -216,8 +229,13 @@ export class GetSalesOrdersUseCase {
         where,
         include: { lines: true },
         orderBy: { createdAt: 'desc' },
+        // T41 (R2.23) — ventana acotada: ver ORDERS_FETCH_WINDOW arriba.
+        take: ORDERS_FETCH_WINDOW,
       }),
-      this.data.orderJournal.count(),
+      // T41 (R2.24) — el conteo total recibe el MISMO `where` que la consulta
+      // principal: antes ignoraba los filtros activos (KPI «Todas»
+      // inconsistente con la lista). Contrato intacto: mismas 5 claves.
+      this.data.orderJournal.count({ where }),
       this.data.orderJournal.count({ where: { state: OrderState.RECEIVED } }),
       this.data.orderJournal.count({ where: { state: OrderState.COMPLETED } }),
       this.data.orderJournal.count({ where: { state: OrderState.RECONCILING } }),
