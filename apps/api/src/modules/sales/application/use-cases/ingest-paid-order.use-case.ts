@@ -290,7 +290,7 @@ export class IngestPaidOrderUseCase {
       null;
     const finalCustomerDniRuc = finalDocumentNumber ?? (payload.customerDniRuc || '');
 
-    const created = await this.repo.createOrderWithLines({
+    const orderInput = {
       shopifyOrderId: payload.shopifyOrderId,
       orderNumber: payload.orderNumber,
       salesId,
@@ -352,7 +352,29 @@ export class IngestPaidOrderUseCase {
             ]
           : []),
       ],
-    });
+    };
+
+    // R2.16 — idempotencia ante carrera concurrente (webhook + poll-now):
+    // otro escritor ganó la unique constraint de shopifyOrderId y el create
+    // revienta con P2002. Se re-lee y se responde como duplicado, exactamente
+    // igual que el caso «ya existe» de arriba: jamás un 500 a Shopify.
+    let created: any;
+    try {
+      created = await this.repo.createOrderWithLines(orderInput);
+    } catch (err: any) {
+      if (err?.code !== 'P2002') throw err;
+      const concurrent = await this.repo.findByShopifyOrderId(payload.shopifyOrderId);
+      if (!concurrent) throw err;
+      this.logger.warn(
+        `[INGEST] Carrera concurrente en la orden ${payload.orderNumber}: se responde como duplicado (id ${concurrent.id}).`,
+      );
+      return {
+        success: true,
+        isDuplicate: true,
+        salesId,
+        orderJournalId: concurrent.id,
+      };
+    }
 
     await this.persistShopifyNote(created.id, payload.shopifyNote);
 

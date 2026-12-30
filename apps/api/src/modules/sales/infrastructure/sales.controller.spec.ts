@@ -1,5 +1,7 @@
 import { SalesController } from './sales.controller';
-import { OrderState } from '@fuse/shared-types';
+import { OrderState, UserRole } from '@fuse/shared-types';
+import { INTERCEPTORS_METADATA } from '@nestjs/common/constants';
+import { lastValueFrom, of } from 'rxjs';
 import { BsaleErpAdapter } from '../../../shared/adapters/bsale/bsale-erp.adapter';
 import { DefaultBsaleHttpClient } from '../../../shared/adapters/bsale/bsale-http.client';
 import { SalesOrderLookupService } from '../application/use-cases/sales-queries/sales-order-lookup.service';
@@ -2444,5 +2446,97 @@ describe('SalesController.getReviewQueueCount — GET /sales/review-queue/count 
     });
     // T42: el badge jamás debe recibir filas — solo el conteo.
     expect(data.orderJournal.findMany).not.toHaveBeenCalled();
+  });
+});
+
+describe('R2.7 — PII de cliente acotado por rol (GET /sales/orders y GET /sales/review-queue)', () => {
+  const PII_FIELDS = [
+    'customerDniRuc',
+    'customerPhone',
+    'customerAddress',
+    'customerDistrict',
+    'customerProvince',
+    'customerInstagram',
+  ];
+
+  /** Respuesta real de GET /sales/orders: la consume /overview de TODOS los roles. */
+  const ordersBody = {
+    metrics: { total: 1, shippingCount: 1, pickupCount: 0 },
+    items: [
+      {
+        id: 'uuid-1',
+        orderNumber: '#1842',
+        customerName: 'María Fernanda Ríos',
+        customerDniRuc: '72849102',
+        customerPhone: '+51 987 654 321',
+        customerAddress: 'Av. Los Rosales 123',
+        customerDistrict: 'Los Olivos',
+        customerProvince: 'Lima',
+        customerInstagram: '@maria',
+      },
+    ],
+  };
+
+  /**
+   * Ejecuta el handler con la cadena de interceptores que Nest monta desde la
+   * metadata `@UseInterceptors` (el mismo pipeline que ve el HTTP real).
+   */
+  async function respondAs(role: string, handler: Function, body: unknown) {
+    const interceptors = ((Reflect.getMetadata(INTERCEPTORS_METADATA, handler) as any[]) || []).map(
+      (Interceptor) => new Interceptor(),
+    );
+    const context = {
+      switchToHttp: () => ({ getRequest: () => ({ user: { role } }) }),
+    } as any;
+    const chain = interceptors.reduceRight<any>(
+      (next, interceptor) => ({ handle: () => interceptor.intercept(context, next) }),
+      { handle: () => of(body) },
+    );
+    return lastValueFrom(chain.handle());
+  }
+
+  it('CATALOG no recibe los campos PII de cliente en GET /sales/orders', async () => {
+    const res: any = await respondAs(
+      UserRole.CATALOG,
+      SalesController.prototype.getOrders,
+      ordersBody,
+    );
+
+    for (const field of PII_FIELDS) {
+      expect(res.items[0]).not.toHaveProperty(field);
+    }
+    // El /overview de CATALOG sigue intacto: nombre y KPIs no son PII acotado.
+    expect(res.items[0].customerName).toBe('María Fernanda Ríos');
+    expect(res.items[0].orderNumber).toBe('#1842');
+    expect(res.metrics).toEqual(ordersBody.metrics);
+  });
+
+  it('CATALOG no recibe los campos PII de cliente en GET /sales/review-queue', async () => {
+    const res: any = await respondAs(
+      UserRole.CATALOG,
+      SalesController.prototype.getReviewQueue,
+      [ordersBody.items[0]],
+    );
+
+    expect(res).toHaveLength(1);
+    for (const field of PII_FIELDS) {
+      expect(res[0]).not.toHaveProperty(field);
+    }
+    expect(res[0].customerName).toBe('María Fernanda Ríos');
+  });
+
+  it('Sa/Ow/Op siguen recibiendo el PII completo (operación diaria intacta)', async () => {
+    for (const role of [UserRole.SUPER_ADMIN, UserRole.OWNER, UserRole.OPERATOR]) {
+      const res: any = await respondAs(role, SalesController.prototype.getOrders, ordersBody);
+
+      expect(res.items[0]).toMatchObject({
+        customerDniRuc: '72849102',
+        customerPhone: '+51 987 654 321',
+        customerAddress: 'Av. Los Rosales 123',
+        customerDistrict: 'Los Olivos',
+        customerProvince: 'Lima',
+        customerInstagram: '@maria',
+      });
+    }
   });
 });

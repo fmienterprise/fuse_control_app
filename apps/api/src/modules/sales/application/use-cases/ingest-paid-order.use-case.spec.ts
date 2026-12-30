@@ -219,6 +219,32 @@ describe('IngestPaidOrderUseCase (TDD Suite — Ingesta Idempotente / HU-003)', 
       expect(mockRepo.createOrderWithLines).not.toHaveBeenCalled();
     });
 
+    it('R2.16 — carrera concurrente (webhook + poll-now): P2002 en create se re-lee y responde isDuplicate', async () => {
+      // El findByShopifyOrderId inicial ve la fila ausente, otro escritor gana
+      // la carrera y el INSERT único (shopifyOrderId) revienta con P2002.
+      mockRepo.findByShopifyOrderId
+        .mockResolvedValueOnce(null)
+        .mockResolvedValueOnce({
+          id: 'journal-concurrent-1',
+          salesId: 'SHOPIFY-6190482190',
+          state: 'RECEIVED',
+        } as any);
+      mockRepo.createOrderWithLines.mockRejectedValueOnce(
+        Object.assign(new Error('Unique constraint failed'), { code: 'P2002' }),
+      );
+
+      const result = await useCase.execute(samplePaidOrder);
+
+      expect(result).toEqual({
+        success: true,
+        isDuplicate: true,
+        salesId: 'SHOPIFY-6190482190',
+        orderJournalId: 'journal-concurrent-1',
+      });
+      expect(mockRepo.findByShopifyOrderId).toHaveBeenCalledTimes(2);
+      expect(mockRepo.findByShopifyOrderId).toHaveBeenLastCalledWith('6190482190');
+    });
+
     it('propaga error de unicidad si una carrera concurrente intenta duplicar shopifyOrderId', async () => {
       mockRepo.findByShopifyOrderId.mockResolvedValueOnce(null);
       mockRepo.createOrderWithLines.mockRejectedValueOnce(

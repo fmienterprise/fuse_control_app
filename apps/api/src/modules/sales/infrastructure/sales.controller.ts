@@ -1,16 +1,22 @@
 import {
   Body,
+  CallHandler,
   Controller,
+  ExecutionContext,
   Get,
   HttpCode,
   HttpStatus,
+  Injectable,
+  NestInterceptor,
   Optional,
   Param,
   Post,
   Query,
   Req,
   UseGuards,
+  UseInterceptors,
 } from '@nestjs/common';
+import { Observable, map } from 'rxjs';
 import { Request } from 'express';
 import { JwtAuthGuard } from '../../auth/infrastructure/guards/jwt-auth.guard';
 import { RolesGuard } from '../../auth/infrastructure/guards/roles.guard';
@@ -66,6 +72,34 @@ import {
 const VENTAS_ROLES = [UserRole.OWNER, UserRole.SUPER_ADMIN, UserRole.OPERATOR];
 /** Roles que la V1 muestra en páginas de TODOS los roles (overview + badge del sidebar). */
 const ALL_ROLES = [UserRole.OWNER, UserRole.SUPER_ADMIN, UserRole.OPERATOR, UserRole.CATALOG];
+
+/**
+ * R2.7 — PII de cliente acotado por rol: `sales/orders` y `sales/review-queue`
+ * son ALL_ROLES (el /overview de TODOS los roles los consume), así que no se
+ * restringen: para CATALOG estos 6 campos jamás viajan; Sa/Ow/Op, idénticos.
+ */
+const CUSTOMER_PII_FIELDS = [
+  'customerDniRuc', 'customerPhone', 'customerAddress',
+  'customerDistrict', 'customerProvince', 'customerInstagram',
+];
+
+function stripCustomerPii(body: any): any {
+  if (Array.isArray(body)) return body.map(stripCustomerPii);
+  if (body && Array.isArray(body.items)) return { ...body, items: body.items.map(stripCustomerPii) };
+  if (!body || typeof body !== 'object') return body;
+  const copy = { ...body };
+  for (const field of CUSTOMER_PII_FIELDS) delete copy[field];
+  return copy;
+}
+
+/** R2.7 — corre DESPUÉS del RolesGuard en el pipeline HTTP (mismo request.user). */
+@Injectable()
+class StripCustomerPiiForCatalogInterceptor implements NestInterceptor {
+  intercept(context: ExecutionContext, next: CallHandler): Observable<any> {
+    if (context.switchToHttp().getRequest()?.user?.role !== UserRole.CATALOG) return next.handle();
+    return next.handle().pipe(map(stripCustomerPii));
+  }
+}
 
 /**
  * G-04/G-05 — Controlador delgado: resuelve guards, rutas, query params,
@@ -145,6 +179,7 @@ export class SalesController {
 
   @Get('orders')
   @Roles(...ALL_ROLES)
+  @UseInterceptors(StripCustomerPiiForCatalogInterceptor)
   async getOrders(
     @Query('state') state?: string,
     @Query('search') search?: string,
@@ -172,6 +207,7 @@ export class SalesController {
 
   @Get('review-queue')
   @Roles(...ALL_ROLES)
+  @UseInterceptors(StripCustomerPiiForCatalogInterceptor)
   async getReviewQueue() {
     return this.getReviewQueueUseCase.execute();
   }
